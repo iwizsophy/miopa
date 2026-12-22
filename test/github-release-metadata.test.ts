@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -143,7 +143,8 @@ describe("GitHub release metadata", () => {
   it("generates deterministic JSON from the packed manifest without overwriting a different file", async () => {
     const r = await publish("1.2.3");
     const out = r.file + ".metadata.json";
-    expect(path.relative(out, await runGenerateMetadata([r.file], root))).toBe("");
+    // Windows may expose the temporary directory through a short path.
+    expect(await runGenerateMetadata([r.file], root)).toBe(await realpath(out));
     expect(JSON.parse(r.data.toString())).toMatchObject({ schemaVersion: 1,
       archive: { name: r.tgz.name, size: r.bytes.length, sha256: sha256(r.bytes), integrity: "sha512-" + digest(r.bytes).toString("base64") },
       manifest: { name, version: r.version, dependencies: { "@team/common": "^1.0.0" } }
