@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an improvement to Miopa.
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Use fictional examples without credentials, private package names or internal URLs.
+        [Report suspected vulnerabilities privately](https://github.com/iwizsophy/miopa/security/policy).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe where you get stuck with the current workflow.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How should Miopa behave?
+      description: Give an example of the desired command, configuration or result.
+    validations:
+      required: true

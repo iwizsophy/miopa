@@ -1,0 +1,74 @@
+{
+  "name": "miopa",
+  "version": "0.1.0",
+  "description": "Local registry proxy for npm and pnpm with package source routing and version controls",
+  "license": "MIT",
+  "homepage": "https://github.com/iwizsophy/miopa#readme",
+  "bugs": {
+    "url": "https://github.com/iwizsophy/miopa/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iwizsophy/miopa.git"
+  },
+  "type": "commonjs",
+  "bin": {
+    "miopa": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./miopa.allowlist.schema.json": "./miopa.allowlist.schema.json",
+    "./miopa.allowlist.example.json": "./miopa.allowlist.example.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.ja.md",
+    "CHANGELOG.md",
+    "THIRD-PARTY-NOTICES.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CODE_OF_CONDUCT.md",
+    "miopa.allowlist.schema.json",
+    "miopa.allowlist.example.json"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "prepack": "npm run build",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "ajv": "^8.17.1",
+    "fastify": "^5.2.1",
+    "npm-package-arg": "^13.0.2",
+    "picomatch": "^4.0.7",
+    "semver": "^7.7.2",
+    "tar": "^7.5.23",
+    "yaml": "^2.8.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/npm-package-arg": "^6.1.4",
+    "@types/picomatch": "^4.0.3",
+    "@types/semver": "^7.7.1",
+    "@vitest/coverage-v8": "4.1.12",
+    "pnpm": "12.23.0",
+    "typescript": "^5.8.3",
+    "vitest": "4.1.12"
+  },
+  "allowScripts": {
+    "pnpm@12.23.0": true
+  }
+}

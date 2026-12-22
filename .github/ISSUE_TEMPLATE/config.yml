@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/iwizsophy/miopa/security/policy
+    about: Follow the security policy. Use a blank issue only to request a private contact.
+  - name: Report a conduct concern privately
+    url: https://github.com/iwizsophy/miopa/blob/main/CODE_OF_CONDUCT.md
+    about: Follow the code of conduct. Keep names and incident details out of public issues.

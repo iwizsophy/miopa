@@ -1,0 +1,98 @@
+import { realpath, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+
+import { checkAsset, selectAsset, type CheckedAsset, type ReleaseAsset, type ReleasePolicy } from "./github-release-policy";
+import { describeArchive, inspectArchive, readRegularFile, type LocalArchive } from "./local-packages";
+import { sha256 } from "./release-cache";
+
+const suffix = ".metadata.json";
+const maxBytes = 1024 * 1024;
+export type ReleaseFiles = { archive: CheckedAsset; metadata?: CheckedAsset };
+
+export function releaseFiles(rule: ReleasePolicy, version: string, assets: ReleaseAsset[]): ReleaseFiles {
+  const archive = selectAsset(rule, version, assets);
+  const matches = assets.filter(asset => asset.name === archive.name + suffix);
+  if (matches.length === 0) return { archive };
+  if (matches.length !== 1) throw new Error("Ambiguous release metadata for " + version);
+  const metadata = checkAsset(matches[0], version);
+  if (metadata.id === archive.id || metadata.size > maxBytes) throw new Error("Invalid release metadata asset for " + version);
+  return { archive, metadata };
+}
+
+function checkManifest(manifest: LocalArchive["manifest"]): void {
+  for (const field of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+    const deps = manifest[field];
+    if (deps !== undefined && (!deps || typeof deps !== "object" || Array.isArray(deps) ||
+        Object.values(deps).some(value => typeof value !== "string"))) {
+      throw new Error("Invalid " + field + " in release metadata.");
+    }
+  }
+}
+
+// Only the separately published file has a new schema and size limit.
+// Caching the result of an existing archive inspection must not change
+// which legacy packages the gate accepts.
+type MetadataSource = "published" | "derived";
+
+export function encodeMetadata(archive: LocalArchive, file: { name: string; size: number; digest: string },
+  source: MetadataSource): Buffer {
+  if (source === "published") checkManifest(archive.manifest);
+  const bytes = Buffer.from(JSON.stringify({
+    schemaVersion: 1,
+    archive: { name: file.name, size: file.size, sha256: file.digest, integrity: archive.integrity },
+    manifest: archive.manifest
+  }) + "\n");
+  if (source === "published" && bytes.length > maxBytes) throw new Error("Release metadata exceeds 1 MiB.");
+  return bytes;
+}
+
+export function decodeMetadata(bytes: Buffer, rule: ReleasePolicy, version: string, asset: CheckedAsset,
+  source: MetadataSource): LocalArchive {
+  let payload;
+  try {
+    if (source === "published" && bytes.length > maxBytes) throw new Error();
+    payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new Error("Invalid release metadata JSON for " + version);
+  }
+  const file = payload?.archive;
+  const manifest = payload?.manifest;
+  if (payload?.schemaVersion !== 1 || file?.name !== asset.name || file.size !== asset.size || file.sha256 !== asset.digest ||
+      manifest?.name !== rule.name || manifest.version !== version || typeof file.integrity !== "string" ||
+      !/^sha512-[A-Za-z0-9+/]{86}==$/.test(file.integrity)) {
+    throw new Error("Release metadata does not match " + rule.name + "@" + version);
+  }
+  if (source === "published") checkManifest(manifest);
+  const digest = Buffer.from(file.integrity.slice(7), "base64");
+  if ("sha512-" + digest.toString("base64") !== file.integrity) throw new Error("Invalid SHA-512 in release metadata.");
+  // Build the local path and dist information ourselves. No URL in the
+  // publisher's document is ever used to locate the release archive.
+  return describeArchive("GitHub Releases " + rule.repository + "@" + version, manifest, digest);
+}
+
+export function compareMetadata(metadata: LocalArchive, archive: LocalArchive): void {
+  if (metadata.integrity !== archive.integrity || !isDeepStrictEqual(metadata.manifest, archive.manifest)) {
+    throw new Error("Archive integrity or manifest differs from release metadata for " + archive.manifest.version);
+  }
+}
+
+export const generateMetadataUsage = "miopa generate-metadata <file.tgz>";
+
+export async function runGenerateMetadata(args: string[], cwd: string): Promise<string> {
+  if (args.length !== 1 || !/\.tgz$/i.test(args[0]) || args[0].startsWith("--")) throw new Error(generateMetadataUsage);
+  const input = path.resolve(cwd, args[0]);
+  const name = path.basename(input);
+  const file = path.join(await realpath(path.dirname(input)), name);
+  const bytes = await readRegularFile(file);
+  const archive = await inspectArchive(file, bytes);
+  const metadata = encodeMetadata(archive, { name, size: bytes.length, digest: sha256(bytes) }, "published");
+  const output = file + suffix;
+  try {
+    await writeFile(output, metadata, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    if (!metadata.equals(await readRegularFile(output))) throw new Error("Refusing to replace different metadata at " + output);
+  }
+  return output;
+}

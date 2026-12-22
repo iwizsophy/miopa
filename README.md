@@ -1,0 +1,398 @@
+# Miopa
+
+Miopa is a local proxy for npm and pnpm. It records which packages clients fetch and can restrict access to specific versions. The same rules apply to packages fetched by `npx` and `npm exec`. The proxy can serve local npm archives and fetch upstream packages without caching them on disk.
+
+[Japanese](./README.ja.md) · [Changelog](./CHANGELOG.md)
+
+The package and CLI are both named `miopa`. Use Node.js 24 or later.
+
+## Installation
+
+Once the first stable Miopa release is available on npm, check that the package links to [iwizsophy/miopa](https://github.com/iwizsophy/miopa). Then install it with `npm install --global miopa` and run `miopa --help`.
+
+Before the first release, build an archive in the repository root.
+
+```bash
+npm ci
+npm pack
+```
+
+Install the file printed by `npm pack`, or download the matching `.tgz` from [GitHub Releases](https://github.com/iwizsophy/miopa/releases). For a download, compare the file's SHA-256 with the release notes before installing. Replace `X.Y.Z` with the version in the filename.
+
+```bash
+npm install --global ./miopa-X.Y.Z.tgz
+miopa --help
+```
+
+For a project installation, omit `--global` and run `npx miopa` in that project after installation. To run from source, use `npm run build` and pass the absolute path to `dist/cli.js` to Node.js.
+
+### Try a prerelease
+
+In [GitHub Releases](https://github.com/iwizsophy/miopa/releases), choose a release marked **Pre-release**. Download the `.tgz` in the browser or use GitHub CLI. Replace `X.Y.Z-dev.RUN_ID` with the version shown in the release. Run these commands in a new directory and compare the printed SHA-256 with the release notes before installing.
+
+```bash
+gh release download vX.Y.Z-dev.RUN_ID --repo iwizsophy/miopa --pattern "miopa-X.Y.Z-dev.RUN_ID.tgz"
+node -e "console.log(require('node:crypto').hash('sha256',require('node:fs').readFileSync(process.argv[1])))" miopa-X.Y.Z-dev.RUN_ID.tgz
+npm install ./miopa-X.Y.Z-dev.RUN_ID.tgz
+./node_modules/.bin/miopa --help
+```
+
+A local install keeps your global CLI intact. The browser download needs no npm credentials or registry changes. The metadata file is for registry clients. Miopa's automatic GitHub Releases sync skips prereleases.
+
+## Quick Start
+
+1. **Record a package install.** Start the server in the directory where you want to keep the log and allowlist.
+
+   ```bash
+   miopa start --mode record --log-file ./miopa.log.jsonl
+   ```
+
+   In another terminal, use a new, empty directory and a fresh npm cache for this example. If npm reuses an installed or cached package, Miopa may never see the archive request. For an existing project with a lockfile, you can skip to step 2. Stop the server with Ctrl+C after the install.
+
+   ```bash
+   npm init -y
+   npm install is-number@7.0.0 --registry http://127.0.0.1:4873/ --cache ./.npm-cache
+   ```
+
+2. **Generate an allowlist.** In the server's directory, run this command.
+
+   ```bash
+   miopa generate-allowlist --logs ./miopa.log.jsonl --out ./miopa.allowlist.json
+   ```
+
+   If you already have a `package-lock.json`, `npm-shrinkwrap.json`, or `pnpm-lock.yaml`, you can generate the allowlist before recording any traffic. This example looks for the npm lockfile in the server's working directory. If it's in the client project, pass its path to `--lockfile`.
+
+   ```bash
+   miopa generate-allowlist --lockfile ./package-lock.json --out ./miopa.allowlist.json
+   ```
+
+   To route installs through Miopa while creating a lockfile, start it with `miopa start --mode through` and point npm at it as in step 1. This mode neither applies the allowlist nor writes audit logs. Stop the server before continuing to step 3.
+
+3. **Apply the allowlist.** Check the `generated` versions and add any `manual` rules you need. Run the following in the server's directory. Clients continue using the same registry URL.
+
+   ```bash
+   miopa start
+   ```
+
+The default mode is `enforce`. It reads `./miopa.allowlist.json` from the current directory. Use `--allowlist <path>` to select another file. For `start`, command-line options take precedence over `MIOPA_*` environment variables, followed by `./miopa.config.json` and the built-in defaults.
+
+In `enforce` mode, the allowlist also covers upstream downloads of Miopa itself through `npx` and `npm exec`. To fetch Miopa from an internal registry, assign the name `miopa` to that registry in `packageSources` and pin the version in the allowlist. Miopa stops at startup if it finds unknown keys in `miopa.config.json` or invalid command options.
+
+Before installing internal packages, configure their sources in Miopa and run `miopa doctor` in the consuming project to check the routing.
+
+The server listens on `127.0.0.1:4873` by default. Use `--host`, `--port`, and `--expose-request-id-header` when you need to change the bind address or expose `x-miopa-request-id` for debugging.
+
+## Register an internal package from a local archive
+
+In the directory where you run Miopa, register an archive made with `npm pack`. If Miopa is already running, restart it after the import to apply the new rule.
+
+```sh
+miopa import ./axios-helpers-1.26.0.tgz
+miopa start
+```
+
+The default `enforce` mode requires an allowlist. For local-only use, put `{"packages": {}}` in `miopa.allowlist.json` before starting. Set `registry=http://127.0.0.1:4873/` in the consumer project's `.npmrc`. You can then run `npm install axios-helpers` or `npm install axios-helpers@1.26.0`. Miopa reads the name and version from `package/package.json` inside the archive. Every version of that name resolves exclusively to local archives in all three modes. If the requested version is unavailable locally, the install fails without querying a registry.
+
+Miopa rejects names npm cannot install, such as `node_modules`. If an archive uses a legacy mixed-case name, Miopa advertises its lowercase name and serves the original archive bytes.
+
+Miopa saves the archive and its SHA-512 together in `miopa.config.json.imports/`. If you use `--config` or `MIOPA_CONFIG`, use the same configuration for `import` and `start`. The store sits beside that file with `.imports` appended to its name. Copy or back up the entire store with the configuration to preserve both the packages and their source assignments. A running proxy picks up registrations on restart.
+
+Repeating an import with identical bytes succeeds. Different bytes for the same name and registry version are rejected. If you start with `--local-dir`, pass the same option when importing. Miopa checks that directory against the incoming archive and previously registered versions before saving anything. If the name or its scope already selects a registry through `packageSources` or a server-side `@scope:registry`, import reports the conflicting rule. To make a deliberate exception for one package, set its exact name to `"local"` in `packageSources` before importing.
+
+## Sync npm packages from GitHub Releases at startup
+
+In Miopa's `miopa.config.json`, give each package its exact npm name and its release source on GitHub.com.
+
+```json
+{
+  "githubReleases": {
+    "@company/tool": {
+      "repository": "company/tool",
+      "assetPattern": "tool-*.tgz",
+      "versionRange": "1.x",
+      "keepLatest": 3,
+      "keepVersions": ["0.9.7", "0.8.x"]
+    }
+  }
+}
+```
+
+At each `miopa start`, Miopa selects the **highest stable version** in `versionRange` and every stable release matching `keepVersions`. Tags such as `v1.4.2` and `1.4.2` are accepted. Drafts and prereleases are skipped. Each selected release must have exactly one uploaded `.tgz` whose filename matches the case-sensitive glob. Miopa checks GitHub's SHA-256 and the name and version inside the archive.
+
+- `keepLatest` limits the number of previously downloaded, unprotected versions in the tracking range (default **3**, minimum **1**). On the first start Miopa fetches only the latest tracking version. With this example, if 1.4.0, 1.4.1 and 1.4.2 were already published, only 1.4.2 is fetched from the 1.x series.
+- `keepVersions` takes exact versions or npm semver ranges (default `[]`). Miopa fetches **all** matching stable releases and keeps them in addition to the ordinary limit. Use an exact version here for builds that rely on an older lockfile. The npm `latest` tag points to the highest stable version available locally, including protected and manually registered versions. To install from the tracking range specifically, use `npm install @company/tool@1.x`.
+- Miopa stores the archives in the user's cache outside the project. Set `MIOPA_RELEASE_CACHE_DIR` to an absolute directory to choose the location. The config path, package name, repository and asset pattern identify the cache. Old archives are pruned after a successful update. Their checksums remain so a changed release cannot replace the original bytes. Manual imports and files in `--local-dir` have an independent lifetime.
+
+For a private repository, set up read access before starting Miopa. [Authenticate to a private release repository](#authenticate-to-a-private-release-repository)
+
+If Miopa already routes the package's scope to a registry, add the exact name with value `"local"` under `packageSources` to make it an exception. Miopa reports conflicting assignments at startup.
+
+For the default `enforce` mode, create `miopa.allowlist.json` with `{"packages": {}}` for a local-only setup. Start Miopa, set `registry=http://127.0.0.1:4873/` in the consumer project's `.npmrc`, and run `npm install @company/tool`. Use `miopa doctor @company/tool` to check the route. Miopa reserves this name locally in every mode, even before the first download. If a sync fails, it warns and serves previously verified versions that meet the current settings. By default, restart Miopa to pick up later releases.
+
+### Fetch missing releases during installation
+
+Set `onDemand` to `true` for each package that needs older versions or releases published while Miopa is running. The default is `false`. Startup selection stays the same. For example, two dependencies can require `@framework/core` 1.x and 2.x in the same installation.
+
+```json
+{
+  "packageSources": { "@company/*": "local", "@framework/*": "local" },
+  "githubReleases": {
+    "@framework/core": {
+      "repository": "company/framework-core",
+      "assetPattern": "core-*.tgz",
+      "versionRange": "1.x || 2.x",
+      "keepLatest": 3,
+      "onDemand": true
+    }
+  }
+}
+```
+
+Register each internal dependency under its own exact name in `githubReleases` or import it locally. The scope rules above also keep unregistered names in those scopes off public npm. Point the consumer's `registry` at Miopa and run `npm install`, `npm ci` or `pnpm install --frozen-lockfile` as usual. No sync command is required.
+
+- When a client asks for a version list, Miopa checks GitHub for stable releases matching `versionRange` or `keepVersions`. For versions without a local archive, it reads the [release metadata](#publish-and-refresh-release-metadata) if available. npm or pnpm chooses a version from the returned manifests. Even a frozen pnpm install can request this list.
+- New Miopa URLs include the version and SHA-512. A direct request from `npm ci` can fetch just the locked version on a cache miss. Standard paths such as `/@framework/core/-/core-1.6.0.tgz` also work if routed to this proxy. Digest-only URLs under `/-/miopa-local/` may require scanning candidates. Use `miopa doctor --project ./app --server-dir ./gate` to check for lockfile URLs that bypass Miopa. Miopa does not rewrite lockfiles or follow arbitrary URLs.
+- Before listing a version without a local archive, Miopa checks that GitHub still lists the matching asset with the expected size and SHA-256.
+- Downloads use the startup verification rules. When GitHub is unavailable, only verified archives still on disk are usable. Keep versions needed offline in `keepVersions`. Missing or rejected releases never trigger an npm registry fallback.
+
+### Publish and refresh release metadata
+
+Use `generate-metadata` and `refresh` to manage release metadata. Existing `onDemand` configurations use the new metadata automatically.
+
+**Publishers** can attach one small JSON file per archive so that listing older versions does not download every `.tgz`. Generate it from the final archive after packing and naming it. This example adds both files to an existing release tagged `v1.6.0`.
+
+```bash
+miopa generate-metadata core-1.6.0.tgz
+gh release upload v1.6.0 core-1.6.0.tgz core-1.6.0.tgz.metadata.json --repo company/framework-core
+```
+
+The filename must match the archive name exactly, including `.tgz`, followed by `.metadata.json`. To add metadata to an existing release, use its original archive and upload only the JSON. The generator refuses to overwrite a different file. The UTF-8 JSON (up to 1 MiB) contains `schemaVersion: 1`, the normalized package manifest including dependencies, and the archive's name, size, SHA-256 and SHA-512 integrity. Review the manifest before sharing it.
+
+**Consumers** only need `onDemand: true`. Startup still fetches the latest matching archive and those selected by `keepVersions`. For other versions, Miopa checks the release list on each lookup and downloads only missing, changed or damaged metadata. The SQLite cache survives restarts and archive eviction. `keepLatest` limits retained archives. If a release has no JSON, Miopa inspects its archive and caches the result. The first lookup can still download every such archive.
+
+Only use publishers you trust. Clients see the dependencies before the archive arrives. Miopa checks the JSON against GitHub's SHA-256 and the archive's identity. It verifies the actual manifest and SHA-512 before serving the archive. Invalid JSON excludes that candidate without falling back to the archive. Once a mismatch is known, Miopa rejects the same pair of files even after a restart.
+
+**Force a refresh** from Miopa's working directory using the same config, cache and GitHub credentials. The first command updates all on-demand packages. The second updates just one package.
+
+```bash
+miopa refresh
+miopa refresh @framework/core --config ./miopa.config.json
+```
+
+This fetches all eligible JSON files again, even if unchanged. For releases without JSON, it rechecks retained archives or downloads missing ones for inspection. It leaves archive retention and digest history intact. A failed package keeps its previous metadata. Other packages continue and the command exits with an error if any failed. Miopa can be running or stopped. Normal installs require no refresh.
+
+### What happens if a release disappears?
+
+Miopa checks the GitHub release list on each version lookup. Deleting a release **does not revoke verified local copies**.
+
+- If Miopa has only metadata, it omits the missing version. An old URL or lockfile gets HTTP `404` if the release or its archive is gone. Miopa never redirects the request to public npm.
+- If GitHub still lists an archive that returns `404` or `410`, Miopa remembers the failed lookup across restarts. It checks the individual asset before listing that ID again. A direct request can retry. A different SHA-256 for the same version is still rejected.
+- If Miopa has a verified archive, clients can still list and download that version while Miopa retains its bytes. Manual archives remain available independently. A refresh never evicts an archive.
+
+When a whole release disappears, a successful refresh removes its metadata and preserves the archive digest. If the release remains but its required archive is missing, refresh fails for that package and keeps the previous metadata. This does not make a missing archive installable. Network or integrity failures return `502` when Miopa cannot serve the request.
+
+### Authenticate to a private release repository
+
+Run these steps on the machine and under the account that starts Miopa. Replace `company/tool` with the `repository` from your configuration. Public releases also support anonymous access.
+
+**With GitHub CLI.** Install the CLI, then sign in with a GitHub account that can read the repository. If you are already signed in, start with the second command. The last command lists release tags and checks read access to this particular repository. [GitHub CLI installation](https://cli.github.com/) · [CLI sign-in](https://cli.github.com/manual/gh_auth_login)
+
+```sh
+gh auth login --hostname github.com --web
+gh auth status --hostname github.com --active
+gh api --hostname github.com repos/company/tool/releases --jq '.[].tag_name'
+```
+
+**With a token.** In GitHub Settings, open **Developer settings → Personal access tokens → Fine-grained tokens** and generate a token. Select the repository's owner under **Resource owner**, choose the repository under **Only select repositories**, and grant **Contents** read-only access. If the organization requires approval, wait for approval before using the token. [Create a fine-grained token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token) · [Release asset permissions](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)
+
+Enter the token at the hidden prompt in the shell that will start Miopa. The following commands set `GH_TOKEN` for that session and check that GitHub returns HTTP 200. For unattended startup, supply the variable through the launcher's secret store.
+
+In PowerShell, run
+
+```powershell
+$env:GH_TOKEN = [Net.NetworkCredential]::new('', (Read-Host 'GitHub token' -AsSecureString)).Password
+$headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+(Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri 'https://api.github.com/repos/company/tool/releases?per_page=1').StatusCode
+```
+
+In Bash, run
+
+```bash
+read -rsp 'GitHub token: ' GH_TOKEN
+printf '\n'
+export GH_TOKEN
+printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+  curl --header @- --silent --show-error --fail --output /dev/null --write-out '%{http_code}\n' \
+    'https://api.github.com/repos/company/tool/releases?per_page=1'
+```
+
+Then run `miopa start` in that environment. Miopa uses the first available credential from `GH_TOKEN`, `GITHUB_TOKEN` and finally the GitHub CLI login for github.com. If a token has expired, update or unset it before retrying, as it takes precedence over the CLI login. Keep the token out of project files and the consumer's `.npmrc`. A 401 calls for checking the token. For a 403 or 404, check the repository name, the account's access, token permissions, and any pending organization approval. `miopa doctor` checks routing locally. Use the commands above to test GitHub access. [GitHub REST API troubleshooting](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api)
+
+## Serve local packages with the public registry
+
+Place archives produced by `npm pack` in a folder such as `./vendor/npm`. For packages without an assigned source, choose how much of the public registry to make available alongside them.
+
+| Public packages to offer | Server command |
+| --- | --- |
+| Versions allowed by `./miopa.allowlist.json` | `miopa start --local-dir ./vendor/npm --mode enforce` |
+| All versions, with audit logging and integrity checks when the upstream provides `dist.integrity` | `miopa start --local-dir ./vendor/npm --mode record` |
+| All versions, without audit logging or upstream integrity checks | `miopa start --local-dir ./vendor/npm --mode through` |
+
+For example, this allowlist permits `is-number@7.0.0` from the upstream registry. In `enforce`, add rules for any upstream transitive dependencies you need. Placing an archive in the folder permits that local copy in all three modes. For a project that only needs local archives, use `{"packages": {}}` as the required allowlist in `enforce`.
+
+```json
+{ "packages": { "is-number": { "manual": [{ "kind": "pin", "value": "7.0.0" }], "generated": [] } } }
+```
+
+Point npm at the running server. Starting the server and installing from it require no consumer lockfile.
+
+```sh
+npm install @team/sample@1.0.0 --registry http://127.0.0.1:4873/
+npm install @team/sample --registry http://127.0.0.1:4873/
+```
+
+Miopa reads names and versions from `package/package.json` inside each `.tgz`, including files in subdirectories. The same name can have both local and allowed upstream versions. Local bytes win a name/version collision. For a name with local versions, `latest` selects the highest available stable version, or the highest prerelease if all are prereleases. In `enforce`, local names with no upstream rule are resolved locally. When upstream versions are enabled for that name, Miopa also queries the configured registry and continues serving local versions if the lookup fails.
+
+Miopa uses npm's registry version for local archives. For example, install a package packed as `v1.0.1+build.2` with `@1.0.1`. Prerelease identifiers such as `-rc.1` are preserved.
+
+Restart after adding, changing or removing archives. Miopa rejects conflicting local archives for the same name and registry version at startup. In every mode, including `through`, it checks each local download against the SHA-512 digest recorded at startup. You can also configure the folder with `MIOPA_LOCAL_DIR` or `localDir` in `miopa.config.json`. Relative paths are resolved from the directory where you start the server.
+
+## Assign a package to one source
+
+In each consumer project, set the default registry in `.npmrc`. Remove any client scope overrides that point elsewhere. This example runs Miopa on the same machine as npm.
+
+```ini
+registry=http://127.0.0.1:4873/
+```
+
+On the server, put the following settings in `miopa.config.json`. Replace the example URL with the internal repository that hosts your packages. Use an internal repository that serves its own packages without proxying missing requests to a public registry.
+
+```json
+{
+  "mode": "record",
+  "localDir": "./vendor/npm",
+  "upstreamRegistry": "https://registry.npmjs.org/",
+  "packageSources": {
+    "@company/*": "https://npm.company.example/internal/",
+    "legacy-widget": "https://npm.company.example/internal/",
+    "@company/offline-tool": "local"
+  }
+}
+```
+
+Create the local archive directory, then start Miopa with `miopa start --config ./miopa.config.json`. A missing explicit config file stops startup. In the client project, run `npm install` or `pnpm install` as usual.
+
+- Exact names take precedence over `@scope/*`. In this example, `@company/offline-tool` comes only from local archives. Other `@company` packages and the unscoped `legacy-widget` come only from the internal registry. Unmatched names use the existing local overlay, server-side scope settings and default registry.
+- The same choice applies to transitive dependencies, all versions and all three modes. Missing packages, unavailable versions and registry failures end the lookup at the assigned source. In `enforce`, registry versions still require an allowlist rule.
+- Store registry credentials in the server's `.npmrc`. For assigned registries, archive downloads and redirects must stay inside the configured origin and repository path. An off-site storage URL therefore cannot serve an assigned package.
+- With source assignments, Miopa accepts metadata and archive reads for assigned packages. It rejects registry-wide requests such as `npm audit` and `npm search` locally to keep dependency names private. An audit through this proxy cannot produce a vulnerability report.
+- The rules apply to requests that reach Miopa. When migrating an existing project, check lockfile `resolved` URLs, direct URL dependencies and client registry overrides for requests sent elsewhere.
+
+## Check the download route before installing
+
+Run `miopa doctor` in the consumer project. The command reads the installed npm or pnpm client's effective settings, workspace dependencies and lockfile. It also shows which source Miopa would select for a package that reaches it.
+
+```sh
+miopa doctor
+miopa doctor @company/offline-tool
+miopa doctor @company/tool --project ./app --server-dir ./gate
+```
+
+For a normal npm workspace install, place `.npmrc` alongside the root `package.json` that declares `workspaces`. Its `registry` overrides the user's default, even when the install starts inside a member. npm ignores the member's own `.npmrc` in this case. A separate `@company:registry` in the user's configuration still applies to that scope. To send those packages through Miopa, set `@company:registry=http://127.0.0.1:4873/` in the root file or remove the user override. [npm configuration files](https://docs.npmjs.com/cli/v11/configuring-npm/npmrc/#per-project-config-file)
+
+Use `--server-dir` when Miopa starts in a different directory. It defaults to the client workspace root, or to the directory containing an explicit `--config` file. Use `--gate-url` if the client sees a different address or base path. To check a one-off `npm install --registry URL`, pass the same `--registry URL` to doctor. Use `--manager npm` or `--manager pnpm` to select the client explicitly.
+
+The exit status is **0** if the inspected routes pass, **1** for a bypass (`BYPASS`) or a route requiring review (`REVIEW`), and **2** if the command cannot complete the inspection. Filesystem and workspace references appear as `LOCAL`. The check takes npm's lockfile host replacement into account and makes no registry requests. Use an install to verify package availability.
+
+Doctor follows npm aliases to the target package and checks root `overrides` before a lockfile exists. For a mixed-case scope, doctor uses the original spelling for the client's registry lookup and the lowercase name for Miopa's source assignment. With pnpm it also reads catalogs, registry prefixes, package extensions and member-specific lockfiles. A conditional rule that points outside Miopa produces `REVIEW`. The same finding identifies a protected name aliased to a package with a different source assignment. After changing a source, check existing lockfile archive URLs before regenerating the lockfile.
+
+Doctor reads local declarations. Lifecycle scripts, pnpm hook code, existing client caches and upstream behavior are outside its inspection. When a reverse proxy exposes a path prefix, verify that clients can fetch the archive URLs advertised by that proxy.
+
+## Registry Resolution
+
+For names without an imported or configured source assignment, Miopa resolves upstream registries from the server's `.npmrc`.
+
+- `registry=...` is the default upstream registry
+- `@scope:registry=...` selects the upstream for a scope. Miopa matches scope names case-insensitively in its server-side configuration.
+- auth is still resolved per registry after the upstream is selected
+
+When a home or project `.npmrc` points `registry` or `@scope:registry` back to Miopa itself, Miopa ignores those self-targeted entries for upstream resolution to avoid proxy loops. In that case it falls back to the remaining non-self `.npmrc` entries or the default `https://registry.npmjs.org/`.
+
+On the proxy, registry and authentication values can reference environment variables, for example `//npm.company.example/internal/:_authToken=${COMPANY_NPM_TOKEN}`. A missing required variable stops startup. Use HTTP(S) registry base URLs and put credentials in per-registry auth entries.
+
+`--upstream-registry <url>` and `MIOPA_UPSTREAM_REGISTRY` are only an explicit override for the default upstream registry. They are useful for CI, temporary environments, or cases where you want to pin the default upstream without relying on a home-level `.npmrc`. They do not replace scoped registry configuration.
+
+## Allowlist Files
+
+- Schema: `./miopa.allowlist.schema.json`
+- Example: `./miopa.allowlist.example.json`
+- Default runtime file: `./miopa.allowlist.json`
+
+The npm package exports the schema and example as `miopa/miopa.allowlist.schema.json` and `miopa/miopa.allowlist.example.json`.
+
+Each package has:
+
+- `generated`: required, managed by `generate-allowlist`
+- `manual`: optional, managed by humans
+
+Rule kinds:
+
+- `pin`: exact version only
+- `range`: npm semver range syntax
+- `pass`: do not version-restrict that package in Miopa
+
+Miopa ignores extra properties when checking the allowlist.
+
+`generate-allowlist` combines the versions from `--logs` and `--lockfile` when you specify both. It skips local downloads when reading audit logs. It reads the lockfile independently, so a package served by the local registry can still contribute a pin through the lockfile. Supported inputs are `package-lock.json`, `npm-shrinkwrap.json`, and `pnpm-lock.yaml`. The command preserves `manual` rules and extra properties on package entries. It does not read `package.json`.
+
+Miopa-generated `400`, `403`, `404`, and `502` responses use a stable JSON body with `statusCode`, `error`, `code`, and `message`. Upstream errors are passed through for packages served exclusively by the upstream registry.
+
+## Logging
+
+- JSON Lines
+- stdout output is mandatory in `record` and `enforce`
+- file output is optional via `--log-file` in `record` and `enforce`
+- a new run overwrites the specified log file, and logs do not rotate
+- `through` emits no audit logs and ignores `--log-file`
+
+Archive `HEAD` requests use the same version policy as `GET` and produce a separate `tarball_head` event on success. In `record` and `enforce`, Miopa requests the entire upstream archive even when a client asks for a byte range. Only completed upstream downloads contribute pins from the log. Miopa sends rewritten metadata with `Cache-Control: no-store`.
+
+`requestId` is for internal correlation and is not exposed in response headers by default.
+`requestedSpec` records the selector only when Miopa can actually observe it. In v1, metadata and passthrough events usually log `null`, while tarball events log the resolved concrete version.
+Tarball URL rewriting derives the external origin per request with `Forwarded` first, then `X-Forwarded-*`, then `Host`.
+
+## Current Implementation
+
+- Fastify proxy for metadata, tarball, and passthrough requests
+- allowlist validation via `Ajv` and version evaluation via `semver`
+- `.npmrc` resolution for default registry, scoped registries, and per-registry auth
+- `generate-allowlist` merging that preserves `manual` rules and unknown properties
+
+## Development
+
+On Node.js 24 or later, `npm ci` installs the pinned pnpm CLI used by the integration tests. You can run the tests without installing Corepack or pnpm globally.
+
+On Windows, pnpm uses its install scripts to set up the command launchers. For npm 12, `allowScripts` in `package.json` permits these scripts only for the pinned pnpm version. When updating pnpm, review its install scripts and update the version in `allowScripts` along with the dependency and lockfile.
+
+```bash
+npm ci
+npm run check
+npm test
+npm run build
+```
+
+Run `npm run test:coverage` to run the same suite and measure branch and line coverage. The report is written to `coverage/`. The suite also packs the CLI and runs it as a separate Node.js process.
+
+### Testing and publishing Miopa
+
+[CI](https://github.com/iwizsophy/miopa/blob/main/.github/workflows/ci.yml) runs type checks, tests with coverage and builds on Ubuntu and Windows with Node.js 24 and 26. It tests installation by exact version and by name (or `miopa@dev` for development builds) using fresh caches and a temporary Verdaccio registry. CI keeps the archive and metadata for seven days. A push or tag alone never publishes a release.
+
+The manual **Publish Miopa** workflow defaults to `verify`. From `develop`, choose `development` to create a GitHub prerelease. From `main`, `bootstrap` and `publish` create a stable GitHub release first. Only after approval does the workflow fetch the same verified archive for npm. See the [release guide](https://github.com/iwizsophy/miopa/blob/main/RELEASING.md) for setup, first publication and recovery.
+
+## Contributing
+
+To report a bug or propose a change, see the [contribution guide](./CONTRIBUTING.md). Follow the [security policy](./SECURITY.md) to report a vulnerability privately. The [code of conduct](./CODE_OF_CONDUCT.md) explains how to report concerns about someone's behavior. For changes in each version, see [GitHub Releases](https://github.com/iwizsophy/miopa/releases).
+
+## License
+
+The [MIT License](./LICENSE) covers Miopa's own code and documentation. Its dependencies and the packages it serves retain their own licenses. See [third-party notices](./THIRD-PARTY-NOTICES.md) for the direct runtime dependencies. Release archives include the license file starting with `v0.2.1`.

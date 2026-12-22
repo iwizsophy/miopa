@@ -1,0 +1,235 @@
+import path from "node:path";
+import { lstat, readFile } from "node:fs/promises";
+
+import type { MiopaMode, GenerateAllowlistCommandOptions, StartCommandOptions } from "./types";
+
+export const defaultConfigName = "miopa.config.json";
+
+async function present(file: string): Promise<boolean> {
+  try {
+    await lstat(file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+type ParsedArgs = Record<string, string | boolean | undefined>;
+
+type ConfigFile = Partial<{
+  githubReleases: StartCommandOptions["githubReleases"];
+  allowlistPath: string;
+  exposeRequestIdHeader: boolean;
+  host: string;
+  localDir: string;
+  logFilePath: string;
+  mode: MiopaMode;
+  packageSources: Record<string, string>;
+  port: number;
+  upstreamRegistry: string;
+}>;
+
+const configTypes = {
+  githubReleases: "object",
+  allowlistPath: "string", exposeRequestIdHeader: "boolean", host: "string", localDir: "string",
+  logFilePath: "string", mode: "string", packageSources: "object", port: "number", upstreamRegistry: "string"
+} satisfies Record<keyof ConfigFile, string>;
+
+function parseBoolean(value: string | boolean | undefined, defaultValue = false): boolean {
+  if (typeof value === "boolean") {
+    return value;
+  }
+
+  if (typeof value === "string") {
+    if (/^(true|false)$/i.test(value)) return value.toLowerCase() === "true";
+    throw new Error("--expose-request-id-header requires true or false.");
+  }
+
+  return defaultValue;
+}
+
+function parseNumber(value: string | undefined, defaultValue: number): number {
+  if (!value) {
+    return defaultValue;
+  }
+
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 65535) {
+    throw new Error(`Invalid numeric value: ${value}`);
+  }
+
+  return parsed;
+}
+
+function parseArgs(args: string[], allowed: string[]): ParsedArgs {
+  const parsed: ParsedArgs = Object.create(null);
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    const equals = arg.indexOf("=");
+    const key = arg.slice(2, equals < 0 ? undefined : equals);
+    if (!arg.startsWith("--") || !allowed.includes(key)) throw new Error("Unknown command argument. See miopa help.");
+    if (Object.hasOwn(parsed, key)) throw new Error(`Duplicate --${key} option.`);
+    let value = equals < 0 ? undefined : arg.slice(equals + 1);
+    if (value === undefined && args[index + 1] !== undefined && !args[index + 1].startsWith("--")) value = args[++index];
+    if (value === undefined && key === "expose-request-id-header") parsed[key] = true;
+    else if (!value?.trim()) {
+      if (key === "local-dir") throw new Error("--local-dir requires a directory path.");
+      throw new Error(`--${key} requires a value.`);
+    } else {
+      parsed[key] = value;
+    }
+  }
+
+  return parsed;
+}
+
+async function readConfigFile(configPath: string, required: boolean): Promise<ConfigFile> {
+  // Only an absent default is optional. A dangling symlink must fail on read.
+  if (!required && !(await present(configPath))) return {};
+  try {
+    const config: unknown = JSON.parse((await readFile(configPath, "utf8")).replace(/^\uFEFF/, ""));
+    if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`Expected an object in ${configPath}.`);
+    for (const [key, value] of Object.entries(config)) {
+      if (!Object.hasOwn(configTypes, key)) throw new Error(`Unknown setting in ${configPath}: ${key}.`);
+      if (value === null || Array.isArray(value) || typeof value !== configTypes[key as keyof ConfigFile] ||
+          (typeof value === "string" && !value.trim())) {
+        if (key === "localDir") throw new Error("--local-dir requires a directory path.");
+        throw new Error(`Invalid ${key} in ${configPath}.`);
+      }
+    }
+    return config as ConfigFile;
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new SyntaxError(`Invalid JSON in ${configPath}.`);
+    throw error;
+  }
+}
+
+function getString(
+  cliValue: string | boolean | undefined,
+  envValue: string | undefined,
+  configValue: string | undefined,
+  fallback: string | undefined
+): string | undefined {
+  if (typeof cliValue === "string") {
+    return cliValue;
+  }
+
+  return envValue ?? configValue ?? fallback;
+}
+
+export async function resolveStartCommandOptions(
+  args: string[],
+  cwd: string
+): Promise<StartCommandOptions> {
+  const options = ["mode", "allowlist", "host", "port", "local-dir", "log-file", "config", "upstream-registry", "expose-request-id-header"];
+  const parsed = parseArgs(args, options);
+  const explicitConfig = getString(parsed.config, process.env.MIOPA_CONFIG, undefined, undefined);
+  if (explicitConfig !== undefined && !explicitConfig.trim()) {
+    throw new Error("--config requires a file path.");
+  }
+  const configPath = path.resolve(cwd, explicitConfig ?? defaultConfigName);
+  const configFile = await readConfigFile(configPath, explicitConfig !== undefined);
+
+  const mode = getString(parsed.mode, process.env.MIOPA_MODE, configFile.mode, "enforce");
+  if (mode !== "record" && mode !== "enforce" && mode !== "through") {
+    throw new Error(`--mode must be "record", "enforce", or "through".`);
+  }
+
+  const allowlistPath = getString(
+    parsed.allowlist,
+    process.env.MIOPA_ALLOWLIST,
+    configFile.allowlistPath,
+    "./miopa.allowlist.json"
+  );
+  const localDir = getString(parsed["local-dir"], process.env.MIOPA_LOCAL_DIR, configFile.localDir, undefined);
+  if (localDir !== undefined && !localDir.trim()) {
+    throw new Error("--local-dir requires a directory path.");
+  }
+
+  return {
+    allowlistPath:
+      mode === "record" && !allowlistPath
+        ? undefined
+        : allowlistPath
+          ? path.resolve(cwd, allowlistPath)
+          : undefined,
+    configPath,
+    cwd,
+    exposeRequestIdHeader: parseBoolean(
+      parsed["expose-request-id-header"],
+      parseBoolean(
+        process.env.MIOPA_EXPOSE_REQUEST_ID_HEADER,
+        configFile.exposeRequestIdHeader ?? false
+      )
+    ),
+    host: getString(parsed.host, process.env.MIOPA_HOST, configFile.host, "127.0.0.1")!,
+    localDir: localDir === undefined ? undefined : path.resolve(cwd, localDir),
+    logFilePath: getString(
+      parsed["log-file"],
+      process.env.MIOPA_LOG_FILE,
+      configFile.logFilePath,
+      undefined
+    )
+      ? path.resolve(
+          cwd,
+          getString(
+            parsed["log-file"],
+            process.env.MIOPA_LOG_FILE,
+            configFile.logFilePath,
+            undefined
+          )!
+        )
+      : undefined,
+    mode,
+    githubReleases: configFile.githubReleases,
+    packageSources: configFile.packageSources,
+    port: parseNumber(
+      getString(
+        parsed.port,
+        process.env.MIOPA_PORT,
+        configFile.port?.toString(),
+        "4873"
+      ),
+      4873
+    ),
+    upstreamRegistry: getString(
+      parsed["upstream-registry"],
+      process.env.MIOPA_UPSTREAM_REGISTRY,
+      configFile.upstreamRegistry,
+      undefined
+    )
+  };
+}
+
+export function resolveGenerateAllowlistCommandOptions(
+  args: string[],
+  cwd: string
+): GenerateAllowlistCommandOptions {
+  const options = ["logs", "lockfile", "out"];
+  const parsed = parseArgs(args, options);
+  const cliLogsPath = getString(parsed.logs, process.env.MIOPA_LOGS, undefined, undefined);
+  const lockfilePath = getString(
+    parsed.lockfile,
+    process.env.MIOPA_LOCKFILE,
+    undefined,
+    undefined
+  );
+  const outPath = getString(
+    parsed.out,
+    process.env.MIOPA_OUT,
+    undefined,
+    "./miopa.allowlist.json"
+  );
+
+  return {
+    cwd,
+    logsPath: cliLogsPath
+      ? path.resolve(cwd, cliLogsPath)
+      : lockfilePath
+        ? undefined
+        : path.resolve(cwd, "./miopa.log.jsonl"),
+    lockfilePath: lockfilePath ? path.resolve(cwd, lockfilePath) : undefined,
+    outPath: path.resolve(cwd, outPath!)
+  };
+}

@@ -1,0 +1,429 @@
+# Miopa
+
+Miopa は npm や pnpm がどのパッケージを取得できるかを管理するローカルプロキシです。パッケージの取得を記録し、許可したバージョンだけを配信できます。`npx` や `npm exec` で取得するパッケージにも同じ設定が適用されます。npm レジストリから取得したパッケージはディスクに保存せずに配信します。
+
+[English](./README.md) · [変更履歴](./CHANGELOG.md#日本語)
+
+パッケージ名とコマンド名はどちらも `miopa` です。Node.js 24 以降を使います。
+
+## インストール
+
+正式版を npm で公開した後は、配布元が [iwizsophy/miopa](https://github.com/iwizsophy/miopa) であることを確認し、`npm install --global miopa` でインストールできます。`miopa --help` で動作を確認してください。
+
+初回の公開前に試す場合は、リポジトリのルートでアーカイブを作成してください。
+
+```bash
+npm ci
+npm pack
+```
+
+`npm pack` が出力したファイル名に合わせて、次の例の `X.Y.Z` をバージョン番号に置き換えてください。[GitHub Releases](https://github.com/iwizsophy/miopa/releases) から `.tgz` をダウンロードした場合は、ファイルの SHA-256 をリリース本文の値と照合してから、保存先で同じコマンドを実行します。
+
+```bash
+npm install --global ./miopa-X.Y.Z.tgz
+miopa --help
+```
+
+プロジェクト内で使う場合は `--global` を省いてインストールし、そのプロジェクトで `npx miopa` を実行します。ソースから起動する場合は `npm run build` を実行し、`node` に `dist/cli.js` の絶対パスを渡してください。
+
+### 開発版を試す
+
+[GitHub Releases](https://github.com/iwizsophy/miopa/releases) で **Pre-release** と表示されたリリースを選びます。ブラウザーで `.tgz` をダウンロードするか、次の例のように GitHub CLI を使ってください。`X.Y.Z-dev.RUN_ID` はリリースに表示されたバージョン番号に置き換えます。
+
+空のディレクトリで実行し、表示された SHA-256 がリリース本文の値と一致することを確認してからインストールしてください。
+
+```bash
+gh release download vX.Y.Z-dev.RUN_ID --repo iwizsophy/miopa --pattern "miopa-X.Y.Z-dev.RUN_ID.tgz"
+node -e "console.log(require('node:crypto').hash('sha256',require('node:fs').readFileSync(process.argv[1])))" miopa-X.Y.Z-dev.RUN_ID.tgz
+npm install ./miopa-X.Y.Z-dev.RUN_ID.tgz
+./node_modules/.bin/miopa --help
+```
+
+この手順なら、グローバルにインストールした CLI は変わりません。ブラウザーでの取得に npm の認証やレジストリの設定変更は不要です。メタデータはレジストリ向けなので、手動でインストールする際には使いません。Miopa の GitHub Releases 自動同期はプレリリースを除外します。
+
+## クイックスタート
+
+1. **取得したパッケージを記録します。** ログと許可リストを置くディレクトリでサーバーを起動します。
+
+   ```bash
+   miopa start --mode record --log-file ./miopa.log.jsonl
+   ```
+
+   別の端末を開き、空のディレクトリで次のコマンドを実行してください。npm がインストール済みのパッケージやキャッシュを使うと、Miopa に取得記録が残らないことがあります。そこで `--cache` で新しい保存先を指定します。インストールが終わったら、サーバー側の端末で Ctrl+C を押して停止してください。既存のプロジェクトにロックファイルがあれば、手順 2 から始められます。
+
+   ```bash
+   npm init -y
+   npm install is-number@7.0.0 --registry http://127.0.0.1:4873/ --cache ./.npm-cache
+   ```
+
+2. **許可リストを作成します。** サーバー側のディレクトリで次のコマンドを実行します。
+
+   ```bash
+   miopa generate-allowlist --logs ./miopa.log.jsonl --out ./miopa.allowlist.json
+   ```
+
+   すでに `package-lock.json`、`npm-shrinkwrap.json`、`pnpm-lock.yaml` のいずれかがあれば、記録せずに許可リストを作れます。次の例では `package-lock.json` がサーバー側の作業ディレクトリにあります。別の場所にあれば、`--lockfile` にそのファイルのパスを指定してください。
+
+   ```bash
+   miopa generate-allowlist --lockfile ./package-lock.json --out ./miopa.allowlist.json
+   ```
+
+   ロックファイルを作る間も Miopa を経由させたい場合は、`miopa start --mode through` でサーバーを起動し、手順 1 と同じ方法で npm の取得先を指定します。`through` は許可リストを使わず、監査ログも出力しません。次の手順に進む前にサーバーを停止します。
+
+3. **許可リストを適用します。** `generated` に並ぶバージョンを確認し、必要に応じて `manual` にルールを追加します。サーバー側で次のコマンドを実行し、利用者は引き続き同じレジストリを指定します。
+
+   ```bash
+   miopa start
+   ```
+
+モードの既定値は `enforce` です。このモードでは起動時に `./miopa.allowlist.json` を読みます。別のファイルを使うには `--allowlist <path>` を指定します。
+
+Miopa は `enforce` モードで、`npx` や `npm exec` が Miopa 本体を上流から取得するときにも許可リストを適用します。社内レジストリから取得する場合は、`packageSources` で `miopa` の配布元を指定し、許可リストの `pin` でバージョンを固定します。`miopa.config.json` に未定義の設定名がある場合や、起動オプションに誤りがある場合は起動できません。
+
+社内パッケージをインストールする前に、Miopa に配布元を登録してください。利用するプロジェクトで `miopa doctor` を実行すると、パッケージの取得先を確認できます。
+
+`start` の設定は、コマンドのオプション、環境変数 `MIOPA_*`、`./miopa.config.json`、既定値の順に優先します。待ち受け先の既定値は `127.0.0.1:4873` です。`--host` と `--port` で変更できます。
+
+## 社内パッケージをアーカイブから登録する
+
+`npm pack` でアーカイブを作り、Miopa の起動ディレクトリで次のコマンドを実行します。Miopa がすでに動いている場合は、登録後に再起動すると新しい配布元が反映されます。
+
+```sh
+miopa import ./axios-helpers-1.26.0.tgz
+miopa start
+```
+
+既定の `enforce` モードでは許可リストが必要です。ローカルのパッケージだけを配信する場合は、起動前に `miopa.allowlist.json` に `{"packages": {}}` と記述してください。
+
+利用側のプロジェクトで `.npmrc` に `registry=http://127.0.0.1:4873/` を設定すると、`npm install axios-helpers` や `npm install axios-helpers@1.26.0` で取得できます。Miopa はアーカイブ内の `package/package.json` から名前とバージョンを読み取ります。Miopa はどのモードでも、登録した名前をローカルからのみ配信します。利用者がローカルにないバージョンを指定すると、Miopa はレジストリに問い合わせず、インストールは失敗します。
+
+Miopa は `node_modules` など、npm がパッケージ名として受け付けない名前の登録を拒否します。大文字を含む既存のパッケージは小文字の名前で案内し、元のアーカイブをそのまま配信します。
+
+Miopa はアーカイブと SHA-512 の検証値を `miopa.config.json.imports/` に保存します。`--config` や `MIOPA_CONFIG` を使う場合、`import` と `start` には同じ設定ファイルを指定してください。保存先は、その設定ファイル名の末尾に `.imports` を付けたフォルダーです。別の環境に移すときやバックアップを取るときは、設定と一緒にこのフォルダー全体をコピーします。起動中の Miopa に追加の登録を反映するには再起動が必要です。
+
+同じアーカイブは何度でも登録できます。名前とバージョンが同じでも、圧縮済みのファイルが 1 バイトでも違えば登録は失敗します。起動時に `--local-dir` を使う場合は、登録時にも同じフォルダーを指定してください。Miopa はフォルダー内のアーカイブを、今回取り込むアーカイブと登録済みのアーカイブの両方と照合します。
+
+`packageSources` や Miopa 側の `@scope:registry` ですでにレジストリを指定している場合、Miopa は登録を中止し、競合する設定を表示します。そのパッケージだけを例外にするには、先に `packageSources` で個別の名前に `"local"` を指定してください。
+
+## GitHub Releases のパッケージを起動時に取り込む
+
+Miopa 側の `miopa.config.json` に、npm のパッケージ名と GitHub.com の配布元を指定してください。
+
+```json
+{
+  "githubReleases": {
+    "@company/tool": {
+      "repository": "company/tool",
+      "assetPattern": "tool-*.tgz",
+      "versionRange": "1.x",
+      "keepLatest": 3,
+      "keepVersions": ["0.9.7", "0.8.x"]
+    }
+  }
+}
+```
+
+この例では、Miopa は起動するたびに 1.x の最新安定版を取得します。さらに、保持を指定した 0.9.7 と 0.8.x の安定版をすべて取り込みます。
+
+| 設定 | 指定する内容 |
+| --- | --- |
+| `repository` | 添付ファイルを公開する GitHub リポジトリ。非公開リポジトリも `所有者/リポジトリ名` で指定 |
+| `assetPattern` | 添付ファイル名の大文字と小文字を区別する glob パターン。選んだ各リリースに、一致する `.tgz` がちょうど1件必要 |
+| `versionRange` | 起動時に最新安定版を探す範囲。`onDemand` が有効な場合はインストール時の取得範囲にも適用 |
+| `keepLatest` | 指定範囲で取得済みの版を、新しい順に何件残すか。既定値は3、最小値は1。`keepVersions` に該当する版は別枠 |
+| `keepVersions` | 件数にかかわらず取得して残す版。個別のバージョンや範囲を配列で指定でき、既定値は `[]` |
+| `onDemand` | インストール時にも GitHub から取得する場合は `true`。既定値は `false` |
+
+たとえば、初回起動の時点で 1.4.0、1.4.1、1.4.2 が公開済みなら、1.x から取得するのは 1.4.2 だけです。後日 1.4.3 が公開されると、次の起動で取得します。起動時に特定の旧版も取得するには、その版を `keepVersions` に追加してください。
+
+npm の `latest` は、手動で登録した版や `keepVersions` の対象も含め、配信できる安定版のうち最も新しいものを指します。利用側でも 1.x に限定するには、`npm install @company/tool@1.x` と指定してください。
+
+配布元では、リリースのタグを `v1.4.2` または `1.4.2` の形式で付けます。Miopa は下書きとプレリリースを除き、GitHub が示す SHA-256 とアーカイブ内のパッケージ名・バージョンを照合します。非公開リポジトリを使う場合は、起動前にアクセスを設定してください。[非公開リポジトリへのアクセスを設定する](#非公開リポジトリへのアクセスを設定する)
+
+Miopa 側ですでにそのスコープをレジストリに割り当てている場合は、`packageSources` に `"@company/tool": "local"` を追加してください。この個別指定がなければ、Miopa は起動時に配布元の競合を報告します。
+
+ローカルのパッケージだけを既定の `enforce` モードで配信するには、`miopa.allowlist.json` に `{"packages": {}}` を記述し、`miopa start` を実行します。利用側の `.npmrc` に `registry=http://127.0.0.1:4873/` を設定すると、`npm install @company/tool` で取得できます。`miopa doctor @company/tool` では配布元を確認できます。
+
+Miopa は初回起動からその名前の配布元をローカルに固定します。更新に失敗すると警告を出し、検証済みの版のうち、現在の設定で保持するものを配信します。既定では手元にないバージョンを指定すると、Miopa は npm レジストリに問い合わせずにエラーを返します。
+
+アーカイブはプロジェクトの外にあるユーザー別のキャッシュに保存します。保存先を変えるには、環境変数 `MIOPA_RELEASE_CACHE_DIR` に絶対パスを指定してください。設定ファイルの場所、パッケージ名、リポジトリ、ファイル名パターンが変わると、Miopa は別のキャッシュを使います。更新に成功したときだけ、保持条件から外れた自動取得分を整理します。整理後も検証値を残し、同じ版の差し替えを検出します。手動で `import` した版や `--local-dir` に置いたファイルは引き続き配信できます。
+
+### インストール時に必要なバージョンを自動で取得する
+
+起動後に公開されたバージョンやキャッシュにない旧版も使うには、パッケージごとに `onDemand` を `true` にします。起動時の取得条件は変わりません。次の例では、ある依存先が `@framework/core` の 1.x を、別の依存先が 2.x を必要とする場合に、両方をインストールできます。
+
+```json
+{
+  "packageSources": { "@company/*": "local", "@framework/*": "local" },
+  "githubReleases": {
+    "@framework/core": {
+      "repository": "company/framework-core",
+      "assetPattern": "core-*.tgz",
+      "versionRange": "1.x || 2.x",
+      "keepLatest": 3,
+      "onDemand": true
+    }
+  }
+}
+```
+
+ほかの社内パッケージも名前ごとに `githubReleases` に設定するか、`miopa import` で登録してください。この例のように `packageSources` で両スコープに `local` を指定すると、Miopa は未登録の社内パッケージ名も公開 npm に問い合わせません。
+
+利用側の `.npmrc` で `registry` に Miopa を指定したら、いつもどおり `npm install` や `npm ci`、`pnpm install --frozen-lockfile` を実行します。同期コマンドは不要です。
+
+- **バージョンの選択**　npm や pnpm が一覧を要求すると、Miopa は `versionRange` または `keepVersions` に合う安定版を GitHub で調べます。手元にアーカイブがない場合は、リリースに添付されたメタデータを使います。npm や pnpm は一覧に含まれる依存情報を基にバージョンを選びます。pnpm はロックファイルを固定した場合にも一覧を要求することがあります。
+- **ロックファイルからの取得**　新しい配信 URL にはバージョンと SHA-512 が入ります。`npm ci` がその URL を直接要求すると、Miopa は指定されたバージョンだけを取得します。`/@framework/core/-/core-1.6.0.tgz` など npm 標準形式のパスでも、要求が Miopa に届けば取得できます。`/-/miopa-local/` の後にハッシュ値だけを含む URL では、複数の候補を照合する場合があります。別の配布元を直接指す URL が残っていないか、`miopa doctor --project ./app --server-dir ./gate` で確認してください。Miopa はロックファイルを書き換えません。
+- **保存と再取得**　`keepLatest` は保存するアーカイブの件数を制限します。Miopa は保存対象から外れたバージョンを一覧に載せる前に、GitHub にファイルがあり、サイズと SHA-256 が以前と一致することを確認します。オフラインでも必要なバージョンは `keepVersions` に指定してください。取得や検証に失敗しても npm レジストリには問い合わせません。
+
+### リリースにメタデータを添付する
+
+すでに `onDemand` を有効にしている場合、Miopa は設定を変更しなくても添付されたメタデータを使います。
+
+配布者は依存情報とハッシュ値を含む JSON ファイルをアーカイブごとに添付できます。たとえば、手元にない旧バージョンが2件あり、両方にメタデータが付いていれば、一覧の作成に必要な添付ファイルは2件の JSON だけです。Miopa は npm が選んだバージョンの `.tgz` を後から取得します。
+
+**新しく配布する場合**は、`npm pack` で作ったアーカイブのファイル名を決めてから、次の手順で JSON ファイルを生成します。ここでは、作成済みのリリース `v1.6.0` に両方のファイルを添付します。
+
+```bash
+miopa generate-metadata core-1.6.0.tgz
+gh release upload v1.6.0 core-1.6.0.tgz core-1.6.0.tgz.metadata.json --repo company/framework-core
+```
+
+**配布済みの場合**は元の `.tgz` をそのリリースからダウンロードし、`miopa generate-metadata` で JSON ファイルを生成します。リリースには JSON ファイルだけを追加してください。
+
+ファイル名は `.tgz` を含む元の名前に `.metadata.json` を付けたものです。同名のファイルがすでにあり、内容が異なる場合、Miopa は上書きせずに処理を中止します。JSON ファイルの上限は 1 MiB です。アーカイブ内の `package.json` の内容と、アーカイブのファイル名、サイズ、SHA-256、SHA-512 が入るので、配布前に内容を確認してください。
+
+### メタデータを再取得する
+
+利用者は対象パッケージに `onDemand: true` を設定します。通常のインストールでは更新コマンドは不要です。
+
+- **起動時**　Miopa は従来どおり、指定範囲の最新安定版と `keepVersions` に合うすべての安定版のアーカイブを確保します。
+- **一覧の取得時**　Miopa は GitHub のリリース一覧を毎回確認します。未取得の JSON ファイルと、変更や破損があったものだけを取得します。JSON ファイルがないバージョンでは、初回に `.tgz` を調べます。Miopa はどちらの方法で得たメタデータも保存し、再起動後やアーカイブの整理後に再利用します。
+- **配信時**　Miopa は要求されたアーカイブの SHA-512 と `package.json` の内容をメタデータと照合します。一致しない場合は配信せず、再起動後も同じ組み合わせを候補から外します。JSON ファイル自体の検証に失敗した場合も、そのバージョンの `.tgz` を代わりに取得することはありません。
+
+npm や pnpm はアーカイブを取得する前に JSON ファイルの依存情報を使います。信頼できる配布者のリポジトリを指定してください。
+
+**すべてのメタデータを取り直す場合**は、Miopa の起動時と同じ作業フォルダー、設定、キャッシュ、GitHub の認証情報を使います。1行目は `onDemand` が有効な全パッケージを、2行目は指定したパッケージだけを更新します。どちらか一方を実行してください。
+
+```bash
+miopa refresh
+miopa refresh @framework/core --config ./miopa.config.json
+```
+
+`refresh` はサーバーの起動中も停止中も実行できるコマンドです。対象範囲の JSON ファイルをすべて取得し直します。JSON ファイルがない場合は保存済みのアーカイブを調べ、手元になければダウンロードします。保存中のアーカイブや過去の検証値は削除しません。
+
+更新に失敗したパッケージには以前のメタデータを残し、ほかのパッケージの処理を続けます。1件でも失敗すると、コマンドはエラーを返します。
+
+### 一覧を取得した後にリリースが削除された場合
+
+GitHub からリリースを削除した後も、Miopa は検証済みのアーカイブが手元にあれば配信を続けます。
+
+- **メタデータだけがある場合**　Miopa は次の一覧取得時に GitHub を確認し、リリースや `.tgz` がなくなったバージョンを候補から外します。古い一覧やロックファイルにある URL でそのバージョンを要求すると、Miopa は HTTP `404` を返します。公開 npm には問い合わせません。
+- **検証済みのアーカイブがある場合**　Miopa は本体を保持している間、そのバージョンを一覧に載せて配信します。`refresh` を実行しても本体は残ります。手動で登録したアーカイブも引き続き使えます。
+
+GitHub の一覧に古い情報が残っていると、本体の取得時に初めて削除が分かることがあります。GitHub API が本体の取得要求に `404` または `410` を返すと、Miopa はその結果を記録します。この記録は再起動後も有効です。Miopa が同じファイルを再び一覧に載せる前に GitHub で個別に確認するので、利用者が `refresh` を実行する必要はありません。同じバージョンで SHA-256 が異なるファイルは受け付けません。
+
+リリース全体が削除されていれば、`refresh` の成功時にそのメタデータを削除し、検証値の履歴を残します。リリースが残っていて対象の `.tgz` だけがない場合は、そのパッケージの更新に失敗します。以前のメタデータが残っていても、手元にも GitHub にもない本体は配信できません。通信障害や検証エラーで配信できない場合の応答は HTTP `502` です。
+
+### 非公開リポジトリへのアクセスを設定する
+
+Miopa を起動する端末で、起動時と同じ OS ユーザーとして設定します。以下の `company/tool` は、設定ファイルの `repository` に指定した配布元に置き換えてください。公開リポジトリは匿名でも取得できます。
+
+**GitHub CLI を使う場合**は、CLI をインストールし、リポジトリを読める GitHub アカウントでログインします。すでにログインしている場合は2行目から実行してください。最後のコマンドでリリースのタグを表示できれば、そのリポジトリを読み取れています。[GitHub CLI のインストール](https://cli.github.com/)・[ログインの手順](https://cli.github.com/manual/gh_auth_login)
+
+```sh
+gh auth login --hostname github.com --web
+gh auth status --hostname github.com --active
+gh api --hostname github.com repos/company/tool/releases --jq '.[].tag_name'
+```
+
+**トークンを使う場合**は、GitHub の **Settings → Developer settings → Personal access tokens → Fine-grained tokens** からトークンを作成します。**Resource owner** で配布元リポジトリの所有者を選び、**Only select repositories** で対象リポジトリを指定してください。リポジトリの権限は **Contents** を **Read-only** にします。組織の承認が必要な場合は、承認後に使えます。[トークンの作成手順](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)・[リリース添付ファイルに必要な権限](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)
+
+Miopa を起動するシェルで、次のどちらかを実行します。入力したトークンは画面に表示されず、そのシェルの環境変数 `GH_TOKEN` に入ります。最後のコマンドが `200` を返せば、リリース一覧を読み取れています。無人で起動する場合は、起動環境のシークレット管理機能から同じ環境変数を渡してください。
+
+PowerShell を使う場合
+
+```powershell
+$env:GH_TOKEN = [Net.NetworkCredential]::new('', (Read-Host 'GitHub token' -AsSecureString)).Password
+$headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+(Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri 'https://api.github.com/repos/company/tool/releases?per_page=1').StatusCode
+```
+
+Bash を使う場合
+
+```bash
+read -rsp 'GitHub token: ' GH_TOKEN
+printf '\n'
+export GH_TOKEN
+printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+  curl --header @- --silent --show-error --fail --output /dev/null --write-out '%{http_code}\n' \
+    'https://api.github.com/repos/company/tool/releases?per_page=1'
+```
+
+確認後、同じ環境で `miopa start` を実行します。Miopa は `GH_TOKEN`、`GITHUB_TOKEN`、github.com 用の GitHub CLI ログインの順に、最初に見つかった認証情報を使います。期限切れの環境変数が残っている場合は、その値を更新するか、変数を解除してから再起動してください。トークンは起動環境だけで管理し、設定ファイルや利用側の `.npmrc` には記入しません。
+
+`401` が返ったらトークンの有効性を確認します。`403` や `404` の場合は、リポジトリ名、アカウントとトークンの権限、組織の承認状況を確認してください。`miopa doctor` はローカルの配布経路を診断するため、GitHub へのアクセスは上記のコマンドで確認します。[GitHub REST API のエラーの確認方法](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api)
+
+## ローカルパッケージと公開パッケージを一緒に配信する
+
+配信するパッケージのディレクトリで `npm pack` を実行し、作成した `.tgz` をサーバーの `./vendor/npm` に置きます。パッケージごとの配布元を指定しない場合、Miopa はこのフォルダーに置いたアーカイブをどのモードでも配信します。上流レジストリのパッケージも配信する場合は、次の表から目的に合う起動コマンドを選んでください。
+
+| 上流レジストリの扱い | サーバーで実行するコマンド |
+| --- | --- |
+| 許可リストにあるバージョンを配信する | `miopa start --local-dir ./vendor/npm --mode enforce` |
+| すべてのバージョンを配信し、監査ログを出力する。上流に検証値があれば照合する | `miopa start --local-dir ./vendor/npm --mode record` |
+| すべてのバージョンを配信し、監査ログと上流の整合性検証を省く | `miopa start --local-dir ./vendor/npm --mode through` |
+
+`enforce` で `is-number@7.0.0` のみを上流から取得できるようにするには、サーバー側の `miopa.allowlist.json` に次のように記述します。他のパッケージが必要とする依存先も、上流から取得するものは許可リストに加えてください。`enforce` でローカルだけを配信する構成なら、`{"packages": {}}` を許可リストとして使えます。
+
+```json
+{ "packages": { "is-number": { "manual": [{ "kind": "pin", "value": "7.0.0" }], "generated": [] } } }
+```
+
+例えば、配信するフォルダーに `@team/sample@1.0.0` のアーカイブがあれば、利用者は次のようにインストールできます。サーバーの起動にもインストールにもロックファイルは不要です。
+
+```sh
+npm install @team/sample@1.0.0 --registry http://127.0.0.1:4873/
+npm install @team/sample --registry http://127.0.0.1:4873/
+```
+
+- **名前とバージョン**　Miopa は起動時にサブフォルダーも検索し、各アーカイブの `package/package.json` を読みます。例えば `v1.0.1+build.2` は `1.0.1` として取得できます。`-rc.1` などのプレリリース識別子は残ります。
+- **同じ名前で複数の候補がある場合**　利用者は、フォルダーに置いたパッケージと、モードに応じて上流から取得できるバージョンの中から選べます。同じバージョンが両方にあれば、Miopa はローカルのアーカイブを返します。ローカルに登録したパッケージの `latest` は配信できるバージョンのうち最新の安定版を指します。すべてがプレリリースなら、その中の最新バージョンを指します。
+- **上流から取得できない場合**　`enforce` では、フォルダー内のパッケージと同名の上流パッケージに許可ルールがなければ、Miopa は原則としてローカルだけを参照します。上流に問い合わせてメタデータを取得または処理できなかった場合も、その名前のローカルパッケージは配信できます。
+- **アーカイブを更新する場合**　ファイルを追加、変更、削除した後は Miopa を再起動してください。同じ名前とバージョンで内容の異なるアーカイブがあると、サーバーは起動できません。配信時には全モードでアーカイブの SHA-512 を起動時の値と照合します。
+
+配置先は `--local-dir` のほか、環境変数 `MIOPA_LOCAL_DIR` や設定ファイルの `localDir` でも指定できます。相対パスはサーバーを起動したディレクトリが基準です。
+
+## 社内パッケージの配布元を固定する
+
+利用者はプロジェクトの `.npmrc` に Miopa の URL を指定します。次の例は、npm と Miopa を同じマシンで動かす場合の設定です。クライアントに別のレジストリを指すスコープ設定があれば削除します。
+
+```ini
+registry=http://127.0.0.1:4873/
+```
+
+管理者は、サーバーの `miopa.config.json` にパッケージごとの配布元を記述します。次の例の社内 URL は、自社のパッケージを保管するレジストリに置き換えてください。社内レジストリ自体も、見つからない名前を公開レジストリに問い合わせない構成にします。
+
+```json
+{
+  "mode": "record",
+  "localDir": "./vendor/npm",
+  "upstreamRegistry": "https://registry.npmjs.org/",
+  "packageSources": {
+    "@company/*": "https://npm.company.example/internal/",
+    "legacy-widget": "https://npm.company.example/internal/",
+    "@company/offline-tool": "local"
+  }
+}
+```
+
+この例では、個別名の指定がスコープ全体の指定に優先します。
+
+| 取得するパッケージ | Miopa が参照する配布元 |
+| --- | --- |
+| `@company/offline-tool` | `./vendor/npm` のアーカイブのみ |
+| その他の `@company` パッケージと `legacy-widget` | 指定した社内レジストリのみ |
+| 上記以外 | 従来どおり、ローカルアーカイブと上流の設定に従う。この例の既定の上流は公開 npm |
+
+管理者は `./vendor/npm` を作成し、`miopa start --config ./miopa.config.json` で起動します。明示した設定ファイルが見つからない場合、起動は失敗します。利用者は通常どおり `npm install` や `pnpm install` を実行できます。
+
+Miopa は依存先のパッケージにも同じ規則を適用します。どのモードでも、指定先に必要なバージョンがない場合や接続に失敗した場合に、別のレジストリを探すことはありません。`enforce` で社内レジストリを利用する場合は、取得したいバージョンを許可リストに登録してください。
+
+認証情報はサーバーの `.npmrc` に設定します。登録したレジストリからアーカイブを取得するときは、リダイレクト先を含めて、指定したオリジンとパスの配下だけに接続します。別のホストにアーカイブを置くレジストリは、この指定では利用できません。
+
+配布元を登録すると、Miopa は登録名についてメタデータとアーカイブの取得を受け付けます。`npm audit` や `npm search` は、社内名が外部に送られるのを防ぐために遮断します。この構成では Miopa 経由で脆弱性レポートを取得できません。既存のプロジェクトに導入する際は、ロックファイルの `resolved` や依存関係に記述した URL が Miopa を経由するかも確認してください。
+
+## インストール前に取得先を確認する
+
+利用側のプロジェクトで `miopa doctor` を実行します。パッケージ名を指定すると、npm または pnpm が接続するレジストリと、リクエストを受けた Miopa が選ぶ配布元を確認できます。
+
+```sh
+miopa doctor
+miopa doctor @company/offline-tool
+miopa doctor @company/tool --project ./app --server-dir ./gate
+```
+
+npm workspaces を使う場合は、`workspaces` を宣言したルートの `package.json` と同じ場所に `.npmrc` を置きます。参加パッケージのディレクトリで通常の `npm install` を実行しても、npm が読むのはルートの `.npmrc` です。参加パッケージ直下の `.npmrc` は無視されます。
+
+ルートに `registry` を書くと、ユーザー設定の既定レジストリを上書きできます。ただし、ユーザー設定に `@company:registry` があると、npm は `@company` の取得先にその値を使います。このスコープも Miopa を経由させるには、ルートの `.npmrc` に `@company:registry=http://127.0.0.1:4873/` を追加するか、ユーザー設定から該当の行を削除してください。[npm の設定ファイル](https://docs.npmjs.com/cli/v11/configuring-npm/npmrc/#per-project-config-file)
+
+利用側のディレクトリは `--project`、Miopa の起動ディレクトリは `--server-dir` で指定します。`--server-dir` を省略したときの基準は、`--config` で指定したファイルのあるディレクトリです。設定ファイルも省略した場合は、利用側のワークスペースのルートを使います。クライアントから見た Miopa の URL が設定上の待受アドレスと異なる場合は `--gate-url` を指定してください。
+
+`--manager npm` または `--manager pnpm` を付けると、診断に使うクライアントを選べます。`npm install --registry URL` の取得先を確認するときは、`doctor` にも同じ `--registry URL` を渡してください。
+
+`BYPASS` は Miopa を経由しない取得先、`REVIEW` は利用者の確認が必要な項目、`LOCAL` はワークスペース内やファイルシステム上の依存先を示します。終了コードは、指摘がなければ `0`、`BYPASS` または `REVIEW` があれば `1`、設定の読み込みなどに失敗すれば `2` です。診断はレジストリに接続しません。必要なバージョンを取得できるかは、実際にインストールして確認してください。
+
+スコープ名に大文字が含まれる場合、`doctor` は利用側のレジストリを元の表記で調べ、Miopa の配布元を小文字の名前で照合します。
+
+`doctor` は別名の参照先と、ルートの `overrides` による依存先の差し替えも調べます。たとえば、ローカル専用として登録した名前が、別名指定で公開パッケージを指す場合は `REVIEW` と表示します。特定の親パッケージやバージョンに限って外部から取得する指定も確認の対象です。pnpm ではカタログ、名前付きレジストリ、`packageExtensions`、参加パッケージごとのロックファイルも読みます。配布元を変更したあとに `REVIEW` が出たら、ロックファイルのアーカイブ URL が以前の配布元を指していないか確認してください。
+
+インストールスクリプトや pnpm のフックが実行時に行う通信、クライアントのキャッシュ、上流レジストリの転送先は診断の対象外です。リバースプロキシで URL の先頭に `/npm/` などを付ける場合は、クライアントが応答中のアーカイブ URL から取得できることも確認してください。
+
+## 上流レジストリと認証
+
+配布元の指定がないパッケージについては、Miopa がサーバーの `.npmrc` を読んで上流を決めます。`registry=...` で既定の取得先を、`@scope:registry=...` でそのスコープの取得先を指定します。Miopa はサーバー側のスコープ名を小文字にそろえて照合します。Miopa は接続先のレジストリに合う認証情報を選びます。サーバーの `.npmrc` に `//npm.company.example/internal/:_authToken=${COMPANY_NPM_TOKEN}` と書くと、起動時に環境変数からトークンを読み込めます。必須の変数が未設定なら起動できません。
+
+ホームやプロジェクトの `.npmrc` に Miopa 自身を指す設定があっても、Miopa はそこへリクエストを送り返しません。他に使える設定がなければ、既定の上流は `https://registry.npmjs.org/` です。CI などで既定の上流を固定するには `--upstream-registry <url>` または `MIOPA_UPSTREAM_REGISTRY` を指定します。スコープごとの指定は引き続き優先されます。
+
+## 許可リスト
+
+既定のファイル名は `miopa.allowlist.json` です。書式は[スキーマ](./miopa.allowlist.schema.json)と[設定例](./miopa.allowlist.example.json)で確認できます。npm パッケージからは `miopa/miopa.allowlist.schema.json` と `miopa/miopa.allowlist.example.json` を読み込めます。
+
+`generate-allowlist` はパッケージごとに `generated` を作り、対象のバージョンを `pin` として書き込みます。ルールがない場合も `generated: []` は必要です。利用者が必要に応じて追加するルールは `manual` に記述します。
+
+| ルール | 許可する範囲 |
+| --- | --- |
+| `pin` | 指定したバージョンと一致するもの |
+| `range` | `^1.8.0` など、npm のバージョン範囲に一致するもの |
+| `pass` | 指定したパッケージのすべてのバージョン |
+
+`--logs` と `--lockfile` の両方を指定すると、Miopa は両方の入力に含まれるバージョンをまとめ、重複を除いて `generated` を更新します。監査ログでは、上流からパッケージを取得した記録だけが対象です。ロックファイルは別に読み取るので、配布サーバー経由で取得したローカルパッケージも記載内容に応じて対象になります。`package.json` は入力に使えません。既存の `manual` と、Miopa が判定に使わない独自のプロパティは保持されます。
+
+## ログ
+
+`record` と `enforce` は監査ログを JSON Lines 形式で標準出力に書きます。`--log-file` を指定すると同じ内容をファイルにも書きます。同じパスで再度起動すると既存の内容は上書きされます。ログのローテーションは行いません。`through` は監査ログを出力せず、`--log-file` も無視します。
+
+アーカイブの `HEAD` にも `GET` と同じバージョンの許可条件が適用されます。Miopa は `HEAD` の成功を `tarball_head` として記録し、この記録からは許可リストを生成しません。`record` と `enforce` で許可リストの生成に使えるのは、上流から最後まで取得したアーカイブのログだけです。書き換えたメタデータには `Cache-Control: no-store` を付けます。
+
+`requestId` はリクエストとログを対応付ける識別子です。`--expose-request-id-header` を指定すると、レスポンスの `x-miopa-request-id` ヘッダーにも表示されます。`requestedSpec` は、パッケージ名の問い合わせや転送だけのリクエストでは `null`、アーカイブのバージョンが分かる場合はその値です。
+
+Miopa がリクエストやアーカイブの検証などで `400`、`403`、`404`、`502` を返す場合、応答本文には `statusCode`、`error`、`code`、`message` が入ります。上流のエラーをそのまま転送する場合は、上流の応答本文を返します。
+
+## 実装
+
+Miopa は Fastify でリクエストを受け、`Ajv` で許可リストを検証し、`semver` でバージョンを判定します。クライアントに返すアーカイブの URL は、`Forwarded`、`X-Forwarded-*`、`Host` などのリクエスト情報から組み立てます。パスの扱いはリポジトリの `SPEC.md` に記載しています。
+
+## 開発
+
+`npm ci` を実行すると、統合テストで使う pnpm も指定のバージョンでインストールされます。Corepack や pnpm をグローバルにインストールする必要はありません。
+
+Windows では、pnpm のインストールスクリプトがコマンドの起動に必要なファイルを準備します。npm 12 でこのスクリプトを実行できるように、`package.json` の `allowScripts` で指定したバージョンの pnpm だけに実行を許可しています。pnpm を更新する際はスクリプトの内容を確認し、依存関係とロックファイルに加えて `allowScripts` のバージョンも更新してください。
+
+```bash
+npm ci
+npm run check
+npm test
+npm run build
+```
+
+`npm run test:coverage` で全テストを実行すると、分岐と行のカバレッジが `coverage/` に出力されます。梱包後の CLI はテスト内で別の Node.js プロセスを起動して確認します。
+
+### Miopa の配信テストと公開
+
+[CI](https://github.com/iwizsophy/miopa/blob/main/.github/workflows/ci.yml) は Ubuntu と Windows で Node.js 24 と 26 を使い、型検査、カバレッジの計測を含むテスト、ビルドを実行します。一時レジストリの Verdaccio に配信し、毎回空のキャッシュから2通りの方法でインストールして動作を確認します。
+
+- 1回目はバージョン番号を指定します。
+- 2回目は正式版なら `miopa`、開発版なら `miopa@dev` を指定します。
+
+GitHub Actions でのアーカイブとメタデータの保存期間は7日間です。プッシュやタグの作成だけで外部に配信されることはありません。
+
+配布担当者が手動で実行する **Publish Miopa** の既定の操作は `verify` です。開発版は `develop` で `development` を選び、GitHub にプレリリースとして登録します。
+
+正式版は `main` で `bootstrap` または `publish` を選んでください。ワークフローが GitHub に正式版を公開し、承認後に同じアーカイブを取得してハッシュ値を再確認してから npm に送ります。初回の設定や再試行の方法は[配布担当者向けの手順](https://github.com/iwizsophy/miopa/blob/main/RELEASING.md#日本語)を参照してください。
+
+## プロジェクトへの参加
+
+不具合の報告や変更の提案については、[貢献ガイド](./CONTRIBUTING.md#日本語)を参照してください。脆弱性の報告先は[セキュリティポリシー](./SECURITY.md#日本語)、参加者の言動についての相談先は[行動規範](./CODE_OF_CONDUCT.md#日本語)に記載しています。各バージョンの変更内容は [GitHub Releases](https://github.com/iwizsophy/miopa/releases) で確認できます。
+
+## ライセンス
+
+Miopa 本体のコードとドキュメントには [MIT ライセンス](./LICENSE)を適用します。依存パッケージと Miopa が配信するパッケージには、それぞれのライセンスが適用されます。実行時に直接使う依存パッケージは[第三者の著作権表示](./THIRD-PARTY-NOTICES.md)で確認してください。ライセンスファイルを同梱した最初の配布版は `v0.2.1` です。

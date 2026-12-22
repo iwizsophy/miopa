@@ -1,0 +1,201 @@
+name: Publish Miopa
+run-name: "Miopa ${{ inputs.version }} · ${{ inputs.operation }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable package.json version without the v prefix
+        required: true
+        type: string
+      operation:
+        description: Verify only, GitHub prerelease (develop), or GitHub release then npm first release / update (main)
+        required: true
+        default: verify
+        type: choice
+        options: [verify, development, bootstrap, publish]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: miopa-npm-release
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+  request:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VERSION: ${{ inputs.version }}
+      BUILT: ${{ needs.ci.outputs.version }}
+      OPERATION: ${{ inputs.operation }}
+      VISIBILITY: ${{ github.event.repository.visibility }}
+    steps:
+      - name: Check the requested version and release source
+        id: source
+        shell: bash
+        run: |
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || "$VERSION" != "$BUILT" ]]; then
+            echo "::error::Enter the exact stable version from package.json."
+            exit 1
+          fi
+          case "$OPERATION" in
+            verify) exit 0 ;;
+            development) branch=develop ;;
+            bootstrap|publish) branch=main ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$GITHUB_REPOSITORY" != iwizsophy/miopa || "$GITHUB_REF" != "refs/heads/$branch" || "$VISIBILITY" != public ]]; then
+            echo "::error::Select $branch in the public iwizsophy/miopa repository."
+            exit 1
+          fi
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || { echo "::error::Start a fresh run for a new approval."; exit 1; }
+
+  release:
+    name: Publish GitHub release for ${{ github.ref_name }}
+    needs: [ci, request]
+    if: >-
+      github.repository == 'iwizsophy/miopa' &&
+      github.event.repository.visibility == 'public' &&
+      github.run_attempt == '1' &&
+      ((github.ref == 'refs/heads/develop' && inputs.operation == 'development') ||
+       (github.ref == 'refs/heads/main' && (inputs.operation == 'bootstrap' || inputs.operation == 'publish')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      release-id: ${{ steps.github.outputs.release-id }}
+    env:
+      VERSION: ${{ needs.ci.outputs.version }}${{ inputs.operation == 'development' && format('-dev.{0}', github.run_id) || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/github-release.mjs
+          sparse-checkout-cone-mode: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          check-latest: true
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.ci.outputs.artifact-id }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: release
+      - &hashes
+        name: Check both files against the hashes from CI
+        id: hashes
+        env:
+          ARCHIVE_HASH: ${{ needs.ci.outputs.archive-sha256 }}
+          METADATA_HASH: ${{ needs.ci.outputs.metadata-sha256 }}
+        working-directory: release
+        shell: bash
+        run: |
+          [[ "$ARCHIVE_HASH" =~ ^[0-9a-f]{64}$ && "$METADATA_HASH" =~ ^[0-9a-f]{64}$ ]]
+          archive="miopa-$VERSION.tgz"
+          printf '%s  %s\n' "$ARCHIVE_HASH" "$archive" "$METADATA_HASH" "$archive.metadata.json" |
+            sha256sum --check --strict
+      - name: Publish the verified archive and metadata at this commit
+        id: github
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/github-release.mjs
+
+  publish:
+    name: Approve npm ${{ inputs.operation }} for miopa@${{ needs.ci.outputs.version }}
+    needs: [ci, request, release]
+    if: >-
+      github.repository == 'iwizsophy/miopa' &&
+      github.event.repository.visibility == 'public' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' &&
+      needs.release.outputs.release-id != '' &&
+      (inputs.operation == 'bootstrap' || inputs.operation == 'publish')
+    environment: npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.ci.outputs.version }}
+    steps:
+      - *node
+      # GitHub can create missing environments without protection rules.
+      # A previous attempt's approval must never authorize different bytes.
+      - name: Require an explicit approval for this run
+        id: approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          const { GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GH_TOKEN } = process.env;
+          assert.equal(GITHUB_RUN_ATTEMPT, '1', 'Dispatch a new run for a fresh approval');
+          const res = await fetch(`https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/approvals`, {
+            headers: { Authorization: `Bearer ${GH_TOKEN}` }
+          });
+          assert(res.ok, 'Unable to verify deployment approval');
+          const approved = (await res.json()).some(review =>
+            review.state === 'approved' && review.environments.some(env => env.name === 'npm'));
+          assert(approved, 'A reviewer must approve the target environment for this run');
+          NODE
+      - name: Fetch the approved stable release from GitHub
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.release.outputs.release-id }}
+        shell: bash
+        run: |
+          tag="v$VERSION"
+          repo="repos/$GITHUB_REPOSITORY"
+          [[ "$(gh api "$repo/commits/refs/tags/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
+          stable=$(gh api "$repo/releases/tags/$tag" --jq \
+            'select(.draft == false and .prerelease == false) | .tag_name + " " + (.id | tostring)')
+          [[ "$stable" == "$tag $RELEASE_ID" ]]
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir release \
+            --pattern "miopa-$VERSION.tgz" --pattern "miopa-$VERSION.tgz.metadata.json"
+      - *hashes
+      - name: Check registry state before publishing
+        id: registry
+        env:
+          OPERATION: ${{ inputs.operation }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          const res = await fetch('https://registry.npmjs.org/miopa');
+          const pkg = await res.json();
+          if (process.env.OPERATION === 'bootstrap') {
+            assert(res.status === 404 && pkg.error === 'Not found', 'Bootstrap requires an unregistered name');
+          } else {
+            assert(res.ok && pkg.name === 'miopa' && pkg.versions, 'Expected an existing npm package');
+            assert(!Object.hasOwn(pkg.versions, process.env.VERSION), 'Version already published');
+          }
+          NODE
+      - name: Stage the first release for npm 2FA approval
+        if: inputs.operation == 'bootstrap'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        shell: bash
+        run: |
+          : "${NODE_AUTH_TOKEN:?Set the temporary stage-only token in the npm environment}"
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/miopa-npmrc"
+          trap 'rm -f "$NPM_CONFIG_USERCONFIG"' EXIT
+          printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$NPM_CONFIG_USERCONFIG"
+          npm stage publish "./release/miopa-$VERSION.tgz" --ignore-scripts --access public --registry=https://registry.npmjs.org/
+      - name: Publish the approved archive with npm trusted publishing
+        if: inputs.operation == 'publish'
+        shell: bash
+        run: npm publish "./release/miopa-$VERSION.tgz" --ignore-scripts --access public --provenance --registry=https://registry.npmjs.org/

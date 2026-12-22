@@ -1,0 +1,18 @@
+# Disposable CI registry. Bind the host port to 127.0.0.1 only.
+storage: ../storage
+auth:
+  htpasswd:
+    file: ../storage/htpasswd
+    max_users: 1
+web:
+  enable: false
+uplinks:
+  npmjs:
+    url: https://registry.npmjs.org/
+packages:
+  miopa:
+    access: $all
+    publish: $authenticated
+  '**':
+    access: $all
+    proxy: npmjs

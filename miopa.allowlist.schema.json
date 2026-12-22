@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "./miopa.allowlist.schema.json",
+  "title": "Miopa allowlist",
+  "type": "object",
+  "required": [
+    "packages"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "packages": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^(?:@[^/]+/)?[^/]+$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/packageEntry"
+      }
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "packageEntry": {
+      "type": "object",
+      "required": [
+        "generated"
+      ],
+      "properties": {
+        "manual": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/manualRule"
+          }
+        },
+        "generated": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pinRule"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "manualRule": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/pinRule"
+        },
+        {
+          "$ref": "#/$defs/rangeRule"
+        },
+        {
+          "$ref": "#/$defs/passRule"
+        }
+      ]
+    },
+    "pinRule": {
+      "type": "object",
+      "required": [
+        "kind",
+        "value"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pin"
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "rangeRule": {
+      "type": "object",
+      "required": [
+        "kind",
+        "value"
+      ],
+      "properties": {
+        "kind": {
+          "const": "range"
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "passRule": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pass"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

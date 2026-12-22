@@ -1,0 +1,37 @@
+{
+  "$schema": "./miopa.allowlist.schema.json",
+  "packages": {
+    "axios": {
+      "manual": [
+        {
+          "kind": "range",
+          "value": "^1.8.0",
+          "note": "Allow minor updates while the app is being stabilized."
+        }
+      ],
+      "generated": [
+        {
+          "kind": "pin",
+          "value": "1.8.4"
+        }
+      ]
+    },
+    "@types/node": {
+      "generated": [
+        {
+          "kind": "pin",
+          "value": "24.0.0"
+        }
+      ]
+    },
+    "typescript": {
+      "manual": [
+        {
+          "kind": "pass",
+          "reason": "Toolchain package is intentionally unmanaged by miopa."
+        }
+      ],
+      "generated": []
+    }
+  }
+}

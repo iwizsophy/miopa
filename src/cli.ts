@@ -1,0 +1,94 @@
+#!/usr/bin/env node
+import { resolveGenerateAllowlistCommandOptions, resolveStartCommandOptions } from "./config";
+import { generateAllowlist } from "./generate-allowlist";
+import { startServer } from "./server";
+import { doctorUsage, runDoctor } from "./doctor";
+import { importUsage, runImport } from "./import-package";
+import { generateMetadataUsage, runGenerateMetadata } from "./release-metadata";
+import { refreshUsage, runRefresh } from "./refresh-metadata";
+
+function printUsage(): void {
+  console.error(`Usage:
+  miopa start [--config <path>] [--mode <record|enforce|through>] [--host <host>] [--port <port>] [--local-dir <folder>] [--allowlist <path>] [--log-file <path>] [--upstream-registry <url>] [--expose-request-id-header]
+  miopa generate-allowlist [--logs <path>] [--lockfile <path>] [--out <path>]
+  ${generateMetadataUsage}
+  ${refreshUsage}
+  ${importUsage}
+  ${doctorUsage}`);
+}
+
+async function main(): Promise<void> {
+  const [command, ...rest] = process.argv.slice(2);
+  const cwd = process.cwd();
+
+  if (!command || ["--help", "-h", "help"].includes(command) ||
+      (["start", "generate-allowlist", "generate-metadata", "refresh", "import"].includes(command) &&
+        rest.length === 1 && ["--help", "-h"].includes(rest[0]))) {
+    printUsage();
+    process.exitCode = 0;
+    return;
+  }
+
+  if (command === "start") {
+    const options = await resolveStartCommandOptions(rest, cwd);
+    const server = await startServer(options);
+
+    const shutdown = async (): Promise<void> => {
+      await server.close();
+      process.exit(0);
+    };
+
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+    return;
+  }
+
+  if (command === "generate-allowlist") {
+    const options = resolveGenerateAllowlistCommandOptions(rest, cwd);
+    const result = await generateAllowlist(options);
+    console.error(`Generated allowlist at ${options.outPath} (${Object.keys(result.packages).length} packages).`);
+    return;
+  }
+
+  if (command === "generate-metadata") {
+    console.log(await runGenerateMetadata(rest, cwd));
+    return;
+  }
+
+  if (command === "refresh") {
+    for (const { name, versions, archives } of await runRefresh(rest, cwd)) {
+      console.log(`Refreshed ${name}: ${versions} versions, ${archives} archive downloads.`);
+    }
+    return;
+  }
+
+  if (command === "import") {
+    const { name, version, created, importDirectory } = await runImport(rest, cwd);
+    console.log(`${created ? "Registered" : "Already registered"} ${name}@${version} as local in ${importDirectory}. Restart a running Miopa to apply registrations.`);
+    return;
+  }
+
+  if (command === "doctor") {
+    if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
+      console.log(doctorUsage);
+      return;
+    }
+    try {
+      const report = await runDoctor(rest, cwd);
+      console.log(report.lines.join("\n"));
+      process.exitCode = report.exitCode;
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : "Could not inspect client routing.");
+      process.exitCode = 2;
+    }
+    return;
+  }
+
+  printUsage();
+  throw new Error(`Unknown command: ${command}`);
+}
+
+void main().catch((error) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+});
