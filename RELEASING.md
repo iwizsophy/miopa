@@ -26,7 +26,15 @@ Use **Actions → Publish Miopa → Run workflow** in `iwizsophy/miopa`. Enter t
 
 ## npm credentials and approval
 
-For an unregistered name, store a short-lived, stage-only npm granular token as the `npm` environment secret `NPM_BOOTSTRAP_TOKEN`. Select `Read and write (stage only)` and `All packages` for the new name. Use an account with minimal access and leave 2FA bypass off. **[Staging](https://docs.npmjs.com/staged-publishing/) immediately makes the placeholder `miopa@0.0.0-stage` public.** Run `bootstrap` only when ready to release. Revoke the token and delete the secret after staging.
+For an unregistered name, store a short-lived, stage-only npm granular token as the `npm` environment secret `NPM_BOOTSTRAP_TOKEN`. Select `Read and write (stage only)` and `All packages` for the new name. Use an account with minimal access and leave 2FA bypass off.
+
+Before the first release, run [Check npm authentication](./.github/workflows/check-npm-auth.yml) from **Actions** on `main`. Review the commit and approve the `npm` environment for this check.
+
+The job runs `npm whoami` against the official registry and expects `iwizsophy`. It creates no deployment, tag or release and uploads no package. Success confirms the token's identity only. Check the staging permission and expiration on npm separately.
+
+If the check fails, verify the account and token, update the environment secret if needed and use **Run workflow** to start a fresh run.
+
+**[Staging](https://docs.npmjs.com/staged-publishing/) immediately makes the placeholder `miopa@0.0.0-stage` public.** Run `bootstrap` only when ready to release. Revoke the token and delete the secret after staging.
 
 As the reviewer, run `npm --version` and check that you have [npm 11.15.0](https://github.com/npm/cli/releases/tag/v11.15.0) or later for `npm stage download`. Sign in with `npm login`, select the entry under **Staged Packages** on npm and check the SHA-256 of the archive retrieved with `npm stage download <stage-id>` against the release notes before approving with 2FA. If the placeholder remains after rejection, resolve any pending stage and use the existing-package procedure.
 
@@ -71,6 +79,12 @@ Compare `npm view miopa@X.Y.Z dist.integrity` with `archive.integrity` in the me
 ### npm の認証と承認
 
 パッケージ名が未登録の場合は、npm で有効期間の短いトークン（`Read and write (stage only)`）を発行し、環境 `npm` のシークレット `NPM_BOOTSTRAP_TOKEN` に登録します。未登録の名前には `All packages` を選ぶため、権限を絞ったアカウントを使い、2要素認証の省略は許可しません。
+
+初回配信の前に、配布担当者は **Actions** で [Check npm authentication](./.github/workflows/check-npm-auth.yml) を選び、`main` で実行します。承認者は対象のコミットを確認し、環境 `npm` の使用を承認してください。
+
+このジョブは公式 npm レジストリで `npm whoami` を実行し、アカウント名が `iwizsophy` と一致するかを確認します。デプロイ記録やタグ、リリースは作成せず、パッケージも送信しません。ステージングの権限と有効期限は npm の画面で別途確認してください。
+
+認証に失敗した場合は、配布担当者がアカウントとトークンを確認し、必要に応じてシークレットを更新します。その後、**Run workflow** で新しく実行してください。
 
 **[ステージング](https://docs.npmjs.com/staged-publishing/)の時点で仮のバージョン `miopa@0.0.0-stage` が公開されます。** 公開の準備が整ってから `bootstrap` を実行してください。送信後はトークンを失効させ、シークレットを削除します。
 

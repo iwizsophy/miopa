@@ -1,0 +1,41 @@
+name: Check npm authentication
+
+on: workflow_dispatch
+
+permissions: {}
+
+jobs:
+  whoami:
+    name: Verify the bootstrap token without publishing
+    if: >-
+      github.repository == 'iwizsophy/miopa' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: npm
+      deployment: false
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+      - name: Check the npm account
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: |
+          : "${NODE_AUTH_TOKEN:?Set NPM_BOOTSTRAP_TOKEN in the npm environment}"
+          # Keep arbitrary registry output out of the public workflow log.
+          if ! account=$(npm whoami --registry=https://registry.npmjs.org/ --no-update-notifier --logs-max=0 2>/dev/null); then
+            echo "::error::npm whoami failed. Check registry connectivity and token validity."
+            exit 1
+          fi
+          if [[ "$account" != iwizsophy ]]; then
+            echo "::error::Unexpected npm account."
+            exit 1
+          fi
+          echo "npm whoami confirmed iwizsophy."
