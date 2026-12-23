@@ -52,7 +52,7 @@ async function main(): Promise<void> {
     if (rest.length && (rest.length !== 1 || rest[0] !== "--full")) throw new Error("Usage: miopa update-osv [--full]");
     const { updateOsv, osvDirectory } = await import("./osv-store.js");
     const { full, changes } = await updateOsv(rest.length === 1);
-    console.log(`OSV ${full ? "snapshot" : "incremental update"}: ${changes} records in ${osvDirectory()}.`);
+    console.log(`OSV ${full ? "snapshot" : "incremental update"}: ${changes} ${changes === 1 ? "record" : "records"} in ${osvDirectory()}.`);
     return;
   }
 

@@ -34,10 +34,12 @@ describe("miopa update-osv", () => {
     { args: [], force: false, full: true, label: "snapshot" },
     { args: ["--full"], force: true, full: true, label: "snapshot" }
   ])("passes force=$force and reports the actual $label", async ({ args, force, full, label }) => {
-    update.mockResolvedValue({ full, changes: 7 });
+    const changes = full ? 7 : 1;
+    update.mockResolvedValue({ full, changes });
     await cli("update-osv", ...args);
     expect(update).toHaveBeenCalledExactlyOnceWith(force);
-    expect(console.log).toHaveBeenCalledWith("OSV " + label + ": 7 records in test-cache.");
+    const count = full ? "7 records" : "1 record";
+    expect(console.log).toHaveBeenCalledWith("OSV " + label + ": " + count + " in test-cache.");
     expect(process.exit).not.toHaveBeenCalled();
   });
 

@@ -81,7 +81,7 @@ describe("local OSV scans", () => {
       { ...entry, version: "1.0.1" }
     );
     expect(await scan("--logs", "audit")).toEqual({
-      exitCode: 0, lines: ["Checked 1 public npm versions. Known malware matches: 0."]
+      exitCode: 0, lines: ["Checked 1 public npm version. Known malware matches: 0."]
     });
     await logs({ ...entry, registryOrigin: origin, upstream: "https://cdn.example" });
     expect((await scan("--logs", "audit")).exitCode).toBe(1);

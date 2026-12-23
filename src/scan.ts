@@ -110,7 +110,7 @@ export async function runScan(args: string[], cwd: string) {
       }
     }
     const count = lines.length;
-    lines.push(`Checked ${releases.size} public npm versions. Known malware matches: ${count}.`);
+    lines.push(`Checked ${releases.size} public npm ${releases.size === 1 ? "version" : "versions"}. Known malware matches: ${count}.`);
     return { exitCode: count ? 1 : 0, lines };
   } finally { reader.close(); }
 }
