@@ -82,6 +82,65 @@ Before installing internal packages, configure their sources in Miopa and run `m
 
 The server listens on `127.0.0.1:4873` by default. Use `--host`, `--port`, and `--expose-request-id-header` when you need to change the bind address or expose `x-miopa-request-id` for debugging.
 
+## Limit new releases and block known npm malware
+
+Add the following to the server's `miopa.config.json` and restart Miopa. This example waits 72 hours after each version is published. Even after that, Miopa blocks versions listed as malicious in the OSV npm export.
+
+```json
+{
+  "security": {
+    "releaseAge": { "minimumDays": 3 },
+    "malware": { "enabled": true }
+  }
+}
+```
+
+To try this without an allowlist, run `miopa start --mode record`. All security checks are off by default. Include only the checks you want to enable.
+
+- **Waiting period.** `minimumDays` is a nonnegative integer. Each day is 24 hours. A positive value also blocks versions with missing or invalid publication times. For an urgent fix, add `"exclude": ["@example/core@1.2.3"]` inside `releaseAge`. Each exception waives only the age check for that exact version.
+- **Malware.** Miopa checks active `MAL-` reports in the [OSV npm export](https://google.github.io/osv.dev/data/). This check covers known malware. It cannot rule out new threats or detect general vulnerabilities. Add `"action": "warn"` inside `malware` to log a warning when fetching a flagged archive and permit the download. The default is `"block"`.
+
+These checks apply to the upstream host `registry.npmjs.org` in all modes including `through`. In `enforce`, the allowlist must also permit the version. Local archives, GitHub Releases, internal registries and mirrors on other hosts are outside the policy.
+
+Miopa filters versions before resolution and checks the archive again before fetching it. If a lockfile pins a blocked version, the download fails. Miopa cannot control client cache hits or downloads that bypass the proxy. Use `miopa doctor` to check your routes.
+
+### Update the OSV database
+
+On first use, Miopa downloads the npm export (several hundred MB) and builds a per-user SQLite database. It checks for changes hourly and normally fetches only added or modified reports. Miopa sends no package names or registry credentials to OSV.
+
+```bash
+miopa update-osv
+miopa update-osv --full
+```
+
+The first command checks for updates immediately. Use `--full` to rebuild from the entire export. To change the storage directory, set `MIOPA_OSV_CACHE_DIR` to the same absolute path for both the server and the update command.
+
+The default `malware.refreshHours` is 1 and `malware.maxAgeHours` is 24. If an update fails, Miopa keeps using the last successful snapshot until it expires. With no usable snapshot, even `warn` returns HTTP `503` for public npm downloads. Check connectivity and run `miopa update-osv`. See the [policy and recovery guide](./OSV.md) for details.
+
+### Emergency blocks and decision reports
+
+Add `"denylist": { "example-package": "*", "@example/core": ">=2.0.0 <2.1.5" }` inside `security` and restart Miopa. Use exact package names and nonempty SemVer ranges. Ranges include prereleases. This example blocks every public version of `example-package` and the specified range of `@example/core`. Allowlist matches and waiting-period exceptions do not override a block.
+
+```bash
+miopa explain @example/core@2.0.0 --mode record
+```
+
+Use an exact version and the same options as the server. Miopa displays the source, policy checks, any remaining wait and the final decision. It reads the local OSV database and requests only public npm metadata if a publication time is needed. It does not fetch an archive or verify that one exists. Exit codes are 0 for allow, 1 for block and 2 for an incomplete check.
+
+### Check for malware reported after a download
+
+When OSV is enabled, `record` and `enforce` retain public npm downloads for 30 days. Set `security.malware.historyDays` to 0 to stop recording new entries. `through` does not save downloads. Each successful OSV update checks retained versions and warns on standard error about newly matching reports. The local history stores names, versions, expiry and report IDs. Projects sharing the same OSV cache also share this history.
+
+```bash
+miopa scan --history
+miopa scan --logs ./miopa.log.jsonl --lockfile ./package-lock.json
+miopa scan --lockfile ./pnpm-lock.yaml --server-dir ../gate
+```
+
+Supply one or more inputs. The scan uses the local OSV snapshot without network access and shows which inputs contained each affected version. For a lockfile with no explicit registry or with a Miopa URL, use the same routing as the server. In the example, `--server-dir ../gate` reads the server configuration and `.npmrc` from `../gate`, while input paths remain relative to the current directory. Without this option, Miopa uses the directory containing an explicit `--config` or `MIOPA_CONFIG` file, or the current directory if neither is set.
+
+A match does not establish that the code ran. Exit codes are 0 for no known matches, 1 for matches and 2 for an incomplete check. Run `miopa update-osv` first if the database is missing or expired.
+
 ## Register an internal package from a local archive
 
 In the directory where you run Miopa, register an archive made with `npm pack`. If Miopa is already running, restart it after the import to apply the new rule.
@@ -232,6 +291,8 @@ Then run `miopa start` in that environment. Miopa uses the first available crede
 
 Place archives produced by `npm pack` in a folder such as `./vendor/npm`. For packages without an assigned source, choose how much of the public registry to make available alongside them.
 
+The table assumes no `security` settings. If configured, the additional checks apply to public npm downloads in every mode.
+
 | Public packages to offer | Server command |
 | --- | --- |
 | Versions allowed by `./miopa.allowlist.json` | `miopa start --local-dir ./vendor/npm --mode enforce` |
@@ -345,7 +406,7 @@ Miopa ignores extra properties when checking the allowlist.
 
 `generate-allowlist` combines the versions from `--logs` and `--lockfile` when you specify both. It skips local downloads when reading audit logs. It reads the lockfile independently, so a package served by the local registry can still contribute a pin through the lockfile. Supported inputs are `package-lock.json`, `npm-shrinkwrap.json`, and `pnpm-lock.yaml`. The command preserves `manual` rules and extra properties on package entries. It does not read `package.json`.
 
-Miopa-generated `400`, `403`, `404`, and `502` responses use a stable JSON body with `statusCode`, `error`, `code`, and `message`. Upstream errors are passed through for packages served exclusively by the upstream registry.
+Miopa-generated `400`, `403`, `404`, `502`, and `503` responses use a stable JSON body with `statusCode`, `error`, `code`, and `message`. Upstream errors are passed through for packages served exclusively by the upstream registry.
 
 ## Logging
 

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { lstat, readFile } from "node:fs/promises";
 
+import { securityPolicy } from "./security-policy";
 import type { MiopaMode, GenerateAllowlistCommandOptions, StartCommandOptions } from "./types";
 
 export const defaultConfigName = "miopa.config.json";
@@ -18,6 +19,7 @@ async function present(file: string): Promise<boolean> {
 type ParsedArgs = Record<string, string | boolean | undefined>;
 
 type ConfigFile = Partial<{
+  security: StartCommandOptions["security"];
   githubReleases: StartCommandOptions["githubReleases"];
   allowlistPath: string;
   exposeRequestIdHeader: boolean;
@@ -31,6 +33,7 @@ type ConfigFile = Partial<{
 }>;
 
 const configTypes = {
+  security: "object",
   githubReleases: "object",
   allowlistPath: "string", exposeRequestIdHeader: "boolean", host: "string", localDir: "string",
   logFilePath: "string", mode: "string", packageSources: "object", port: "number", upstreamRegistry: "string"
@@ -98,6 +101,7 @@ async function readConfigFile(configPath: string, required: boolean): Promise<Co
         throw new Error(`Invalid ${key} in ${configPath}.`);
       }
     }
+    securityPolicy((config as ConfigFile).security);
     return config as ConfigFile;
   } catch (error) {
     if (error instanceof SyntaxError) throw new SyntaxError(`Invalid JSON in ${configPath}.`);
@@ -116,6 +120,19 @@ function getString(
   }
 
   return envValue ?? configValue ?? fallback;
+}
+
+// Diagnostics can be run in a client project. Keep its input paths separate
+// from the directory that supplies the server's .npmrc and relative settings.
+export async function resolveInspectionOptions(
+  cwd: string, values: { "server-dir"?: string; config?: string }, defaultRoot = cwd
+): Promise<StartCommandOptions> {
+  const explicit = values.config ?? process.env.MIOPA_CONFIG;
+  if (explicit !== undefined && !explicit.trim()) throw new Error("--config requires a file path.");
+  const directory = values["server-dir"] && path.resolve(cwd, values["server-dir"]);
+  const config = explicit && path.resolve(directory || cwd, explicit);
+  const server = directory || (config ? path.dirname(config) : defaultRoot);
+  return resolveStartCommandOptions(config ? ["--config", config] : [], server);
 }
 
 export async function resolveStartCommandOptions(
@@ -182,6 +199,7 @@ export async function resolveStartCommandOptions(
         )
       : undefined,
     mode,
+    security: configFile.security,
     githubReleases: configFile.githubReleases,
     packageSources: configFile.packageSources,
     port: parseNumber(

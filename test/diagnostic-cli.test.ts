@@ -1,0 +1,48 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const commands = vi.hoisted(() => ({ scan: vi.fn(), explain: vi.fn() }));
+vi.mock("../src/scan", () => ({ runScan: commands.scan, scanUsage: "miopa scan [--history]" }));
+vi.mock("../src/explain", () => ({ runExplain: commands.explain, explainUsage: "miopa explain <name@version>" }));
+
+describe.each(["explain", "scan"] as const)("miopa %s CLI", command => {
+  const argv = process.argv;
+  const exitCode = process.exitCode;
+  const args = command === "explain" ? ["pkg@1.0.0"] : ["--history"];
+
+  beforeEach(() => {
+    vi.resetModules();
+    commands[command].mockReset();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    process.argv = argv;
+    process.exitCode = exitCode;
+    vi.restoreAllMocks();
+  });
+  async function call(rest: string[]) {
+    process.argv = [process.execPath, "miopa", command, ...rest];
+    await import("../src/cli.js");
+    await vi.dynamicImportSettled();
+  }
+
+  it("shows command help without running checks", async () => {
+    await call(["--help"]);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("miopa " + command));
+    expect(commands[command]).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(0);
+  });
+  it.each([0, 1, 2])("prints the report with exit code %i", async status => {
+    commands[command].mockResolvedValue({ exitCode: status, lines: ["summary", "result"] });
+    await call(args);
+    expect(commands[command]).toHaveBeenCalledWith(args, process.cwd());
+    expect(console.log).toHaveBeenCalledWith("summary\nresult");
+    expect(process.exitCode).toBe(status);
+  });
+  it("uses exit code 2 on incomplete checks", async () => {
+    commands[command].mockRejectedValue(new Error("invalid input"));
+    await call(args);
+    expect(console.error).toHaveBeenCalledWith("invalid input");
+    expect(process.exitCode).toBe(2);
+  });
+});

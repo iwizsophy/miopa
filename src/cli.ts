@@ -2,6 +2,8 @@
 import { resolveGenerateAllowlistCommandOptions, resolveStartCommandOptions } from "./config";
 import { generateAllowlist } from "./generate-allowlist";
 import { startServer } from "./server";
+import { scanUsage, runScan } from "./scan";
+import { explainUsage, runExplain } from "./explain";
 import { doctorUsage, runDoctor } from "./doctor";
 import { importUsage, runImport } from "./import-package";
 import { generateMetadataUsage, runGenerateMetadata } from "./release-metadata";
@@ -10,6 +12,9 @@ import { refreshUsage, runRefresh } from "./refresh-metadata";
 function printUsage(): void {
   console.error(`Usage:
   miopa start [--config <path>] [--mode <record|enforce|through>] [--host <host>] [--port <port>] [--local-dir <folder>] [--allowlist <path>] [--log-file <path>] [--upstream-registry <url>] [--expose-request-id-header]
+  miopa update-osv [--full]
+  ${explainUsage}
+  ${scanUsage}
   miopa generate-allowlist [--logs <path>] [--lockfile <path>] [--out <path>]
   ${generateMetadataUsage}
   ${refreshUsage}
@@ -22,7 +27,7 @@ async function main(): Promise<void> {
   const cwd = process.cwd();
 
   if (!command || ["--help", "-h", "help"].includes(command) ||
-      (["start", "generate-allowlist", "generate-metadata", "refresh", "import"].includes(command) &&
+      (["start", "generate-allowlist", "generate-metadata", "refresh", "import", "update-osv", "explain", "scan"].includes(command) &&
         rest.length === 1 && ["--help", "-h"].includes(rest[0]))) {
     printUsage();
     process.exitCode = 0;
@@ -40,6 +45,14 @@ async function main(): Promise<void> {
 
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
+    return;
+  }
+
+  if (command === "update-osv") {
+    if (rest.length && (rest.length !== 1 || rest[0] !== "--full")) throw new Error("Usage: miopa update-osv [--full]");
+    const { updateOsv, osvDirectory } = await import("./osv-store.js");
+    const { full, changes } = await updateOsv(rest.length === 1);
+    console.log(`OSV ${full ? "snapshot" : "incremental update"}: ${changes} records in ${osvDirectory()}.`);
     return;
   }
 
@@ -68,17 +81,18 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "doctor") {
+  if (command === "explain" || command === "doctor" || command === "scan") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
       console.log(doctorUsage);
       return;
     }
     try {
-      const report = await runDoctor(rest, cwd);
+      const run = { explain: runExplain, doctor: runDoctor, scan: runScan }[command];
+      const report = await run(rest, cwd);
       console.log(report.lines.join("\n"));
       process.exitCode = report.exitCode;
     } catch (error) {
-      console.error(error instanceof Error ? error.message : "Could not inspect client routing.");
+      console.error(error instanceof Error ? error.message : "Could not inspect package policy.");
       process.exitCode = 2;
     }
     return;
