@@ -1,6 +1,6 @@
 {
   "name": "miopa",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local registry proxy for npm and pnpm with package source routing and version controls",
   "license": "MIT",
   "homepage": "https://github.com/iwizsophy/miopa#readme",
@@ -31,6 +31,7 @@
     "dist",
     "README.md",
     "README.ja.md",
+    "OSV.md",
     "CHANGELOG.md",
     "THIRD-PARTY-NOTICES.md",
     "CONTRIBUTING.md",
@@ -56,13 +57,15 @@
     "picomatch": "^4.0.7",
     "semver": "^7.7.2",
     "tar": "^7.5.23",
-    "yaml": "^2.8.3"
+    "yaml": "^2.8.3",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/npm-package-arg": "^6.1.4",
     "@types/picomatch": "^4.0.3",
     "@types/semver": "^7.7.1",
+    "@types/yauzl": "^3.4.0",
     "@vitest/coverage-v8": "4.1.12",
     "pnpm": "12.23.0",
     "typescript": "^5.8.3",

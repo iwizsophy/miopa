@@ -6,6 +6,9 @@ import path from "node:path";
 import semver from "semver";
 
 import { collectAllowedVersions, evaluatePackageVersion, getPackageEntry, hasPassRule, loadAllowlist } from "./allowlist";
+import { checkVersion, publicNpm, securityPolicy, type SecurityBlock } from "./security-policy";
+import { registryMetadata } from "./registry-metadata";
+import { openOsvStore } from "./osv-store";
 import { AuditLogger, NoopAuditLogger } from "./logger";
 import { loadLocalPackages, localTarballMarker, readRegularFile, type LocalArchive } from "./local-packages";
 import { syncGitHubReleases } from "./release-sync";
@@ -289,8 +292,9 @@ function sendMiopaError(
   reply: FastifyReply,
   requestId: string,
   options: StartCommandOptions,
-  statusCode: 400 | 403 | 404 | 502,
+  statusCode: 400 | 403 | 404 | 502 | 503,
   code:
+    | SecurityBlock["code"]
     | "MIOPA_INVALID_REQUEST"
     | "MIOPA_INVALID_TARBALL_REQUEST"
     | "MIOPA_TARBALL_BLOCKED"
@@ -311,6 +315,22 @@ function sendMiopaError(
     error,
     message,
     statusCode
+  });
+}
+
+function denyVersion(
+  request: FastifyRequest, reply: FastifyReply, runtime: RuntimeContext, requestId: string,
+  registry: URL, name: string, version: string | null, block: SecurityBlock
+): void {
+  reply.header("cache-control", "no-store");
+  sendMiopaError(reply, requestId, runtime.options, block.status, block.code,
+    block.status === 503 ? "unavailable" : "blocked", block.message);
+  logEvent(runtime, {
+    event: version === null ? "metadata_blocked" : "tarball_blocked",
+    package: name, version, mode: runtime.mode, requestId,
+    requestPath: new URL(getRequestPath(request), "http://miopa.local").pathname,
+    requestedSpec: version, statusCode: block.status, userAgent: getRequestUserAgent(request),
+    upstream: registry.origin, reason: block.message
   });
 }
 
@@ -365,23 +385,48 @@ function buildMetadataPayload(
   registryUrl: URL,
   upstreamMetadata: JsonObject,
   packageName: string,
-  mode: StartCommandOptions["mode"],
-  allowlist: Allowlist | undefined,
+  runtime: RuntimeContext,
   assignedRegistry: boolean
 ): {
   allowedCount: number;
   matchedRule?: string;
   payload: JsonObject;
+  block?: SecurityBlock;
+  note?: string;
 } {
+  const { mode, allowlist, security, osv } = runtime;
   const nextMetadata = structuredClone(upstreamMetadata);
   const versions = (upstreamMetadata.versions ?? {}) as Record<string, JsonObject>;
   const availableVersions = Object.keys(versions);
   const packageEntry = getPackageEntry(allowlist, packageName);
   const pass = hasPassRule(packageEntry);
-  const allowedVersions =
-    mode !== "enforce"
-      ? availableVersions
-      : collectAllowedVersions(allowlist, packageName, availableVersions).allowedVersions;
+  const candidates = mode !== "enforce" ? availableVersions
+    : collectAllowedVersions(allowlist, packageName, availableVersions).allowedVersions;
+  let block: SecurityBlock | undefined;
+  let warning: string | undefined;
+  let allowedVersions = candidates;
+  if (security && publicNpm(registryUrl)) {
+    const now = Date.now();
+    allowedVersions = [];
+    for (const version of candidates) {
+      const decision = checkVersion(security, osv, packageName, version, upstreamMetadata.time, now);
+      if (decision.block?.status === 503) {
+        // An expired snapshot invalidates the whole public list, even if local archives can still be served.
+        return {
+          allowedCount: 0, block: decision.block, note: decision.block.message,
+          payload: { name: packageName, versions: {}, "dist-tags": {} }
+        };
+      }
+      if (decision.block) {
+        block ??= decision.block;
+        const times = nextMetadata.time;
+        if (times && typeof times === "object") delete (times as JsonObject)[version];
+        continue;
+      }
+      warning ??= decision.warning;
+      allowedVersions.push(version);
+    }
+  }
   const allowedVersionSet = new Set(allowedVersions);
 
   const nextVersions: Record<string, JsonObject> = {};
@@ -397,11 +442,13 @@ function buildMetadataPayload(
   nextMetadata.versions = nextVersions;
 
   const upstreamDistTags = ((upstreamMetadata["dist-tags"] ?? {}) as Record<string, string>) ?? {};
-  if (mode !== "enforce" || pass) {
+  const preserveTags = mode !== "enforce" || pass;
+  if (preserveTags && !block) {
     nextMetadata["dist-tags"] = structuredClone(upstreamDistTags);
     return {
       allowedCount: allowedVersions.length,
       matchedRule: pass ? "pass" : undefined,
+      note: warning,
       payload: nextMetadata
     };
   }
@@ -418,15 +465,17 @@ function buildMetadataPayload(
   }
 
   if (allowedVersions.length > 0) {
-    const latestVersion = [...allowedVersions].sort((left, right) =>
-      semver.compare(left, right)
-    )[allowedVersions.length - 1];
-    filteredTags.latest = latestVersion;
+    const sorted = allowedVersions.filter(v => semver.valid(v)).sort(semver.rcompare);
+    const latest = preserveTags && allowedVersionSet.has(upstreamDistTags.latest)
+      ? upstreamDistTags.latest
+      : block ? sorted.find(v => !semver.prerelease(v)) : sorted[0];
+    if (latest) filteredTags.latest = latest;
   }
-
   nextMetadata["dist-tags"] = filteredTags;
   return {
     allowedCount: allowedVersions.length,
+    matchedRule: pass ? "pass" : undefined,
+    block, note: block?.message ?? warning,
     payload: nextMetadata
   };
 }
@@ -459,31 +508,15 @@ function mergeLocalVersions(
   };
 }
 
-function assertJsonObject(value: unknown): JsonObject {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Expected object JSON payload.");
-  }
-
-  return value as JsonObject;
-}
-
-async function readRegistryMetadata(response: Response, assignedName?: string): Promise<JsonObject> {
+async function readRegistryMetadata(
+  response: Response, packageName: string, registry: URL, runtime: RuntimeContext, assigned?: URL
+): Promise<JsonObject> {
+  const checked = assigned || (runtime.security && publicNpm(registry));
   try {
-    const metadata = assertJsonObject(await response.json());
-    if (assignedName) {
-      if (metadata.name !== undefined && metadata.name !== assignedName) throw new Error();
-      const versions = assertJsonObject(metadata.versions);
-      for (const [version, entry] of Object.entries(versions)) {
-        const record = assertJsonObject(entry);
-        if (!semver.valid(version) || (record.name !== undefined && record.name !== assignedName) ||
-            (record.version !== undefined && record.version !== version)) throw new Error();
-        const dist = assertJsonObject(record.dist);
-        if (typeof dist.tarball !== "string" || !dist.tarball.trim()) throw new Error();
-      }
-    }
-    return metadata;
+    return registryMetadata(await response.json(), checked ? packageName : undefined, Boolean(assigned));
   } catch (error) {
-    if (assignedName) throw new RegistrySourceError("The assigned registry returned invalid metadata.");
+    if (assigned) throw new RegistrySourceError("The assigned registry returned invalid metadata.");
+    if (checked) throw new RegistrySourceError("The public registry returned invalid metadata.");
     throw error;
   }
 }
@@ -616,11 +649,11 @@ async function handleMetadataRequest(
   const hasUpstreamRule = Boolean(entry?.generated?.length || entry?.manual?.length);
   const prepareMetadata = (metadata: JsonObject) => {
     const result = buildMetadataPayload(
-      request, registryUrl, metadata, packageName, runtime.mode, runtime.allowlist,
+      request, registryUrl, metadata, packageName, runtime,
       Boolean(assignedRegistry)
     );
     if (localVersions) {
-      const tags = (metadata["dist-tags"] ?? {}) as Record<string, string>;
+      const tags = result.block?.status === 503 ? {} : (metadata["dist-tags"] ?? {}) as Record<string, string>;
       mergeLocalVersions(result.payload, localVersions, tags, getRequestOrigin(request));
     }
     return result;
@@ -634,7 +667,7 @@ async function handleMetadataRequest(
         request, upstreamUrl, runtime.npmConfig, "metadata", assignedRegistry
       );
       if (response.ok) {
-        upstreamPayload = prepareMetadata(await readRegistryMetadata(response, assignedRegistry ? packageName : undefined));
+        upstreamPayload = prepareMetadata(await readRegistryMetadata(response, packageName, registryUrl, runtime, assignedRegistry));
       } else if (localVersions) {
         localFallback = `upstream returned ${response.status}`;
         await response.body?.cancel();
@@ -668,6 +701,10 @@ async function handleMetadataRequest(
   }
 
   const payload = upstreamPayload ?? prepareMetadata({ name: packageName, versions: {}, "dist-tags": {} });
+  if (!localVersions && payload.block && !payload.allowedCount) {
+    denyVersion(request, reply, runtime, requestId, registryUrl, packageName, null, payload.block);
+    return;
+  }
 
   if (runtime.options.exposeRequestIdHeader) {
     reply.header("x-miopa-request-id", requestId);
@@ -699,7 +736,7 @@ async function handleMetadataRequest(
     matchedRule: payload.matchedRule,
     mode: runtime.mode,
     package: packageName,
-    reason: localVersions ? `local archives included${localFallback ? ` (${localFallback})` : ""}` : reason,
+    reason: payload.note ?? (localVersions ? `local archives included${localFallback ? ` (${localFallback})` : ""}` : reason),
     requestId,
     requestPath: url.pathname,
     statusCode: 200,
@@ -816,7 +853,7 @@ async function handleTarballRequest(
     return;
   }
 
-  const upstreamMetadata = await readRegistryMetadata(metadataResponse, assignedRegistry ? packageName : undefined);
+  const upstreamMetadata = await readRegistryMetadata(metadataResponse, packageName, registryUrl, runtime, assignedRegistry);
   const tarballResolution = resolveTarballFromMetadata(
     packageName,
     url.pathname,
@@ -882,6 +919,16 @@ async function handleTarballRequest(
       return;
     }
   }
+
+  // Lockfiles can go straight to an archive without requesting the version list.
+  const decision = runtime.security && publicNpm(registryUrl)
+    ? checkVersion(runtime.security, runtime.osv, packageName, tarballResolution.version, upstreamMetadata.time, Date.now())
+    : undefined;
+  if (decision?.block) {
+    denyVersion(request, reply, runtime, requestId, registryUrl, packageName, tarballResolution.version, decision.block);
+    return;
+  }
+  if (decision?.warning) console.warn(decision.warning);
 
   const tarballUrl = new URL(tarballResolution.tarballUrl);
   let tarballResponse = await fetchUpstream(
@@ -957,6 +1004,11 @@ async function handleTarballRequest(
     await sendResponseBody(reply, tarballResponse);
   }
 
+  if (request.method === "GET" && runtime.mode !== "through" && runtime.osv && publicNpm(registryUrl)) {
+    try { runtime.osv.observe?.(packageName, tarballResolution.version, decision?.warnedId); }
+    catch { console.warn("Could not record the download for future OSV checks."); }
+  }
+
   const matchedRule =
     runtime.mode === "enforce"
       ? evaluatePackageVersion(runtime.allowlist, tarballResolution.packageName, tarballResolution.version)
@@ -967,19 +1019,28 @@ async function handleTarballRequest(
     matchedRule,
     mode: runtime.mode,
     package: tarballResolution.packageName,
-    reason: runtime.mode === "record"
+    reason: decision?.warning ?? (runtime.mode === "record"
         ? "record mode allowed tarball"
         : runtime.mode === "through"
           ? "through mode forwarded tarball"
-        : "matched allowlist",
+        : "matched allowlist"),
     requestId,
     requestPath: url.pathname,
     statusCode: tarballResponse.status,
     upstream: tarballUrl.origin,
+    registryOrigin: registryUrl.origin,
     userAgent: getRequestUserAgent(request),
     version: tarballResolution.version,
     requestedSpec: tarballResolution.version
   });
+}
+
+function restrictedPassthroughRead(runtime: RuntimeContext, pathname: string): boolean {
+  // Unrecognized reads have no metadata or tarball name, so passthrough uses the default registry.
+  const fallback = new URL(runtime.npmConfig.defaultRegistry);
+  if (runtime.security && publicNpm(fallback)) return true;
+  const name = packageNameForRouting(pathname);
+  return name !== null && resolveRegistryForPackage(runtime.npmConfig, name).href !== fallback.href;
 }
 
 async function handlePassthroughRequest(
@@ -1024,6 +1085,7 @@ async function handlePassthroughRequest(
 }
 
 async function buildRuntime(options: StartCommandOptions): Promise<RuntimeContext> {
+  const security = securityPolicy(options.security);
   let allowlist: Allowlist | undefined;
   if (options.mode === "enforce") {
     if (!options.allowlistPath || !(await fileExists(options.allowlistPath))) {
@@ -1037,7 +1099,16 @@ async function buildRuntime(options: StartCommandOptions): Promise<RuntimeContex
   const localPackages = await loadLocalPackages(options.localDir && path.resolve(options.cwd, options.localDir),
     { directory: importDirectory, archives: imports });
   const releaseCache = await syncGitHubReleases(options, releases, localPackages);
+  let osv;
+  try {
+    if (security?.malware) osv = await openOsvStore(security.malware);
+  } catch (error) {
+    releaseCache?.close();
+    throw error;
+  }
   return {
+    security,
+    osv,
     allowlist,
     packageSources,
     localPackages,
@@ -1056,7 +1127,9 @@ export async function createServer(options: StartCommandOptions): Promise<Fastif
   });
 
   app.addHook("onClose", async () => {
-    try { await runtime.logger.close(); } finally { runtime.releaseCache?.close(); }
+    try { await runtime.logger.close(); } finally {
+      try { runtime.releaseCache?.close(); } finally { await runtime.osv?.close(); }
+    }
   });
 
   const handler = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
@@ -1074,9 +1147,16 @@ export async function createServer(options: StartCommandOptions): Promise<Fastif
       const localTarball = archiveSuffix.startsWith(localTarballMarker);
       const wrongArchiveSource = (localTarball && source instanceof URL) ||
         (archiveSuffix.startsWith(registryTarballMarker) && !(source instanceof URL));
-      if (hasInvalidArchiveMarker(url.pathname, archiveSuffix) || (source && !tarballPackageName && !metadataPackageName) ||
+      // Permit known registry APIs without opening alternate package or archive paths.
+      const registryApi = !runtime.packageSources.size &&
+        (url.pathname === "/-/v1/search" || (url.pathname === "/-/npm/v1/keys" && !url.search));
+      const restrictedRead = readable && !registryInfo && !registryApi &&
+        !tarballPackageName && !metadataPackageName && restrictedPassthroughRead(runtime, url.pathname);
+      if (restrictedRead || hasInvalidArchiveMarker(url.pathname, archiveSuffix) || (source && !tarballPackageName && !metadataPackageName) ||
           wrongArchiveSource || (runtime.packageSources.size && !packageName && !registryInfo)) {
-        const reason = "No forwarding for this operation under package source routing.";
+        const reason = restrictedRead && !runtime.packageSources.size
+          ? "This request cannot be checked against the security policy or routed to the configured registry."
+          : "No forwarding for this operation under package source routing.";
         sendMiopaError(reply, requestId, options, 403, "MIOPA_SOURCE_RESTRICTED", "blocked", reason);
         logEvent(runtime, { event: "source_blocked", mode: runtime.mode, package: packageName,
           reason, requestId, requestPath: url.pathname, statusCode: 403, upstream: "n/a",

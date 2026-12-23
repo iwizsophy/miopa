@@ -1,6 +1,6 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { resolveStartCommandOptions } from "./config";
+import { resolveInspectionOptions } from "./config";
 import { inspectClient, object, requireObject, type ClientRegistries, type Manager } from "./doctor-client";
 import { manifestInputs, overrideInputs, parseDependencySpec, readDoctorLock, type DependencyInput } from "./doctor-inputs";
 import { localArchiveHash, releasePath } from "./release-archive";
@@ -58,10 +58,8 @@ export async function runDoctor(args: string[], cwd: string): Promise<{ lines: s
   const project = path.resolve(cwd, values.project ?? ".");
   const client = await inspectClient(project, values.manager as Manager | undefined);
   if (values.registry) client.registries.registry = registryUrl(values.registry).href;
-  const explicitConfig = values.config ?? process.env.MIOPA_CONFIG;
-  const config = explicitConfig === undefined ? undefined : path.resolve(cwd, values["server-dir"] ?? ".", explicitConfig);
-  const serverDir = values["server-dir"] ? path.resolve(cwd, values["server-dir"]) : config ? path.dirname(config) : client.root;
-  const options = await resolveStartCommandOptions(config ? ["--config", config] : [], serverDir);
+  const options = await resolveInspectionOptions(cwd, values, client.root);
+  const serverDir = options.cwd;
   const { selfRegistryUrls, packageSources, npmConfig, imports, importDirectory, releases } = await loadRegistryRouting(options);
   const importedNames = new Set(imports.map(entry => entry.name));
   const gates = (values["gate-url"] ? [values["gate-url"]] : selfRegistryUrls).map(registryUrl);

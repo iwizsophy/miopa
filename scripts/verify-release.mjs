@@ -46,7 +46,7 @@ async function verifyArchive(bytes, developmentManifest) {
   assert(bytes[0] === 0x1f && bytes[1] === 0x8b, "Expected a gzip-compressed npm archive");
   // Match tsc's outputs to sources so stale files in dist cannot enter a release.
   const expected = new Set([
-    "package.json", "LICENSE", "README.md", "README.ja.md", "CHANGELOG.md",
+    "package.json", "LICENSE", "README.md", "README.ja.md", "OSV.md", "CHANGELOG.md",
     "THIRD-PARTY-NOTICES.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", schema, example,
     "dist/cli.js", "dist/index.js", "dist/index.d.ts"
   ]);

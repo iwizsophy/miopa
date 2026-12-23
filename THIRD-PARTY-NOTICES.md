@@ -25,6 +25,7 @@ for development, testing or CI, such as TypeScript, Vitest and Verdaccio.
 | [semver](https://github.com/npm/node-semver) | 7.7.4 | ISC | Compare package versions and evaluate ranges |
 | [tar](https://github.com/isaacs/node-tar) | 7.5.23 | BlueOak-1.0.0 | Inspect npm archives |
 | [yaml](https://github.com/eemeli/yaml) | 2.8.3 | ISC | Read pnpm lockfiles and workspace settings |
+| [yauzl](https://github.com/thejoshwolfe/yauzl) | 3.4.0 | MIT | Read malware records from OSV ZIP archives |
 
 ## License notices
 
@@ -36,6 +37,7 @@ of the listed MIT and ISC packages.
 - `ajv` — `Copyright (c) 2015-2021 Evgeny Poberezkin`
 - `fastify` — `Copyright (c) 2016-present The Fastify team <https://github.com/fastify/fastify#team>`
 - `picomatch` — `Copyright (c) 2017-present, Jon Schlinkert.`
+- `yauzl` — `Copyright (c) 2014 Josh Wolfe`
 
 ```text
 Permission is hereby granted, free of charge, to any person obtaining a copy

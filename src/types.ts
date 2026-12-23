@@ -1,3 +1,5 @@
+import type { SecurityOptions, SecurityPolicy } from "./security-policy";
+import type { OsvStore } from "./osv-store";
 import type { LocalPackages } from "./local-packages";
 import type { GitHubReleaseRule } from "./github-release-policy";
 import type { ReleaseOnDemand } from "./release-on-demand";
@@ -59,6 +61,7 @@ export type NpmConfig = {
 };
 
 export type StartCommandOptions = {
+  security?: SecurityOptions;
   mode: MiopaMode;
   githubReleases?: Record<string, GitHubReleaseRule>;
   packageSources?: Record<string, string>;
@@ -95,6 +98,7 @@ export type AuditEvent = {
   version: string | null;
   mode: MiopaMode;
   upstream: string;
+  registryOrigin?: string;
   reason: string;
   statusCode?: number;
   matchedRule?: string;
@@ -104,6 +108,8 @@ export type AuditEvent = {
 };
 
 export type RuntimeContext = {
+  security?: SecurityPolicy;
+  osv?: OsvStore;
   allowlist?: Allowlist;
   releaseCache?: { close(): void; onDemand: ReadonlyMap<string, ReleaseOnDemand> };
   localPackages: LocalPackages;
