@@ -2,13 +2,27 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.2.0
 
-- Reject unsupported GET and HEAD requests for scoped packages when forwarding them to the default registry would ignore the scope’s `.npmrc` setting.
-- Block public npm packages immediately with `security.denylist` and inspect decisions with `miopa explain`.
-- Check earlier public npm downloads when OSV updates. Use `miopa scan` to inspect retained downloads, audit logs and npm or pnpm lockfiles offline. With OSV enabled, `record` and `enforce` retain downloads for 30 days by default. Set `security.malware.historyDays` to 0 to stop recording new downloads.
-- Optionally delay downloads from the public npm registry after each version is published. Exact exceptions apply only to the waiting period.
-- Check versions against known npm malware reports from OSV.dev. Miopa stores the data locally, updates it incrementally and checks both package listings and archive requests. Use `miopa update-osv` for an immediate update.
+Miopa can now check public npm packages before a download and flag earlier downloads when new malware reports appear. These checks are off by default. They apply to public npm in all three modes. Local archives, GitHub Releases and private registries are outside their scope.
+
+### Download controls
+
+- Set `security.releaseAge.minimumDays` to wait after each version is published. An exact exception in `security.releaseAge.exclude` skips only the waiting period.
+- Set `security.malware.enabled` to check active npm malware reports from OSV.dev. Miopa keeps a local database and updates it incrementally. Run `miopa update-osv` to check for updates or add `--full` to rebuild it.
+- Add a package or version range to `security.denylist` and restart Miopa to block it, even if the allowlist permits it. Use `*` for all versions.
+
+Miopa checks both version listings and direct archive requests, including downloads pinned by a lockfile. If the OSV database is unavailable or expired, public npm downloads that require an OSV check return HTTP 503 even in warning mode.
+
+### Decisions and earlier downloads
+
+- Run `miopa explain <name@version>` to see the selected source, the outcome of each check and any remaining wait.
+- With OSV enabled, `record` and `enforce` retain a history of successful public npm downloads for 30 days by default. Miopa checks this history after each update and warns about new matches. Set `security.malware.historyDays` to `0` to stop recording new downloads.
+- Run `miopa scan` to check retained history, audit logs and npm or pnpm lockfiles offline. Use `--server-dir` when scanning from a different directory.
+
+### Registry routing fix
+
+Miopa rejects unsupported GET and HEAD requests for scoped packages if forwarding them to the default registry would ignore the scope's `.npmrc` setting. This fix also applies when the new checks are disabled.
 
 ## 0.1.0
 
@@ -22,13 +36,27 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.2.0
 
-- `.npmrc` でスコープ別のレジストリを指定した場合に、そのスコープの未対応の `GET` と `HEAD` が別のレジストリに転送される問題を修正しました。
-- `security.denylist` で公開 npm の特定のバージョンやパッケージ全体の取得を止められます。判定理由は `miopa explain` で確認できます。
-- OSV の更新時に過去の取得履歴を照合します。`miopa scan` で履歴、監査ログ、npm と pnpm のロックファイルを手動でも確認できます。OSV を有効にした `record` と `enforce` では、取得履歴を既定で 30 日間保存します。`security.malware.historyDays` を 0 にすると新たな記録を止められます。
-- 公開 npm からパッケージを取得するまでに、公開から何日待つかを指定できます。緊急修正が必要なときは、特定のバージョンだけ待たずに取得できます。
-- OSV.dev に悪性と報告された版の取得を制限できます。Miopa は報告を手元に保存して差分を更新し、一覧を返すときとアーカイブを取得するときに照合します。`miopa update-osv` ですぐに更新できます。
+Miopa は公開 npm からパッケージを取得する前に配信条件を確認できます。取得後に悪性と報告されたパッケージも検出できます。これらの機能は既定では無効です。どのモードでも公開 npm からの取得を制限できます。ローカルアーカイブ、GitHub Releases、社内レジストリは対象外です。
+
+#### 取得の制限
+
+- `security.releaseAge.minimumDays` でバージョンの公開から取得までの待機日数を指定できます。`security.releaseAge.exclude` に名前とバージョンを指定すると、そのバージョンに限り待機期間の確認を省きます。
+- `security.malware.enabled` を有効にすると、Miopa は OSV.dev に登録された npm の悪性パッケージの報告と照合します。報告は手元に保存し、差分を自動で更新します。`miopa update-osv` ですぐに更新できます。`--full` を付けると全件を取得し直します。
+- 緊急時は `security.denylist` にパッケージ名とバージョンの範囲を指定して Miopa を再起動します。許可リストに登録済みでも、指定した範囲のバージョンは取得できなくなります。全バージョンを止める場合は `*` を指定します。
+
+Miopa はバージョンの一覧を返すときとアーカイブを直接取得するときに、同じ条件で判定します。ロックファイルでバージョンを固定した場合も同様です。OSV のデータがない場合や期限切れの場合、Miopa は照合が必要な取得要求に HTTP 503 を返します。悪性パッケージの検出時に警告だけを出す設定でも同じです。
+
+#### 判定理由と取得履歴の確認
+
+- `miopa explain <name@version>` で配布元、各条件の判定結果、残りの待ち時間を確認できます。
+- OSV との照合を有効にすると、Miopa は `record` と `enforce` で公開 npm から正常に取得したパッケージの履歴を既定で 30 日間保存します。Miopa は OSV の更新後に履歴を照合し、新たに該当する報告があれば警告します。`security.malware.historyDays` に `0` を指定すると、新たな履歴の記録を止められます。
+- `miopa scan` で取得履歴、監査ログ、npm や pnpm のロックファイルをオフラインで照合できます。別のディレクトリから調べるときは `--server-dir` で Miopa の起動ディレクトリを指定します。
+
+#### 配布元の選択に関する修正
+
+`.npmrc` でスコープ別のレジストリを指定しても、そのスコープの未対応の `GET` と `HEAD` が別のレジストリに転送される問題を修正しました。この修正は新しい取得制限を無効にしている場合にも適用されます。
 
 ### 0.1.0
 
