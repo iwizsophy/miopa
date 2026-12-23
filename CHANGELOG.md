@@ -2,6 +2,14 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Reject unsupported GET and HEAD requests for scoped packages when forwarding them to the default registry would ignore the scope’s `.npmrc` setting.
+- Block public npm packages immediately with `security.denylist` and inspect decisions with `miopa explain`.
+- Check earlier public npm downloads when OSV updates. Use `miopa scan` to inspect retained downloads, audit logs and npm or pnpm lockfiles offline. With OSV enabled, `record` and `enforce` retain downloads for 30 days by default. Set `security.malware.historyDays` to 0 to stop recording new downloads.
+- Optionally delay downloads from the public npm registry after each version is published. Exact exceptions apply only to the waiting period.
+- Check versions against known npm malware reports from OSV.dev. Miopa stores the data locally, updates it incrementally and checks both package listings and archive requests. Use `miopa update-osv` for an immediate update.
+
 ## 0.1.0
 
 Miopa is a local registry proxy for npm and pnpm. This first version includes the following features.
@@ -13,6 +21,14 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- `.npmrc` でスコープ別のレジストリを指定した場合に、そのスコープの未対応の `GET` と `HEAD` が別のレジストリに転送される問題を修正しました。
+- `security.denylist` で公開 npm の特定のバージョンやパッケージ全体の取得を止められます。判定理由は `miopa explain` で確認できます。
+- OSV の更新時に過去の取得履歴を照合します。`miopa scan` で履歴、監査ログ、npm と pnpm のロックファイルを手動でも確認できます。OSV を有効にした `record` と `enforce` では、取得履歴を既定で 30 日間保存します。`security.malware.historyDays` を 0 にすると新たな記録を止められます。
+- 公開 npm からパッケージを取得するまでに、公開から何日待つかを指定できます。緊急修正が必要なときは、特定のバージョンだけ待たずに取得できます。
+- OSV.dev に悪性と報告された版の取得を制限できます。Miopa は報告を手元に保存して差分を更新し、一覧を返すときとアーカイブを取得するときに照合します。`miopa update-osv` ですぐに更新できます。
 
 ### 0.1.0
 
