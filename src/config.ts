@@ -90,8 +90,12 @@ function parseArgs(args: string[], allowed: string[]): ParsedArgs {
 async function readConfigFile(configPath: string, required: boolean): Promise<ConfigFile> {
   // Only an absent default is optional. A dangling symlink must fail on read.
   if (!required && !(await present(configPath))) return {};
+  return parseConfigFile(await readFile(configPath, "utf8"), configPath);
+}
+
+export function parseConfigFile(text: string, configPath: string): ConfigFile {
   try {
-    const config: unknown = JSON.parse((await readFile(configPath, "utf8")).replace(/^\uFEFF/, ""));
+    const config: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
     if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`Expected an object in ${configPath}.`);
     for (const [key, value] of Object.entries(config)) {
       if (!Object.hasOwn(configTypes, key)) throw new Error(`Unknown setting in ${configPath}: ${key}.`);

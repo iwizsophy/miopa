@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const commands = vi.hoisted(() => ({ scan: vi.fn(), explain: vi.fn() }));
+const commands = vi.hoisted(() => ({ diff: vi.fn(), check: vi.fn(), scan: vi.fn(), explain: vi.fn() }));
+vi.mock("../src/diff", () => ({ runDiff: commands.diff, diffUsage: "miopa diff [--json]" }));
+vi.mock("../src/check", () => ({ runCheck: commands.check, checkUsage: "miopa check [--json]" }));
 vi.mock("../src/scan", () => ({ runScan: commands.scan, scanUsage: "miopa scan [--history]" }));
 vi.mock("../src/explain", () => ({ runExplain: commands.explain, explainUsage: "miopa explain <name@version>" }));
 
-describe.each(["explain", "scan"] as const)("miopa %s CLI", command => {
+describe.each(["explain", "scan", "check", "diff"] as const)("miopa %s CLI", command => {
   const argv = process.argv;
   const exitCode = process.exitCode;
-  const args = command === "explain" ? ["pkg@1.0.0"] : ["--history"];
+  const args = command === "explain" ? ["pkg@1.0.0"] : command === "scan" ? ["--history"] : ["--json"];
 
   beforeEach(() => {
     vi.resetModules();
