@@ -750,7 +750,7 @@ async function handleMetadataRequest(
 async function sendLocalMetadata(
   request: FastifyRequest, reply: FastifyReply, runtime: RuntimeContext, requestId: string, packageName: string
 ): Promise<void> {
-  const releases = runtime.releaseCache?.onDemand.get(packageName);
+  const releases = runtime.releaseCache?.resolvers.get(packageName);
   const archives = releases ? await releases.metadata() : runtime.localPackages.byName.get(packageName);
   const audit = {
     mode: runtime.mode, package: packageName, requestId, requestPath: getRequestPath(request),
@@ -780,7 +780,7 @@ async function sendLocalTarball(
 ): Promise<void> {
   const suffix = pathname.slice(pathname.indexOf("/-/"));
   const archive = runtime.localPackages.byPath.get(`/${packageName}${suffix}`) ??
-    await runtime.releaseCache?.onDemand.get(packageName)?.tarball(suffix);
+    await runtime.releaseCache?.resolvers.get(packageName)?.tarball(suffix);
   const audit = {
     mode: runtime.mode,
     package: packageName,
@@ -1103,7 +1103,7 @@ async function buildRuntime(options: StartCommandOptions): Promise<RuntimeContex
   try {
     if (security?.malware) osv = await openOsvStore(security.malware);
   } catch (error) {
-    releaseCache?.close();
+    await releaseCache?.close();
     throw error;
   }
   return {
@@ -1128,7 +1128,7 @@ export async function createServer(options: StartCommandOptions): Promise<Fastif
 
   app.addHook("onClose", async () => {
     try { await runtime.logger.close(); } finally {
-      try { runtime.releaseCache?.close(); } finally { await runtime.osv?.close(); }
+      try { await runtime.releaseCache?.close(); } finally { await runtime.osv?.close(); }
     }
   });
 

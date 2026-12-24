@@ -2,6 +2,15 @@
 
 [日本語](#日本語)
 
+## 0.3.0
+
+Miopa now checks whether packages from GitHub Releases are still available. After upgrading, start Miopa online once to verify older cache entries before using them offline.
+
+- When a release or its `.tgz` disappears, Miopa stops serving that version at the next check, even for `keepVersions` entries and lockfile requests. It removes the archive and metadata but keeps the original SHA-256. Manual imports and files in `--local-dir` are unaffected.
+- If GitHub denies repository access, Miopa removes all cached archives and metadata from that repository. If a `404` leaves access uncertain, Miopa suspends delivery from that repository until it can confirm access, even across restarts.
+- Set `revalidateIntervalMinutes` (0–5 minutes, default 5) and `offlineGraceHours` (0–72 hours, default 72) per package. During outages or API rate limits, Miopa serves verified archives only within the grace period measured from the last successful check. It removes expired copies.
+- Run `miopa refresh` to check availability immediately, including for packages fetched only at startup. With `onDemand: true`, it also refreshes release metadata.
+
 ## 0.2.0
 
 Miopa can now check public npm packages before a download and flag earlier downloads when new malware reports appear. These checks are off by default. They apply to public npm in all three modes. Local archives, GitHub Releases and private registries are outside their scope.
@@ -35,6 +44,15 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 0.3.0
+
+Miopa は GitHub Releases から取得したパッケージの配布状況を定期的に確認します。更新後は初回にオンラインで Miopa を起動し、以前のキャッシュを検証してからオフラインで使ってください。
+
+- リリースや `.tgz` がなくなると、Miopa は次の確認時にそのバージョンの配信を止めます。`keepVersions` で指定したバージョンやロックファイルからの取得も対象です。キャッシュから本体とメタデータを削除し、元の SHA-256 は残します。手動で登録したファイルや `--local-dir` のファイルには影響しません。
+- GitHub がリポジトリへのアクセスを拒否すると、Miopa はそのリポジトリから取得したすべてのアーカイブとメタデータをキャッシュから削除します。`404` が返り、アクセス権の有無を判断できない場合は、そのリポジトリからの配信を止めます。再起動しても、アクセス権を確認できるまで配信を再開しません。
+- パッケージごとに確認間隔を `revalidateIntervalMinutes`（0〜5 分、既定値は 5）、オフラインで使える時間を `offlineGraceHours`（0〜72 時間、既定値は 72）で指定できます。通信障害や API の利用制限がある場合は、猶予期間内に限り検証済みのアーカイブを配信します。猶予期間は最後に配布を確認できた時点から数えます。期限を過ぎたキャッシュは削除します。
+- `miopa refresh` で、起動時にだけ取り込むパッケージも含めて配布状況をすぐに確認できます。`onDemand: true` の場合はメタデータも更新します。
 
 ### 0.2.0
 
