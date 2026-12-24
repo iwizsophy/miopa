@@ -52,7 +52,11 @@ function validateRules(allowlist: Allowlist): void {
 }
 
 export async function loadAllowlist(filePath: string): Promise<Allowlist> {
-  const raw = JSON.parse(await readFile(filePath, "utf8")) as unknown;
+  return parseAllowlist(await readFile(filePath, "utf8"));
+}
+
+export async function parseAllowlist(text: string): Promise<Allowlist> {
+  const raw = JSON.parse(text) as unknown;
   const validate = await getAllowlistValidator();
   if (!validate(raw)) {
     const details = validate.errors

@@ -1,47 +1,14 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { resolveInspectionOptions } from "./config";
-import { inspectClient, object, requireObject, type ClientRegistries, type Manager } from "./doctor-client";
+import { inspectClient, object, requireObject, type Manager } from "./doctor-client";
+import { clientRegistry, httpUrl, lockedUrl, registryUrl } from "./client-routing";
 import { manifestInputs, overrideInputs, parseDependencySpec, readDoctorLock, type DependencyInput } from "./doctor-inputs";
 import { localArchiveHash, releasePath } from "./release-archive";
 import { resolveRegistryForPackage } from "./npmrc";
 import { extractTarballPackageName, isRegistryPackageName } from "./package-name";
 import { localTarballMarker } from "./local-packages";
 import { hasInvalidArchiveMarker, isWithinRegistry, loadRegistryRouting, matchPackageSelector, matchPackageSource, registryTarballMarker } from "./package-sources";
-
-function httpUrl(value: string, base?: URL): URL | undefined {
-  if (!URL.canParse(value, base)) return undefined;
-  const url = new URL(value, base);
-  return ["http:", "https:"].includes(url.protocol) ? url : undefined;
-}
-
-function registryUrl(value: string): URL {
-  const url = httpUrl(value);
-  if (!url) throw new Error("Expected an HTTP(S) registry URL in the configuration.");
-  url.username = url.password = url.search = url.hash = "";
-  if (!url.pathname.endsWith("/")) url.pathname += "/";
-  return url;
-}
-
-function clientRegistry(client: ClientRegistries, name: string): URL {
-  const scope = name.startsWith("@") ? name.split("/")[0] : "";
-  return registryUrl(client.scopes.get(scope) ?? client.scopes.get(client.defaultScope ?? "") ?? client.registry);
-}
-
-function lockedUrl(value: string, selected: URL, client: ClientRegistries, manager: Manager): URL | undefined {
-  const url = httpUrl(value, selected);
-  if (!url || manager === "pnpm" || !/^https?:/i.test(value)) return url;
-  const replace = client.replaceRegistryHost;
-  const match = replace === "npmjs" ? "registry.npmjs.org" : replace;
-  if (replace !== "never" && (replace === "always" || url.hostname === match)) {
-    const registry = registryUrl(client.registry);
-    // npm rebinds registry lock URLs to its default registry, independently of scope lookup.
-    const prefix = registry.pathname;
-    registry.pathname = url.pathname.startsWith(prefix) ? url.pathname : prefix + url.pathname.slice(1);
-    return registry;
-  }
-  return url;
-}
 
 export const doctorUsage = "miopa doctor [package] [--project <dir>] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--manager npm|pnpm] [--registry <url>]";
 

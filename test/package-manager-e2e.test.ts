@@ -655,7 +655,7 @@ describe.sequential("package manager compatibility e2e", () => {
       cwd: root, env: { ...env, NODE_PATH: path.join(project, "node_modules") }, timeout: 10000, windowsHide: true
     });
     const help = await cli(["--help"]);
-    for (const command of ["start", "generate-allowlist", "generate-metadata", "refresh", "import", "doctor"]) {
+    for (const command of ["start", "generate-allowlist", "generate-metadata", "refresh", "import", "doctor", "check", "diff"]) {
       expect(help.stderr).toContain("miopa " + command + " ");
     }
 
@@ -724,6 +724,35 @@ describe.sequential("package manager compatibility e2e", () => {
           expect(result.code, result.stderr).toBe(0);
           checkInstalledTree(cwd);
         }
+        if (spec === name + "@1.2.3") {
+          const generated = await runCommand("npm", ["install", "--package-lock-only", "--no-audit", "--ignore-scripts", spec], consumer);
+          expect(generated.code, generated.stderr).toBe(0);
+          const preflight = ["check", "--project", cwd, "--config", "imports.json", "--gate-url", gateUrl, "--offline", "--json"];
+          expect(JSON.parse((await cli(preflight)).stdout).summary).toMatchObject({ total: 2, PASS: 2 });
+          const clean = await runCommand("npm", ["ci", "--no-audit", "--ignore-scripts"], {
+            cwd, env: getBaseEnv(cwd, path.join(cwd, "ci-cache"), path.join(cwd, "user.npmrc"))
+          });
+          expect(clean.code, clean.stderr).toBe(0);
+          checkInstalledTree(cwd);
+
+          const git = (...args: string[]) => promisify(execFile)("git", args, {
+            cwd, windowsHide: true, env: {
+              ...Object.fromEntries(Object.entries(env).filter(([key]) => !/^git_/i.test(key))),
+              GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0"
+            }
+          });
+          await git("init", "-q");
+          await git("add", "package.json", "package-lock.json", ".npmrc");
+          await git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "baseline");
+          const compare = ["diff", "--project", cwd, "--base", "HEAD", "--json"];
+          expect(JSON.parse((await cli(compare)).stdout).changes).toEqual([]);
+          const lockfile = path.join(cwd, "package-lock.json");
+          const lock = JSON.parse(await readFile(lockfile, "utf8"));
+          lock.packages["node_modules/" + dependency].integrity = "sha512-mismatch";
+          await writeFile(lockfile, JSON.stringify(lock));
+          await expect(cli(compare)).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining('"code":"INTEGRITY"') });
+          await expect(cli(preflight)).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining('"status":"BLOCK"') });
+        }
         if (spec === name) {
           const diagnostic = await cli(["doctor", name, "--project", cwd, "--manager", "npm", "--config", "imports.json", "--gate-url", gateUrl]);
           expect(diagnostic.stdout).toContain("gate policy imported-tool -> local (imported in ");
@@ -745,6 +774,9 @@ describe.sequential("package manager compatibility e2e", () => {
       await writeFile(path.join(pnpmDir, ".npmrc"), "registry=" + gateUrl + "/\n");
       await installWithPnpm(undefined, { cwd: pnpmDir, env: getBaseEnv(pnpmDir, path.join(pnpmDir, "cache"), path.join(pnpmDir, "user.npmrc")) });
       checkInstalledTree(pnpmDir);
+      const pnpmReport = await cli(["check", "--lockfile", path.join(pnpmDir, "pnpm-lock.yaml"),
+        "--config", "imports.json", "--gate-url", gateUrl, "--offline", "--json"]);
+      expect(JSON.parse(pnpmReport.stdout).summary).toMatchObject({ total: 2, PASS: 2 });
       // pnpm may look up its own version. Only that unrelated request is allowed through.
       expect(upstream.requests.filter(url => url !== "/pnpm")).toEqual([]);
     } finally {

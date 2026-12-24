@@ -2,6 +2,16 @@
 
 [日本語](#日本語)
 
+## 0.4.0
+
+Miopa adds two commands for reviewing npm and pnpm projects before installation. Both work with the Miopa server stopped.
+
+- Run `miopa check` before `npm ci` or `pnpm install --frozen-lockfile`. It checks each locked version, including transitive dependencies, against the client's registry settings, Miopa's policies and local archives.
+- Add `--check-github` to check GitHub Releases without downloading archives. A `REMOTE` result means GitHub lists the archive and Miopa has yet to verify its contents locally.
+- Run `miopa diff` to compare the working tree with `HEAD` or choose another local commit with `--base`. It flags changes that need review, such as a new package source, a different checksum for the same version or a less restrictive policy.
+
+Use `--json` in CI. Both commands return exit code `2` if they cannot complete. `check` returns `1` for blocked or missing packages and routes that bypass Miopa. `diff` returns `1` for changes that need review. Otherwise, the exit code is `0`.
+
 ## 0.3.0
 
 Miopa now checks whether packages from GitHub Releases are still available. After upgrading, start Miopa online once to verify older cache entries before using them offline.
@@ -44,6 +54,16 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 0.4.0
+
+npm や pnpm のプロジェクトで、インストール前に依存関係を確認できるコマンドを2つ追加しました。どちらも Miopa のサーバーを起動せずに使えます。
+
+- `npm ci` や `pnpm install --frozen-lockfile` の前に `miopa check` を実行すると、ロックファイルに記録された各バージョンの取得先、配信条件、手元のアーカイブを確認できます。間接的に依存するパッケージも対象です。
+- `miopa check` に `--check-github` を付けると、アーカイブをダウンロードせずに GitHub Releases の配布状況を確認できます。`REMOTE` は、GitHub にアーカイブがあり、手元ではまだ中身を検証していないことを示します。
+- `miopa diff` は作業ツリーと `HEAD` を比較します。取得先の変更、同じバージョンでのハッシュ値の変更、配信条件の緩和など、確認が必要な変更を報告します。`--base` で比較先を別のローカルコミットに変更できます。
+
+CI ではどちらのコマンドも `--json` で結果を取得できます。検査や比較を完了できなかった場合の終了コードは `2` です。`miopa check` が取得の拒否やアーカイブの不足、Miopa を経由しない取得を検出した場合、または `miopa diff` が確認の必要な変更を検出した場合は `1` を返します。それ以外の終了コードは `0` です。
 
 ### 0.3.0
 
