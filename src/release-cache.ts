@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
+import { ReleaseAccess } from "./release-access";
 import { defaultConfigName } from "./config";
 import { retainedVersions, type ReleasePolicy } from "./github-release-policy";
 import type { StartCommandOptions } from "./types";
@@ -36,7 +37,8 @@ export type CachedMetadata = { archiveDigest: string; derived: boolean; digest: 
 
 export class ReleaseCache {
   private readonly frozen = new Set<string>();
-  private constructor(private readonly db: DatabaseSync) {}
+  readonly access: ReleaseAccess;
+  private constructor(private readonly db: DatabaseSync) { this.access = new ReleaseAccess(db); }
 
   static async open(options: StartCommandOptions): Promise<ReleaseCache> {
     const file = releaseCacheFile(options);
@@ -74,6 +76,21 @@ export class ReleaseCache {
     const table = this.frozen.has(key) ? "snapshot" : "archives";
     const rows = this.db.prepare(`SELECT version, digest FROM ${table} WHERE source = ? AND bytes IS NOT NULL`).all(key);
     return new Map(rows.map(row => [String(row.version), String(row.digest)]));
+  }
+
+  // Include metadata-only versions and retained snapshots, but not digest-only history.
+  managed(key: string): Set<string> {
+    const rows = this.db.prepare(`SELECT version FROM archives WHERE source = ? AND bytes IS NOT NULL
+      UNION SELECT version FROM metadata WHERE source = ?`).all(key, key);
+    const versions = new Set(rows.map(row => String(row.version)));
+    if (this.frozen.has(key)) {
+      // Ordinary retention changes preserve a running startup snapshot. Revocation
+      // or expiry in a different process must invalidate it immediately.
+      this.db.prepare(`DELETE FROM snapshot WHERE source = ? AND NOT EXISTS
+        (SELECT 1 FROM release_checks c WHERE c.source = snapshot.source AND c.version = snapshot.version)`).run(key);
+      for (const version of this.entries(key).keys()) versions.add(version);
+    }
+    return versions;
   }
 
   rememberedDigest(key: string, version: string): string | undefined {
@@ -126,9 +143,10 @@ export class ReleaseCache {
 
   // A refresh stages all versions without holding a writer lock across
   // network calls. Only a complete package may replace the old metadata.
-  commitMetadata(key: string, replace: boolean): void {
+  commitMetadata(key: string, replace: boolean, guard?: () => void): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      guard?.();
       const conflict = this.db.prepare(`SELECT 1 FROM pending_metadata m JOIN archives a USING (source, version)
         WHERE m.source = ? AND m.archiveDigest <> a.digest LIMIT 1`).get(key);
       if (conflict) throw new Error("Published archive changed during metadata retrieval.");
@@ -140,9 +158,9 @@ export class ReleaseCache {
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
-  saveMetadata(key: string, version: string, record: CachedMetadata): void {
+  saveMetadata(key: string, version: string, record: CachedMetadata, guard: () => void): void {
     this.stageMetadata(key, version, record);
-    try { this.commitMetadata(key, false); } finally { this.clearMetadataStaging(); }
+    try { this.commitMetadata(key, false, guard); } finally { this.clearMetadataStaging(); }
   }
 
   bytes(key: string, version: string): Buffer {
@@ -180,18 +198,19 @@ export class ReleaseCache {
   }
 
   commitDownload(rule: ReleasePolicy, verified: ReadonlyMap<string, string>, version: string, digest: string, bytes: Buffer,
-    metadata?: CachedMetadata): void {
+    metadata: CachedMetadata | undefined, guard: () => void): void {
     try {
       this.stage(version, digest, bytes);
       if (metadata) this.stageMetadata(sourceKey(rule), version, metadata);
-      this.commit(rule, verified, { revalidateBeforePruning: true });
+      this.commit(rule, verified, { revalidateBeforePruning: true, guard });
     } finally { this.clearStaging(); }
   }
 
-  commit(rule: ReleasePolicy, verified: ReadonlyMap<string, string>, options?: { revalidateBeforePruning: boolean }): void {
+  commit(rule: ReleasePolicy, verified: ReadonlyMap<string, string>, options?: { revalidateBeforePruning?: boolean; guard?: () => void }): void {
     const key = sourceKey(rule);
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      options?.guard?.();
       const active = this.db.prepare("SELECT policy FROM retention WHERE source = ?").get(key);
       const current = !active || active.policy === retentionPolicy(rule);
       const existing = this.entries(key);
@@ -236,13 +255,9 @@ export class ReleaseCache {
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
-  // A gate with request-time writes cannot hold a read transaction for its
-  // lifetime. Give just its startup-only sources a private disk snapshot.
+  // Revalidation must observe other processes' revocations even in startup-only mode.
+  // Do not hold an open read transaction for the lifetime of the server.
   beginServing(rules: ReleasePolicy[]): void {
-    if (!rules.some(rule => rule.onDemand)) {
-      this.db.exec("DROP TABLE pending; VACUUM temp; BEGIN");
-      return;
-    }
     this.db.exec("VACUUM temp");
     for (const rule of rules) {
       if (rule.onDemand) continue;

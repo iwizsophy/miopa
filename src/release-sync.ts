@@ -1,8 +1,8 @@
-import { githubToken, GitHubReleases } from "./github-releases";
+import { githubToken, GitHubReleases, GitHubSession } from "./github-releases";
 import { retainedVersions, selectReleases, type ReleasePolicy } from "./github-release-policy";
-import { indexLocalArchive, readRegularFile, type LocalPackages } from "./local-packages";
+import { readRegularFile, type LocalPackages } from "./local-packages";
 import { cachedArchive } from "./release-archive";
-import { ReleaseOnDemand } from "./release-on-demand";
+import { ReleaseResolver } from "./release-on-demand";
 import { ReleaseCache, sha256, sourceKey } from "./release-cache";
 import { ReleaseCatalog, derivedMetadata } from "./release-catalog";
 import type { StartCommandOptions } from "./types";
@@ -19,10 +19,11 @@ async function checkLocalHistory(rule: ReleasePolicy, cache: ReleaseCache, local
 
 async function refresh(rule: ReleasePolicy, client: GitHubReleases, cache: ReleaseCache, local: LocalPackages) {
   const key = sourceKey(rule);
-  const existing = cache.entries(key);
   const verified = new Map<string, string>();
   const catalog = new ReleaseCatalog(rule, cache);
-  for (const tag of selectReleases(rule, await client.tags(rule.repository))) {
+  const tags = await catalog.validation.list(client, "start");
+  const existing = cache.entries(key);
+  for (const tag of selectReleases(rule, tags)) {
     const entry = await catalog.entry(client, tag, "download");
     const asset = entry.files.archive;
     let archive;
@@ -46,7 +47,7 @@ async function refresh(rule: ReleasePolicy, client: GitHubReleases, cache: Relea
     await cachedArchive(rule, cache, version, digest, local);
     verified.set(version, digest);
   }
-  cache.commit(rule, verified);
+  cache.commit(rule, verified, { guard: catalog.validation.assertCurrent });
 }
 
 export async function syncGitHubReleases(options: StartCommandOptions, rules: ReadonlyMap<string, ReleasePolicy>, local: LocalPackages) {
@@ -54,7 +55,8 @@ export async function syncGitHubReleases(options: StartCommandOptions, rules: Re
   const cache = await ReleaseCache.open(options);
   try {
     for (const rule of rules.values()) cache.activate(rule);
-    const client = new GitHubReleases(await githubToken());
+    const session = new GitHubSession();
+    const client = new GitHubReleases(await githubToken(), session);
     for (const rule of rules.values()) {
       await checkLocalHistory(rule, cache, local);
       try {
@@ -67,18 +69,35 @@ export async function syncGitHubReleases(options: StartCommandOptions, rules: Re
       }
     }
     cache.beginServing([...rules.values()]);
-    const onDemand = new Map<string, ReleaseOnDemand>();
+    const resolvers = new Map<string, ReleaseResolver>();
     for (const rule of rules.values()) {
       await checkLocalHistory(rule, cache, local);
-      const resolver = rule.onDemand ? new ReleaseOnDemand(rule, cache, local) : undefined;
-      if (resolver) onDemand.set(rule.name, resolver);
+      const resolver = new ReleaseResolver(rule, cache, local, session);
+      resolvers.set(rule.name, resolver);
       const entries = cache.entries(sourceKey(rule));
       for (const version of retainedVersions(rule, [...entries.keys()])) {
         const archive = await cachedArchive(rule, cache, version, entries.get(version)!, local);
-        if (resolver) resolver.remember(archive, entries.get(version)!, archive.size);
-        else if (!local.byName.get(rule.name)?.has(version)) indexLocalArchive(local, archive);
+        resolver.remember(archive, entries.get(version)!, archive.size);
       }
     }
-    return { onDemand, close: () => cache.close() };
+    // Clean idle gates as well as busy ones. Request paths independently check
+    // the exact deadline, including after sleep. Never overlap background runs.
+    let background: Promise<void> | undefined;
+    async function sweep() {
+      const pending = [...resolvers.values()].filter(resolver => resolver.due());
+      if (!pending.length) return;
+      const client = new GitHubReleases(await githubToken(), session);
+      for (const resolver of pending) await resolver.revalidate(client);
+    }
+    const timer = setInterval(() => {
+      background ??= sweep().catch(error => {
+        console.warn("GitHub background revalidation failed:", error instanceof Error ? error.message : "unknown error");
+      }).finally(() => { background = undefined; });
+    }, 60_000);
+    timer.unref();
+    return { resolvers, close: async () => {
+      clearInterval(timer);
+      try { await background; } finally { cache.close(); }
+    } };
   } catch (error) { cache.close(); throw error; }
 }

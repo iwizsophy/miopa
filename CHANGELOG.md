@@ -2,6 +2,12 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- GitHub Releases packages now follow changes to release availability and repository access, including requests from lockfiles. Removing a release or its archive stops delivery from Miopa's cache at the next check, even for `keepVersions` entries. Miopa preserves the original SHA-256.
+- Set `revalidateIntervalMinutes` (0–5, default 5) and `offlineGraceHours` (0–72, default 72) per package. Miopa removes expired offline copies. Start online after upgrading to validate older cache entries.
+- `miopa refresh` now checks availability for startup-only packages too. For on-demand packages it also refreshes release metadata.
+
 ## 0.2.0
 
 Miopa can now check public npm packages before a download and flag earlier downloads when new malware reports appear. These checks are off by default. They apply to public npm in all three modes. Local archives, GitHub Releases and private registries are outside their scope.
@@ -35,6 +41,12 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- Miopa は GitHub Releases の配布状況とリポジトリへのアクセス権を再確認します。リリースやアーカイブを削除すると、次の確認時に Miopa はキャッシュからの配信を止めます。`keepVersions` で指定したバージョンやロックファイルからの取得も対象です。元の SHA-256 は残します。
+- パッケージごとに再確認の間隔を `revalidateIntervalMinutes`（0〜5 分、既定値は 5）、オフラインで使える時間を `offlineGraceHours`（0〜72 時間、既定値は 72）で指定できます。猶予期間が過ぎると Miopa は対象のキャッシュを削除します。0.2.0 から更新した場合は、以前のキャッシュを確認するために最初にオンラインで起動してください。
+- 起動時にだけ取り込むパッケージの配布状況も `miopa refresh` で確認できます。`onDemand` が有効な場合はメタデータも更新します。
 
 ### 0.2.0
 

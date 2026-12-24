@@ -2,7 +2,7 @@ import type { SecurityOptions, SecurityPolicy } from "./security-policy";
 import type { OsvStore } from "./osv-store";
 import type { LocalPackages } from "./local-packages";
 import type { GitHubReleaseRule } from "./github-release-policy";
-import type { ReleaseOnDemand } from "./release-on-demand";
+import type { ReleaseResolver } from "./release-on-demand";
 import type { PackageSources } from "./package-sources";
 
 export type MiopaMode = "record" | "enforce" | "through";
@@ -111,7 +111,7 @@ export type RuntimeContext = {
   security?: SecurityPolicy;
   osv?: OsvStore;
   allowlist?: Allowlist;
-  releaseCache?: { close(): void; onDemand: ReadonlyMap<string, ReleaseOnDemand> };
+  releaseCache?: { close(): Promise<void>; resolvers: ReadonlyMap<string, ReleaseResolver> };
   localPackages: LocalPackages;
   packageSources: PackageSources;
   logger: {

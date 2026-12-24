@@ -1,4 +1,5 @@
-import type { GitHubReleases } from "./github-releases";
+import { ReleaseValidation } from "./release-validation";
+import { GitHubIntegrityError, GitHubAccessError, type GitHubReleases } from "./github-releases";
 import { MissingReleaseArchive, selectAsset, type ReleaseAsset, type ReleasePolicy, type ReleaseTag } from "./github-release-policy";
 import type { LocalArchive, LocalPackages } from "./local-packages";
 import { verifyArchive } from "./release-archive";
@@ -16,9 +17,11 @@ export function derivedMetadata(archive: LocalArchive, files: ReleaseFiles): Cac
 // Fetch the full paginated asset list for misses, refreshes and body requests.
 export class ReleaseCatalog {
   private readonly key: string;
+  readonly validation: ReleaseValidation;
 
   constructor(private readonly rule: ReleasePolicy, private readonly cache: ReleaseCache) {
     this.key = sourceKey(rule);
+    this.validation = new ReleaseValidation(rule, cache);
   }
 
   private files(version: string, assets: ReleaseAsset[]): ReleaseFiles {
@@ -26,7 +29,7 @@ export class ReleaseCatalog {
       : { archive: selectAsset(this.rule, version, assets) };
     const previous = this.cache.rememberedDigest(this.key, version);
     if (previous !== undefined && previous !== files.archive.digest) {
-      throw new Error("Published bytes changed for version " + version);
+      throw new GitHubIntegrityError("Published bytes changed for version " + version);
     }
     return files;
   }
@@ -63,6 +66,22 @@ export class ReleaseCatalog {
   }
 
   async entry(client: GitHubReleases, tag: ReleaseTag, mode: "list" | "download" | "refresh"): Promise<CatalogEntry> {
+    this.validation.assertCurrent();
+    this.cache.access.track(this.key, tag.version);
+    let entry: CatalogEntry;
+    try {
+      entry = await this.readEntry(client, tag, mode);
+    } catch (error) {
+      if (error instanceof GitHubAccessError || error instanceof GitHubIntegrityError || error instanceof MissingReleaseArchive) {
+        this.validation.failure(error, tag.version);
+      }
+      throw error;
+    }
+    this.validation.confirm(tag.version);
+    return entry;
+  }
+
+  private async readEntry(client: GitHubReleases, tag: ReleaseTag, mode: "list" | "download" | "refresh"): Promise<CatalogEntry> {
     const { version } = tag;
     if (!this.rule.onDemand) {
       return { files: this.files(version, await client.assets(this.rule.repository, tag)) };
@@ -79,15 +98,7 @@ export class ReleaseCatalog {
         if (archive) return { files, archive };
       }
     }
-    let files: ReleaseFiles;
-    try {
-      files = this.files(version, await client.assets(this.rule.repository, tag));
-    } catch (error) {
-      if (error instanceof MissingReleaseArchive && !missing && (saved || mode === "refresh")) {
-        this.cache.markMissing(this.key, version);
-      }
-      throw error;
-    }
+    const files = this.files(version, await client.assets(this.rule.repository, tag));
     // Only the full listing or a successful direct retry can restore a
     // missing version. Never refetch the body just to check the listing.
     if (missing && mode !== "download") {
@@ -98,7 +109,17 @@ export class ReleaseCatalog {
     const cached = saved && this.reuse(version, files, saved);
     if (cached) return { files, archive: cached };
     if (!files.metadata) return { files };
-    const bytes = await client.download(this.rule.repository, files.metadata);
+    let bytes: Buffer;
+    try {
+      bytes = await client.download(this.rule.repository, files.metadata);
+    } catch (error) {
+      // A damaged JSON response invalidates this update, not the verified .tgz.
+      // Pass access errors through so a denial still revokes the repository.
+      if (error instanceof GitHubIntegrityError) {
+        throw new Error("Release metadata failed integrity verification for " + version, { cause: error });
+      }
+      throw error;
+    }
     if (mode === "refresh") this.checkHistory(version, files);
     const archive = decodeMetadata(bytes, this.rule, version, files.archive, "published");
     const update = { archiveDigest: files.archive.digest, derived: false, digest: files.metadata.digest, bytes };
@@ -110,18 +131,17 @@ export class ReleaseCatalog {
     try {
       bytes = await client.download(this.rule.repository, entry.files.archive);
     } catch (error) {
-      if (this.rule.onDemand && error instanceof MissingReleaseArchive) {
-        this.cache.markMissing(this.key, version, error.assetId);
-      }
+      this.validation.failure(error, version);
       throw error;
     }
+    this.validation.assertCurrent();
     const archive = await verifyArchive(this.rule, version, bytes, local, () => this.reject(version, entry));
     this.verify(entry, archive);
-    if (this.rule.onDemand && this.cache.missingArchive(this.key, version)) this.cache.clearMissing(this.key, version);
+    if (this.cache.missingArchive(this.key, version)) this.cache.clearMissing(this.key, version);
     return { archive, bytes };
   }
 
   save(version: string, entry: CatalogEntry): void {
-    if (entry.update) this.cache.saveMetadata(this.key, version, entry.update);
+    if (entry.update) this.cache.saveMetadata(this.key, version, entry.update, this.validation.assertCurrent);
   }
 }

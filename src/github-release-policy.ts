@@ -9,6 +9,8 @@ export type GitHubReleaseRule = {
   keepLatest?: number;
   keepVersions?: string[];
   onDemand?: boolean;
+  revalidateIntervalMinutes?: number;
+  offlineGraceHours?: number;
 };
 
 export type ReleasePolicy = Required<GitHubReleaseRule> & { name: string; matchesAsset: (name: string) => boolean };
@@ -25,10 +27,12 @@ export function releasePolicies(input: unknown): Map<string, ReleasePolicy> {
     const name = key.toLowerCase();
     if (!isInstallablePackageName(key) || rules.has(name)) throw new Error("Invalid or duplicate githubReleases package: " + key);
     if (!value || typeof value !== "object" || Array.isArray(value) ||
-        Object.keys(value).some(k => !["repository", "assetPattern", "versionRange", "keepLatest", "keepVersions", "onDemand"].includes(k))) {
+        Object.keys(value).some(k => !["repository", "assetPattern", "versionRange", "keepLatest", "keepVersions", "onDemand",
+          "revalidateIntervalMinutes", "offlineGraceHours"].includes(k))) {
       throw new Error("Invalid githubReleases settings for " + key);
     }
-    const { repository, assetPattern, versionRange, keepLatest = 3, keepVersions = [], onDemand = false } = value;
+    const { repository, assetPattern, versionRange, keepLatest = 3, keepVersions = [], onDemand = false,
+      revalidateIntervalMinutes = 5, offlineGraceHours = 72 } = value;
     if (typeof repository !== "string" || !/^[a-z\d-]+\/[a-z\d._-]+$/i.test(repository) ||
         [".", ".."].includes(repository.split("/")[1])) throw new Error("Expected GitHub owner/repo for " + key);
     if (typeof assetPattern !== "string" || !assetPattern.trim() || /[\/\\\x00-\x1f]/.test(assetPattern)) {
@@ -38,8 +42,15 @@ export function releasePolicies(input: unknown): Map<string, ReleasePolicy> {
     if (!Number.isSafeInteger(keepLatest) || keepLatest < 1) throw new Error("keepLatest must be a positive integer for " + key);
     if (!Array.isArray(keepVersions) || !keepVersions.every(validRange)) throw new Error("Invalid keepVersions for " + key);
     if (typeof onDemand !== "boolean") throw new Error("onDemand must be a boolean for " + key);
+    if (!Number.isInteger(revalidateIntervalMinutes) || revalidateIntervalMinutes < 0 || revalidateIntervalMinutes > 5) {
+      throw new Error("revalidateIntervalMinutes must be an integer from 0 to 5 for " + key);
+    }
+    if (!Number.isInteger(offlineGraceHours) || offlineGraceHours < 0 || offlineGraceHours > 72) {
+      throw new Error("offlineGraceHours must be an integer from 0 to 72 for " + key);
+    }
     const matchesAsset = picomatch(assetPattern, { windows: false, nocase: false, nonegate: true });
-    rules.set(name, { name, repository: repository.toLowerCase(), assetPattern, versionRange, keepLatest, keepVersions, onDemand, matchesAsset });
+    rules.set(name, { name, repository: repository.toLowerCase(), assetPattern, versionRange, keepLatest, keepVersions, onDemand,
+      revalidateIntervalMinutes, offlineGraceHours, matchesAsset });
   }
   return rules;
 }
