@@ -54,7 +54,7 @@ describe("startup GitHub release sync", () => {
     vi.stubGlobal("fetch", async (input: URL, init: RequestInit) => {
       const url = new URL(input);
       calls.push({ url, auth: new Headers(init.headers).get("authorization") });
-      if (!online) throw new Error("offline");
+      if (!online) throw new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } });
       const prefix = "/repos/company/distributions/releases";
       if (url.origin === "https://api.github.com" && url.pathname === prefix) {
         const rows = releases.map(({ id, tag_name, draft, prerelease }) => ({ id, tag_name, draft, prerelease }));
@@ -609,12 +609,15 @@ describe("startup GitHub release sync", () => {
     const replacement = await publish("1.0.0", "@company/elsewhere");
     releases.pop();
     previous.asset.digest = replacement.asset.digest;
-    expect(Object.keys(await versions(await start()))).toEqual(["1.0.0"]);
+    expect((await (await start()).inject("/@company%2ftool")).statusCode).toBe(404);
     expect(warnings.join(" ")).toContain("Published bytes changed");
     const other = await publish("1.0.0");
     const modified = Buffer.concat([other.bytes, Buffer.from([0])]);
     await writeFile(other.file, modified);
     await expect(runImport([other.file], gate)).rejects.toThrow("Conflicting bytes");
+    previous.asset.digest = sha256(previous.bytes);
+    releases.pop();
+    expect(Object.keys(await versions(await start()))).toEqual(["1.0.0"]);
     expect((await runImport([previous.file], gate)).created).toBe(true);
     const db = new DatabaseSync(releaseCacheFile(await resolveStartCommandOptions([], gate)));
     try { db.prepare("UPDATE archives SET bytes=?").run(Buffer.from("bad")); } finally { db.close(); }

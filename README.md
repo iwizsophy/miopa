@@ -170,7 +170,9 @@ In Miopa's `miopa.config.json`, give each package its exact npm name and its rel
       "assetPattern": "tool-*.tgz",
       "versionRange": "1.x",
       "keepLatest": 3,
-      "keepVersions": ["0.9.7", "0.8.x"]
+      "keepVersions": ["0.9.7", "0.8.x"],
+      "revalidateIntervalMinutes": 5,
+      "offlineGraceHours": 72
     }
   }
 }
@@ -180,13 +182,15 @@ At each `miopa start`, Miopa selects the **highest stable version** in `versionR
 
 - `keepLatest` limits the number of previously downloaded, unprotected versions in the tracking range (default **3**, minimum **1**). On the first start Miopa fetches only the latest tracking version. With this example, if 1.4.0, 1.4.1 and 1.4.2 were already published, only 1.4.2 is fetched from the 1.x series.
 - `keepVersions` takes exact versions or npm semver ranges (default `[]`). Miopa fetches **all** matching stable releases and keeps them in addition to the ordinary limit. Use an exact version here for builds that rely on an older lockfile. The npm `latest` tag points to the highest stable version available locally, including protected and manually registered versions. To install from the tracking range specifically, use `npm install @company/tool@1.x`.
-- Miopa stores the archives in the user's cache outside the project. Set `MIOPA_RELEASE_CACHE_DIR` to an absolute directory to choose the location. The config path, package name, repository and asset pattern identify the cache. Old archives are pruned after a successful update. Their checksums remain so a changed release cannot replace the original bytes. Manual imports and files in `--local-dir` have an independent lifetime.
+- `revalidateIntervalMinutes` sets how long Miopa can reuse a successful check of a cached release. Use a whole number from 0 to 5 (default 5). Set it to `0` to check on every request.
+- `offlineGraceHours` limits offline use to a whole number of hours from 0 to 72 (default 72), measured from the last successful check of each version. Set it to `0` to disable offline use.
+- Miopa stores archives in the user's cache outside the project. Set `MIOPA_RELEASE_CACHE_DIR` to an absolute directory to choose the location. The config path, package name, repository and asset pattern identify the cache. Miopa prunes old archives after a successful update and keeps their checksums to detect replacements. [Changes to release availability](#what-happens-if-a-release-disappears) take precedence over retention settings.
 
 For a private repository, set up read access before starting Miopa. [Authenticate to a private release repository](#authenticate-to-a-private-release-repository)
 
 If Miopa already routes the package's scope to a registry, add the exact name with value `"local"` under `packageSources` to make it an exception. Miopa reports conflicting assignments at startup.
 
-For the default `enforce` mode, create `miopa.allowlist.json` with `{"packages": {}}` for a local-only setup. Start Miopa, set `registry=http://127.0.0.1:4873/` in the consumer project's `.npmrc`, and run `npm install @company/tool`. Use `miopa doctor @company/tool` to check the route. Miopa reserves this name locally in every mode, even before the first download. If a sync fails, it warns and serves previously verified versions that meet the current settings. By default, restart Miopa to pick up later releases.
+For the default `enforce` mode, create `miopa.allowlist.json` with `{"packages": {}}` for a local-only setup. Start Miopa, set `registry=http://127.0.0.1:4873/` in the consumer project's `.npmrc`, and run `npm install @company/tool`. Use `miopa doctor @company/tool` to check the route. Miopa reserves this name locally in every mode, even before the first download. If a sync fails, Miopa warns and continues checking other packages. By default, restart Miopa to pick up newly published versions.
 
 ### Fetch missing releases during installation
 
@@ -212,7 +216,7 @@ Register each internal dependency under its own exact name in `githubReleases` o
 - When a client asks for a version list, Miopa checks GitHub for stable releases matching `versionRange` or `keepVersions`. For versions without a local archive, it reads the [release metadata](#publish-and-refresh-release-metadata) if available. npm or pnpm chooses a version from the returned manifests. Even a frozen pnpm install can request this list.
 - New Miopa URLs include the version and SHA-512. A direct request from `npm ci` can fetch just the locked version on a cache miss. Standard paths such as `/@framework/core/-/core-1.6.0.tgz` also work if routed to this proxy. Digest-only URLs under `/-/miopa-local/` may require scanning candidates. Use `miopa doctor --project ./app --server-dir ./gate` to check for lockfile URLs that bypass Miopa. Miopa does not rewrite lockfiles or follow arbitrary URLs.
 - Before listing a version without a local archive, Miopa checks that GitHub still lists the matching asset with the expected size and SHA-256.
-- Downloads use the startup verification rules. When GitHub is unavailable, only verified archives still on disk are usable. Keep versions needed offline in `keepVersions`. Missing or rejected releases never trigger an npm registry fallback.
+- Downloads use the startup verification rules. Use `keepVersions` to download older versions before going offline. Only verified archives within the offline grace period are available during an outage. Miopa never falls back to the public registry for these packages.
 
 ### Publish and refresh release metadata
 
@@ -227,28 +231,36 @@ gh release upload v1.6.0 core-1.6.0.tgz core-1.6.0.tgz.metadata.json --repo comp
 
 The filename must match the archive name exactly, including `.tgz`, followed by `.metadata.json`. To add metadata to an existing release, use its original archive and upload only the JSON. The generator refuses to overwrite a different file. The UTF-8 JSON (up to 1 MiB) contains `schemaVersion: 1`, the normalized package manifest including dependencies, and the archive's name, size, SHA-256 and SHA-512 integrity. Review the manifest before sharing it.
 
-**Consumers** only need `onDemand: true`. Startup still fetches the latest matching archive and those selected by `keepVersions`. For other versions, Miopa checks the release list on each lookup and downloads only missing, changed or damaged metadata. The SQLite cache survives restarts and archive eviction. `keepLatest` limits retained archives. If a release has no JSON, Miopa inspects its archive and caches the result. The first lookup can still download every such archive.
+With `onDemand: true`, startup still fetches the latest matching archive and those selected by `keepVersions`. For other versions, Miopa downloads only missing, changed or damaged metadata. The SQLite cache survives restarts and ordinary archive eviction. `keepLatest` limits retained archives. If a release has no JSON, Miopa inspects its archive and caches the result. The first lookup can still download every such archive.
 
 Only use publishers you trust. Clients see the dependencies before the archive arrives. Miopa checks the JSON against GitHub's SHA-256 and the archive's identity. It verifies the actual manifest and SHA-512 before serving the archive. Invalid JSON excludes that candidate without falling back to the archive. Once a mismatch is known, Miopa rejects the same pair of files even after a restart.
 
-**Force a refresh** from Miopa's working directory using the same config, cache and GitHub credentials. The first command updates all on-demand packages. The second updates just one package.
+To check availability immediately, run one of the following commands from Miopa's working directory with the same configuration, cache and GitHub credentials. The first checks all packages in `githubReleases`. The second checks just one. Miopa can be running or stopped.
 
 ```bash
 miopa refresh
 miopa refresh @framework/core --config ./miopa.config.json
 ```
 
-This fetches all eligible JSON files again, even if unchanged. For releases without JSON, it rechecks retained archives or downloads missing ones for inspection. It leaves archive retention and digest history intact. A failed package keeps its previous metadata. Other packages continue and the command exits with an error if any failed. Miopa can be running or stopped. Normal installs require no refresh.
+With `onDemand: true`, `miopa refresh` also fetches all eligible JSON files again, even if unchanged. For releases without JSON it checks retained archives or downloads missing ones for inspection. With `onDemand: false`, it checks existing entries without fetching new packages or metadata files. A failed refresh keeps the previous metadata except where the rules below require removal. The command continues with other packages and exits with an error if any failed.
 
 ### What happens if a release disappears?
 
-Miopa checks the GitHub release list on each version lookup. Deleting a release **does not revoke verified local copies**.
+Miopa checks GitHub at startup and periodically while running, even with `onDemand: false`. It also rechecks stale results before listing a version or serving its archive. This includes `GET` and `HEAD` requests to URLs in a lockfile.
 
-- If Miopa has only metadata, it omits the missing version. An old URL or lockfile gets HTTP `404` if the release or its archive is gone. Miopa never redirects the request to public npm.
-- If GitHub still lists an archive that returns `404` or `410`, Miopa remembers the failed lookup across restarts. It checks the individual asset before listing that ID again. A direct request can retry. A different SHA-256 for the same version is still rejected.
-- If Miopa has a verified archive, clients can still list and download that version while Miopa retains its bytes. Manual archives remain available independently. A refresh never evicts an archive.
+- If a release or its `.tgz` disappears, Miopa removes that version from the list and stops serving its archive. Private repositories can return `404` when credentials lack access. Miopa checks the release list with the same credentials to distinguish a missing file from lost access.
+- If GitHub denies access to the repository, Miopa removes all versions from that repository in the current configuration's release cache. If Miopa cannot confirm repository access, it suspends delivery of all packages from that repository, even when a `404` on a new release prompted the check. The suspension survives restarts until Miopa confirms access.
+- During a network outage, GitHub server error or API rate limit, Miopa may serve a verified local copy within the grace period. Restarting Miopa, changing settings or using the cache cannot extend the deadline.
 
-When a whole release disappears, a successful refresh removes its metadata and preserves the archive digest. If the release remains but its required archive is missing, refresh fails for that package and keeps the previous metadata. This does not make a missing archive installable. Network or integrity failures return `502` when Miopa cannot serve the request.
+When GitHub limits requests, the running Miopa process pauses new API calls with the affected credentials. A limit on anonymous requests pauses anonymous calls. Miopa follows `Retry-After`. If that header is absent and the remaining quota is zero, Miopa waits until `X-RateLimit-Reset`. Without a usable retry time, it waits one minute initially and doubles the delay on repeated limits up to one hour. The offline deadline still applies.
+
+Miopa removes cached archives and metadata when a release is withdrawn, its archive's SHA-256 changes or its offline grace period expires. This applies even to `keepVersions`. Miopa keeps the original archive digest to detect replacements. A later download of the same version must match it.
+
+With `offlineGraceHours: 0`, Miopa removes the affected cache entries as soon as an outage prevents revalidation. When upgrading from 0.2.0, start Miopa online. Older cache entries lack a recorded check time and cannot be used offline until verified.
+
+Miopa stores a one-way hash of the GitHub token with each successful check in its local database. After changing credentials, start Miopa online so it can check each version with the new credentials before you use the cache offline.
+
+These checks cover the GitHub Releases cache managed by Miopa. They do not remove manual imports, files in `--local-dir`, packages already installed in `node_modules`, or npm and pnpm caches. Withdrawals take effect when Miopa next checks GitHub. To recover a removed version after restoring access, restart Miopa or request it again with `onDemand: true`.
 
 ### Authenticate to a private release repository
 

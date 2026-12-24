@@ -20,44 +20,238 @@ export async function githubToken(): Promise<string | undefined> {
   }
 }
 
-export class GitHubReleases {
-  private readonly catalogs = new Map<string, Promise<ReleaseTag[]>>();
-  constructor(private readonly token?: string) {}
+type AccessFailure = "offline" | "denied" | "uncertain";
 
-  private async request(url: URL, accept: string): Promise<Response> {
-    const headers: Record<string, string> = { accept, "user-agent": "miopa" };
-    if (url.origin === api && this.token) headers.authorization = "Bearer " + this.token;
-    try {
-      return await fetch(url, { headers, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
-    } catch {
-      throw new Error("Could not reach GitHub Releases.");
+export class GitHubAccessError extends Error {
+  constructor(readonly kind: AccessFailure, message: string, readonly unresolvedProbe = false) { super(message); }
+}
+
+export class GitHubIntegrityError extends Error {}
+
+type Page = { etag: string; json: string; link: string | null };
+
+// Only reuse a representation after a conditional request succeeds. Bound the
+// number of pages held by a long-running process as releases and cursors change.
+export class GitHubSession {
+  private readonly pages = new Map<string, Page>();
+  private readonly limits = new Map<string, { until: number; backoff: number }>();
+  private static readonly initialDelay = 60_000;
+  private static readonly maxBackoff = 60 * 60_000;
+
+  // A package lookup creates a fresh API client. Share rate limits with other
+  // lookups in the same gate, including background checks using this credential.
+  checkRateLimit(credential: string) {
+    const limit = this.limits.get(credential);
+    if (limit && Date.now() < limit.until) {
+      throw new GitHubAccessError("offline", "GitHub API requests are temporarily rate limited.");
     }
   }
 
-  private async pages<T extends { id: number }>(endpoint: string, listing: "releases" | "assets"): Promise<T[]> {
+  succeeded(credential: string) {
+    const limit = this.limits.get(credential);
+    if (limit && Date.now() >= limit.until) this.limits.delete(credential);
+  }
+
+  defer(credential: string, headers: Headers) {
+    const now = Date.now();
+    const previous = this.limits.get(credential);
+    const backoff = previous ? Math.min(previous.backoff * 2, GitHubSession.maxBackoff) : GitHubSession.initialDelay;
+    const delay = Number(headers.get("retry-after"));
+    const reset = Number(headers.get("x-ratelimit-reset")) * 1000;
+    let until = now + backoff;
+    if (Number.isSafeInteger(delay) && delay > 0) until = now + delay * 1000;
+    else if (headers.get("x-ratelimit-remaining") === "0" && Number.isSafeInteger(reset) && reset > now) until = reset;
+    this.limits.set(credential, { until: Math.max(previous?.until ?? 0, until), backoff });
+  }
+  private static readonly maxPages = 128;
+
+  get(key: string) { return this.pages.get(key); }
+
+  forget(repository: string) {
+    const prefix = api + "/repos/" + repository + "/releases";
+    for (const key of this.pages.keys()) {
+      if (key.startsWith(prefix)) this.pages.delete(key);
+    }
+  }
+
+  set(key: string, page?: Page) {
+    this.pages.delete(key);
+    // A wildcard If-None-Match could validate changed content indefinitely.
+    if (page && /^(?:W\/)?"[^"\x00-\x20\x7f]*"$/.test(page.etag)) {
+      this.pages.set(key, page);
+      if (this.pages.size > GitHubSession.maxPages) this.pages.delete(this.pages.keys().next().value!);
+    }
+  }
+}
+
+async function discard(response: Response) {
+  try { await response.body?.cancel(); }
+  catch { /* A broken body cannot change a status already received. */ }
+}
+
+// A 403 can be a rate limit even if the primary quota is still positive.
+// Never put GitHub's error body, credentials, or signed URLs in diagnostics.
+async function failureKind(response: Response): Promise<AccessFailure> {
+  const { status, headers } = response;
+  if (status === 403) {
+    const error = await response.json().catch(() => null) as { message?: unknown } | null;
+    if (headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0" ||
+        (typeof error?.message === "string" && /rate limit|abuse detection/i.test(error.message))) return "offline";
+    return "denied";
+  }
+  await discard(response);
+  if (status === 401) return "denied";
+  return status === 429 || status >= 500 ? "offline" : "uncertain";
+}
+
+// Treat transient reachability errors as offline. Credential and TLS
+// validation failures are not permission to keep serving without a check.
+const offlineCodes = new Set([
+  "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "ENETDOWN", "EHOSTUNREACH", "EHOSTDOWN", "ECONNREFUSED",
+  "ECONNRESET", "ETIMEDOUT", "EPIPE", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET"
+]);
+
+function transportFailure(error: unknown, message: string): GitHubAccessError {
+  const cause = error instanceof Error ? error.cause ?? error : error;
+  const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+  const offline = error instanceof Error && error.name === "TimeoutError" ||
+    (code !== undefined && offlineCodes.has(code));
+  return new GitHubAccessError(offline ? "offline" : "uncertain", message);
+}
+
+async function readText(response: Response): Promise<string> {
+  try { return await response.text(); }
+  catch (error) { throw transportFailure(error, "Could not read the GitHub release response."); }
+}
+
+function parseListing(json: string): { id: number }[] {
+  let items: unknown;
+  try { items = JSON.parse(json); }
+  catch { throw new GitHubAccessError("uncertain", "Invalid GitHub release listing."); }
+  if (!Array.isArray(items) || !items.every(item => item && Number.isSafeInteger(item.id) && item.id >= 1)) {
+    throw new GitHubAccessError("uncertain", "Invalid GitHub release listing.");
+  }
+  return items;
+}
+
+function hasAssetIdentity(item: Partial<ReleaseAsset> | null): boolean {
+  return typeof item?.name === "string" && typeof item.state === "string";
+}
+
+export class GitHubReleases {
+  private readonly catalogs = new Map<string, Promise<ReleaseTag[]>>();
+  private readonly revisions = new Map<string, number>();
+  private readonly assetLists = new Map<string, Promise<ReleaseAsset[]>>();
+  readonly credential: string;
+
+  constructor(private readonly token?: string, private readonly session = new GitHubSession()) {
+    this.credential = createHash("sha256").update(token ?? "").digest("hex");
+  }
+
+  private async request(url: URL, accept: string, etag?: string): Promise<Response> {
+    const headers: Record<string, string> = { accept, "user-agent": "miopa" };
+    if (url.origin === api) this.session.checkRateLimit(this.credential);
+    if (url.origin === api && this.token) {
+      if (/[^\x21-\x7e]/.test(this.token)) throw new GitHubAccessError("uncertain", "Invalid GitHub credential.");
+      headers.authorization = "Bearer " + this.token;
+    }
+    if (etag) headers["if-none-match"] = etag;
+    try {
+      const response = await fetch(url, { headers, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+      if (url.origin === api && response.status < 400) this.session.succeeded(this.credential);
+      return response;
+    } catch (error) {
+      throw transportFailure(error, "Could not reach GitHub Releases.");
+    }
+  }
+
+  // The same Contents:read permission is required for the target and the probe.
+  // A failed probe after a 404 must never turn a possible revocation into offline access.
+  private async probe(repository: string): Promise<"readable" | "denied" | "uncertain"> {
+    const url = new URL("/repos/" + repository + "/releases?per_page=1", api);
+    try {
+      const response = await this.request(url, "application/vnd.github+json");
+      if (response.status === 200 && !response.headers.has("content-range")) {
+        const rows = parseListing(await readText(response));
+        return rows.every(row => "tag_name" in row && typeof row.tag_name === "string") ? "readable" : "uncertain";
+      }
+      const kind = await this.classify(response, true);
+      if (kind === "denied" || response.status === 404 || response.status === 410) return "denied";
+      return "uncertain";
+    } catch {
+      // Interrupted or malformed probes cannot establish repository access.
+      return "uncertain";
+    }
+  }
+
+  private async classify(response: Response, fromApi: boolean) {
+    const kind = await failureKind(response);
+    if (fromApi && kind === "offline" && (response.status === 429 || response.status === 403)) {
+      this.session.defer(this.credential, response.headers);
+    }
+    return kind;
+  }
+
+  private async reject(repository: string, response: Response, action: string,
+    missing?: MissingReleaseArchive, fromApi = true): Promise<never> {
+    const { status } = response;
+    let kind = await this.classify(response, fromApi);
+    let unresolvedProbe = false;
+    if (!fromApi && kind === "denied") kind = "uncertain"; // A signed CDN URL can expire independently.
+    if (fromApi && (status === 404 || status === 410)) {
+      const access = await this.probe(repository);
+      if (access === "readable" && missing) throw missing;
+      kind = access === "denied" ? "denied" : "uncertain";
+      unresolvedProbe = access === "uncertain";
+    }
+    if (kind === "denied" || unresolvedProbe) this.forget(repository);
+    throw new GitHubAccessError(kind, action + " returned HTTP " + status, unresolvedProbe);
+  }
+
+  private forget(repository: string) {
+    this.session.forget(repository);
+    this.catalogs.delete(repository);
+    for (const key of this.assetLists.keys()) {
+      if (key.startsWith(repository + ":")) this.assetLists.delete(key);
+    }
+  }
+
+  private async pages<T extends { id: number }>(repository: string, path: string, assets = false): Promise<T[]> {
     const entries = new Map<number, T>();
-    const url = new URL(endpoint, api);
+    const url = new URL("/repos/" + repository + "/releases" + path, api);
     url.search = "?per_page=100&page=1";
     const visited = new Set<string>();
     while (!visited.has(url.search)) {
       visited.add(url.search);
-      const response = await this.request(url, "application/vnd.github+json");
-      if (response.status !== 200) {
-        await response.body?.cancel();
-        if (listing === "assets" && visited.size === 1 && (response.status === 404 || response.status === 410)) {
-          throw new MissingReleaseArchive("GitHub release is unavailable.");
-        }
-        throw new Error("GitHub release listing returned HTTP " + response.status);
+      const key = url.href + ":" + this.credential;
+      const saved = this.session.get(key);
+      const response = await this.request(url, "application/vnd.github+json", saved?.etag);
+      const etag = response.headers.get("etag");
+      // RFC 9110 §13.1.2: If-None-Match uses weak comparison. GitHub can
+      // return W/"tag" with 200 and "tag" with the subsequent 304.
+      const unchanged = response.status === 304 && saved &&
+        (etag === null || saved.etag.replace(/^W\//, "") === etag.replace(/^W\//, ""));
+      if (!unchanged && (response.status !== 200 || response.headers.has("content-range"))) {
+        this.session.set(key);
+        const missing = assets && visited.size === 1 ? new MissingReleaseArchive("GitHub release is unavailable.") : undefined;
+        return this.reject(repository, response, "GitHub release listing", missing);
       }
-      const items: unknown = await response.json().catch(() => undefined);
-      if (!Array.isArray(items)) throw new Error("Invalid GitHub release listing.");
+      const json = unchanged ? saved.json : await readText(response);
+      // A 304 often omits Link. Revalidate every page, not just the first.
+      const links = response.headers.get("link") ?? (unchanged ? saved.link : null);
+      const items = parseListing(json) as T[];
+      if (assets && !items.every(hasAssetIdentity)) {
+        throw new GitHubAccessError("uncertain", "Invalid GitHub release asset listing.");
+      }
       for (const item of items) {
-        if (!item || !Number.isSafeInteger(item.id) || item.id < 1) throw new Error("Invalid GitHub release listing entry.");
         const previous = entries.get(item.id);
         if (previous && !isDeepStrictEqual(previous, item)) throw new Error("GitHub release listing changed during pagination.");
         entries.set(item.id, item);
       }
-      const next = /<([^>]+)>\s*;\s*rel="next"/i.exec(response.headers.get("link") ?? "");
+      const validator = unchanged ? saved.etag : etag;
+      this.session.set(key, validator ? { etag: validator, json, link: links } : undefined);
+      const next = /<([^>]+)>\s*;\s*rel="next"/i.exec(links ?? "");
       if (!next) return [...entries.values()];
       const link = URL.parse(next[1], url);
       if (!link || link.origin !== api || link.username || link.password || !link.search) {
@@ -70,7 +264,10 @@ export class GitHubReleases {
     throw new Error("Repeated GitHub pagination link.");
   }
 
-  tags(repository: string): Promise<ReleaseTag[]> {
+  tags(repository: string, revision = 0): Promise<ReleaseTag[]> {
+    // A shared client can outlive a revocation in another gate or package rule.
+    if (this.revisions.has(repository) && this.revisions.get(repository) !== revision) this.forget(repository);
+    this.revisions.set(repository, revision);
     let catalog = this.catalogs.get(repository);
     if (!catalog) {
       catalog = this.listTags(repository);
@@ -81,21 +278,29 @@ export class GitHubReleases {
 
   private async listTags(repository: string): Promise<ReleaseTag[]> {
     const rows = await this.pages<{ id: number; tag_name: string; draft: boolean; prerelease: boolean; assets?: ReleaseAsset[] }>(
-      "/repos/" + repository + "/releases", "releases");
+      repository, "");
     const tags: ReleaseTag[] = [];
     for (const row of rows) {
       if (typeof row.draft !== "boolean" || typeof row.prerelease !== "boolean" ||
           typeof row.tag_name !== "string") throw new Error("Invalid GitHub release entry.");
       const tag = semver.parse(row.tag_name);
       if (!row.draft && !row.prerelease && tag && !tag.prerelease.length) {
-        tags.push({ id: row.id, version: tag.version, ...(Array.isArray(row.assets) && { assets: row.assets }) });
+        tags.push({ id: row.id, version: tag.version, ...(Array.isArray(row.assets) &&
+          row.assets.every(hasAssetIdentity) && { assets: row.assets }) });
       }
     }
     return tags;
   }
 
   assets(repository: string, release: ReleaseTag): Promise<ReleaseAsset[]> {
-    return this.pages("/repos/" + repository + "/releases/" + release.id + "/assets", "assets");
+    const key = repository + ":" + release.id;
+    let listing = this.assetLists.get(key);
+    if (!listing) {
+      listing = this.pages<ReleaseAsset>(repository, "/" + release.id + "/assets", true)
+        .catch(error => { this.assetLists.delete(key); throw error; });
+      this.assetLists.set(key, listing);
+    }
+    return listing;
   }
 
   // After a failed archive GET, the release and its asset list may still
@@ -103,17 +308,17 @@ export class GitHubReleases {
   async confirmArchive(repository: string, asset: CheckedAsset): Promise<void> {
     const url = new URL("/repos/" + repository + "/releases/assets/" + asset.id, api);
     const response = await this.request(url, "application/vnd.github+json");
-    if (response.status !== 200) {
-      await response.body?.cancel();
-      if (response.status === 404 || response.status === 410) {
-        throw new MissingReleaseArchive("GitHub release archive is unavailable.", asset.id);
-      }
-      throw new Error("GitHub release asset lookup returned HTTP " + response.status);
+    if (response.status !== 200 || response.headers.has("content-range")) {
+      return this.reject(repository, response, "GitHub release asset lookup",
+        new MissingReleaseArchive("GitHub release archive is unavailable.", asset.id));
     }
-    const current = await response.json() as ReleaseAsset;
+    const json = await readText(response);
+    let current: ReleaseAsset;
+    try { current = JSON.parse(json); }
+    catch { throw new GitHubAccessError("uncertain", "Invalid GitHub release asset information."); }
     if (current?.id !== asset.id || current.state !== "uploaded" || current.name !== asset.name ||
         current.size !== asset.size || current.digest !== asset.digest) {
-      throw new Error("GitHub archive details disagree with the release listing.");
+      throw new GitHubIntegrityError("GitHub archive details disagree with the release listing.");
     }
   }
 
@@ -130,22 +335,21 @@ export class GitHubReleases {
             if (received > asset.size) break;
             chunks.push(chunk);
           }
-        } catch { throw new Error("Could not read the GitHub release asset."); }
-        if (received > asset.size) throw new Error("Release asset exceeds its advertised size.");
+        } catch (error) { throw transportFailure(error, "Could not read the GitHub release asset."); }
+        if (received > asset.size) throw new GitHubIntegrityError("Release asset exceeds its advertised size.");
         const bytes = Buffer.concat(chunks);
         if (received !== asset.size || "sha256:" + createHash("sha256").update(bytes).digest("hex") !== asset.digest) {
-          throw new Error("Release asset size or SHA-256 does not match GitHub.");
+          throw new GitHubIntegrityError("Release asset size or SHA-256 does not match GitHub.");
         }
         return bytes;
       }
       const location = response.headers.get("location");
-      await response.body?.cancel();
-      if (url.origin === api && /\.tgz$/i.test(asset.name) && (response.status === 404 || response.status === 410)) {
-        throw new MissingReleaseArchive("GitHub release archive returned HTTP " + response.status, asset.id);
-      }
       if (![301, 302, 303, 307, 308].includes(response.status) || !location || !URL.canParse(location, url)) {
-        throw new Error("GitHub asset download returned HTTP " + response.status);
+        const missing = /\.tgz$/i.test(asset.name)
+          ? new MissingReleaseArchive("GitHub release archive returned HTTP " + response.status, asset.id) : undefined;
+        return this.reject(repository, response, "GitHub asset download", missing, url.origin === api);
       }
+      await discard(response);
       url = new URL(location, url);
       if (url.protocol !== "https:" || url.port || url.username || url.password || !url.hostname.endsWith(".githubusercontent.com")) {
         throw new Error("Unexpected GitHub asset redirect.");

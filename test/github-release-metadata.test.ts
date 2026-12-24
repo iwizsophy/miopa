@@ -102,7 +102,7 @@ describe("GitHub release metadata", () => {
       if (url.origin !== "https://api.github.com" || new Headers(init.headers).get("authorization") !== "Bearer test-token") {
         throw new Error("Unexpected request");
       }
-      if (!online) throw new Error("Offline");
+      if (!online) throw new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } });
       if (url.pathname === endpoint) {
         listings.push("releases");
         return Response.json(releases.map(r => ({
@@ -201,7 +201,7 @@ describe("GitHub release metadata", () => {
     await publish("1.1.0");
     const app = await start();
     const url = new URL((await versions(app))[old.version].dist.tarball).pathname;
-    const previous = rows();
+    const previous = rows().filter(row => row.version !== old.version);
     clearCounts();
     if (removed === "release") releases.shift();
     else if (removed === "stale tag") old.assetsStatus = 404;
@@ -274,7 +274,7 @@ describe("GitHub release metadata", () => {
     expect(listings).toEqual(["releases"]);
   });
 
-  it("serves verified retained bytes after removal, including after refresh, until eviction", async () => {
+  it("withdraws retained bytes on refresh, including on an already running gate", async () => {
     const first = await publish("1.0.0");
     const app = await start();
     const url = new URL((await versions(app))[first.version].dist.tarball).pathname;
@@ -282,10 +282,11 @@ describe("GitHub release metadata", () => {
     clearCounts();
     expect(await runRefresh([], root)).toEqual([{ name, versions: 0, archives: 0 }]);
     expect(rows()).toEqual([]);
-    expect(await versions(app)).toHaveProperty([first.version]);
-    expect((await app.inject(url)).rawPayload).toEqual(first.bytes);
+    expect(bodies()).toEqual([]);
+    expect((await app.inject("/@team%2fcore")).statusCode).toBe(404);
+    expect((await app.inject(url)).statusCode).toBe(404);
     const restarted = await start();
-    expect((await restarted.inject(url)).rawPayload).toEqual(first.bytes);
+    expect((await restarted.inject(url)).statusCode).toBe(404);
     expect(downloads).toEqual([]);
     const latest = await publish("1.1.0");
     expect((await restarted.inject(archiveURL(latest.version))).rawPayload).toEqual(latest.bytes);
@@ -358,6 +359,34 @@ describe("GitHub release metadata", () => {
     expect(bodies()).toEqual(["1.1.0"]);
   });
 
+  it.each(["truncated", "corrupted"])("preserves a verified archive when refreshed JSON is %s", async problem => {
+    const release = await publish("1.0.0");
+    const app = await start();
+    const before = rows();
+    clearCounts();
+    // Corrupt the response without changing GitHub's advertised JSON size or digest.
+    release.data = problem === "truncated" ? release.data.subarray(1) : Buffer.alloc(release.data.length);
+    await expect(runRefresh([name], root)).rejects.toThrow(/failed/i);
+    expect(downloads).toEqual([release.json.name]);
+    expect(bodies()).toEqual([release.version]);
+    expect(rows()).toEqual(before);
+    online = false;
+    expect((await app.inject(archiveURL(release.version))).rawPayload).toEqual(release.bytes);
+  });
+
+  it("honors an access denial during a metadata download", async () => {
+    const release = await publish("1.0.0");
+    await start();
+    const fetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: URL, init: RequestInit) => {
+      if (new URL(input).pathname === endpoint + "/assets/" + release.json.id) return new Response(null, { status: 401 });
+      return fetch(input, init);
+    });
+    await expect(runRefresh([name], root)).rejects.toThrow(/HTTP 401/);
+    expect(bodies()).toEqual([]);
+    expect(rows()).toEqual([]);
+  });
+
   it("replaces a package's metadata atomically, honors --config, and never downloads bodies for paired releases", async () => {
     const a = await publish("1.0.0");
     const b = await publish("1.1.0");
@@ -415,7 +444,7 @@ describe("GitHub release metadata", () => {
     } }));
     expect(await runRefresh([name], root)).toEqual([{ name, versions: 1, archives: 0 }]);
     expect(downloads).toEqual([first.json.name]);
-    await expect(runRefresh(["@team/startup"], root)).rejects.toThrow(/No matching/);
+    expect(await runRefresh(["@team/startup"], root)).toEqual([{ name: "@team/startup", versions: 0, archives: 0 }]);
     clearCounts();
     const added = await publish("1.1.0");
     await expect(runRefresh([], root)).rejects.toThrow(/@team\/missing/);

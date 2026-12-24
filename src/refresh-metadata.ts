@@ -13,7 +13,12 @@ export const refreshUsage = "miopa refresh [package] [--config <path>]";
 async function refreshPackage(rule: ReleasePolicy, client: GitHubReleases, cache: ReleaseCache, local: LocalPackages) {
   const catalog = new ReleaseCatalog(rule, cache);
   const key = sourceKey(rule);
-  const tags = releaseCandidates(rule, await client.tags(rule.repository));
+  const checked = await catalog.validation.list(client, "refresh");
+  if (!rule.onDemand) {
+    const versions = [...cache.entries(key).keys()].filter(version => cache.access.available(key, version)).length;
+    return { name: rule.name, versions, archives: 0 };
+  }
+  const tags = releaseCandidates(rule, checked);
   const retained = cache.entries(key);
   let archives = 0;
   try {
@@ -36,7 +41,7 @@ async function refreshPackage(rule: ReleasePolicy, client: GitHubReleases, cache
         cache.stageMetadata(key, version, derivedMetadata(checked, files));
       }
     }
-    cache.commitMetadata(key, true);
+    cache.commitMetadata(key, true, catalog.validation.assertCurrent);
     return { name: rule.name, versions: tags.size, archives };
   } finally { cache.clearMetadataStaging(); }
 }
@@ -48,9 +53,8 @@ export async function runRefresh(args: string[], cwd: string) {
   if (positionals.length > 1) throw new Error(refreshUsage);
   const options = await resolveStartCommandOptions((values.config ?? []).map(file => "--config=" + file), cwd);
   const { releases, importDirectory, imports } = await loadRegistryRouting(options);
-  const rules = [...releases.values()].filter(rule => rule.onDemand &&
-    (!positionals.length || rule.name === positionals[0].toLowerCase()));
-  if (!rules.length) throw new Error("No matching githubReleases package with onDemand enabled.");
+  const rules = [...releases.values()].filter(rule => !positionals.length || rule.name === positionals[0].toLowerCase());
+  if (!rules.length) throw new Error("No matching githubReleases package.");
   const local = await loadLocalPackages(options.localDir, { directory: importDirectory, archives: imports });
   const client = new GitHubReleases(await githubToken());
   const cache = await ReleaseCache.open(options);
@@ -65,7 +69,7 @@ export async function runRefresh(args: string[], cwd: string) {
     }
   } finally { cache.close(); }
   if (failures.length) {
-    throw new Error("Metadata refresh failed for " + failures.join(", ") + ". Kept previous metadata for failed packages.");
+    throw new Error("Metadata refresh failed for " + failures.join(", ") + ". Unverified updates were not published.");
   }
   return results;
 }
