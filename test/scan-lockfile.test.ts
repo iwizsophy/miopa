@@ -233,6 +233,18 @@ describe("retrospective lockfile source selection", () => {
     await expect(scan(body, filename)).rejects.toThrow(/^Invalid, unreadable or unsupported lockfile\./);
   });
 
+  it("keeps unrelated metadata and private dependency declarations out of retrospective validation", async () => {
+    expect(await scan({ lockfileVersion: 3, packages: {
+      "node_modules/plain": { version: "1.0.0" },
+      "node_modules/local": { version: "1.0.0", integrity: null, hasInstallScript: "unknown",
+        dependencies: { missing: "*" } }
+    } })).toEqual(["plain@1.0.0"]);
+    expect(await scan({ lockfileVersion: 9, packages: {
+      "plain@1.0.0": {}, "pkg@work:1.0.0": { resolution: { registry: internal, integrity: null } }
+    }, snapshots: { "pkg@work:1.0.0": { requiresBuild: "unknown" } } }, "pnpm-lock.yaml"))
+      .toEqual(["plain@1.0.0"]);
+  });
+
   it("never reports a partial result if the lockfile has a malformed entry", async () => {
     const file = join(cwd, "package-lock.json");
     await writeFile(file, JSON.stringify({ dependencies: { first: { version: "1.2.3" }, second: null } }));

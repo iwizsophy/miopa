@@ -412,6 +412,8 @@ miopa update-osv --full
 miopa explain @example/core@2.0.0 --mode record
 miopa scan --history
 miopa scan --logs ./miopa.log.jsonl --lockfile ./package-lock.json
+miopa check --project ./app --server-dir ./gate --check-github --json
+miopa diff --base origin/main --project ./app --server-dir ./gate --json
 miopa start --mode enforce --upstream-registry https://registry.npmjs.org/
 miopa generate-allowlist --logs ./miopa.log.jsonl --out ./miopa.allowlist.json
 ```
@@ -526,6 +528,47 @@ Miopa は OSV の自動更新と手動更新のどちらでも履歴を照合す
 `--server-dir <dir>` は Miopa の起動ディレクトリを指定する。`--config <path>` または `MIOPA_CONFIG` の相対パスはこのディレクトリを基準とする。`--server-dir` を省略した場合はコマンドを実行したディレクトリから設定ファイルを探し、指定したファイルの親ディレクトリを起動ディレクトリとみなす。設定ファイルも指定しなければ、コマンドを実行したディレクトリを使う。
 
 サーバーでの拒否や警告の設定にかかわらず、手元の OSV データで照合する。データの有効期限は 15.8 節に従う。外部には接続しない。終了コードは該当なしなら `0`、該当ありなら `1`、入力やデータの問題で照合できなければ `2` とする。
+
+### 15.11 `check`
+
+`miopa check` はインストール済みのクライアントの設定を読み、ロックファイルに記録された直接依存と間接依存のバージョンを検査する。`--project`、`--server-dir`、`--config`、`--manager`、`--gate-url`、`--registry` は 15.4 節と同じ方法で指定する。
+
+`--lockfile <path>` の相対パスはコマンドを実行したディレクトリを基準とする。ファイルを指定した場合、`--project` の既定値はその親ディレクトリとする。ファイルを省略した場合、npm では `npm-shrinkwrap.json`、`package-lock.json` の順に探す。pnpm では `pnpm-lock.yaml` を使う。対象形式は npm の 1、2、3 と pnpm の 5、6、9 とする。同じ名前とバージョンでも、別名や取得先、検証値が違えば別々に判定する。
+
+- ワークスペースへのリンクと同梱の依存パッケージは `SKIP` とする。クライアントのレジストリやロックファイルの URL が Miopa を経由しない場合は `BYPASS` とする。pnpm のロックファイルでは `importers` で指定した名前付きレジストリも調べる。名前から接続先を特定できない場合も `BYPASS` とする。取得先のパスとパッケージ名、バージョン、配布元が矛盾する場合は `BLOCK` とする。
+- npm の `replace-registry-host` に完全な URL を指定し、ロックファイルの取得先が同じホスト名で、パスが指定のパスと同じかその配下にある場合は `ERROR` とする。npm のバージョンによって書き換えの動作が異なるためである。
+- レジストリを経由する場合は 15.9 節と同じ条件で許可リストと公開 npm の取得制限を判定する。OSV は手元のデータで照合する。`--offline` を指定するとレジストリに接続しない。この場合、公開日時の確認が必要なら `ERROR` とする。レジストリにそのバージョンがあるかどうかは確認しない。
+- ロックファイルに `integrity` があれば手元のアーカイブと照合する。手動で登録したアーカイブは同じ配布元・バージョンの検証履歴が GitHub Releases のキャッシュにあれば、その SHA-256 とも照合する。キャッシュから本体を削除した後も履歴を使い、この照合のために GitHub には接続しない。検証値が一致しなければ `BLOCK` とする。
+- GitHub Releases のキャッシュをオフラインで使う場合は認証情報と猶予期間も確認する。GitHub に問い合わせるのは `--check-github` を指定した場合に限る。この場合は公開中のリリース一覧にないタグを保持件数に含めない。必要なアーカイブが見つからなければ `MISSING` とする。リリースと添付ファイルの一覧で取得条件に合うアーカイブを確認でき、手元に本体がなければ `REMOTE` とする。アーカイブはダウンロードせず、キャッシュや確認時刻を更新しない。`--offline` と `--check-github` は併用できない。
+
+`--json` では判定結果を `packages`、総数と判定別件数を `summary`、終了コードを `exitCode` に出力する。パッケージごとの判定結果には `name`、`status`、`source`、`reason` と、該当する場合に `version`、`alias`、`checks` を含める。入力や設定の誤りなどで検査を開始できない場合は `error` と `exitCode` を返す。
+
+終了コードは `PASS`、`REMOTE`、`WARN`、`SKIP` だけなら `0`、`BLOCK`、`BYPASS`、`MISSING` があれば `1` とする。`ERROR` や入力の誤りがあればほかの判定にかかわらず `2` を返す。
+
+### 15.12 `diff`
+
+`miopa diff` は `--base <ref>` で指定したローカルの Git コミット（既定値は `HEAD`）と、ステージしていない変更を含む作業ツリーを比較する。同じリポジトリ内の通常ファイルだけを読み、シンボリックリンクはたどらない。`git fetch`、チェックアウト、パッケージのインストールは行わない。
+
+`--project <dir>` の既定値はコマンドを実行したディレクトリとする。`--lockfile <path>` があればその親ディレクトリを既定値とする。比較するロックファイルを指定しない場合は、プロジェクト直下から一つ選ぶ。形式と npm での優先順は 15.11 節に従う。npm と pnpm の両方がある場合は `--manager npm` または `--manager pnpm` で選択する。
+
+Miopa の設定と許可リストは既定でプロジェクト直下のファイルを使う。`--server-dir` と `--config` の指定方法は 15.4 節に従う。環境変数とホームディレクトリの設定は使わない。
+
+ロックファイルはパッケージの実名と別名ごとにバージョンの追加（`ADDED`）、変更（`UPDATED`）、削除（`REMOVED`）を示す。間接依存や同じパッケージの複数のバージョンも対象とする。全体の組み合わせが同じでも、インストール先ごとにバージョンや別名の参照先が入れ替わった場合は変更として扱う。プロジェクト直下の `package.json` では `dependencies`、`devDependencies`、`optionalDependencies`、`peerDependencies` の追加、変更、削除を示す。依存関係の指定値、URL、認証情報は出力しない。
+
+次の変更は `REVIEW` として確認を促す。
+
+- ロックファイルの削除や種類の変更、取得先の変更、別名の参照先の変更。同じバージョンで取得先 URL のクエリを変更した場合や、`integrity` を追加、変更、削除した場合も対象とする。
+- ロックファイルや `package.json` での外部 URL、Git、ファイルへの参照の追加や変更。`package.json` では Git の短縮形、別名の参照先や名前付きレジストリの変更も調べる。
+- ロックファイルの `hasInstallScript` や `requiresBuild` が示すスクリプトの追加。依存先のスクリプトの中身はロックファイルだけでは分からない。
+- プロジェクト直下の `package.json` で、インストール時に実行するスクリプトを追加、変更した場合や、`overrides` または `pnpm.overrides` を変更した場合。
+- `pnpm-workspace.yaml` の `overrides` の変更。`catalog` と `catalogs` では、外部 URL、Git、ローカルパス、npm の別名、名前付きレジストリなどへの参照を追加、変更、削除した場合も対象とする。通常のバージョン、範囲、タグだけの変更は除く。
+- `packageSources`、`upstreamRegistry`、`localDir`、`githubReleases` の変更。利用側とサーバー側の `.npmrc`、`pnpm-workspace.yaml` でレジストリの指定を変えた場合も対象とする。`.npmrc` に同じキーを複数回指定した場合はすべての指定を比較する。認証情報だけの変更は除く。
+- `enforce` の解除、`allowlistPath` の変更、許可範囲の拡大、公開後の待機期間の短縮や例外の追加、緊急ブロックリストの対象範囲の縮小や削除。複数の範囲を組み合わせた場合などは、新しい許可範囲が従来の許可範囲に収まるか、従来の拒否範囲をすべて維持しているかを調べる。どちらかを確認できない場合も `REVIEW` とする。
+- OSV の照合の無効化、拒否から警告への変更、更新間隔やデータの有効期限の延長、取得履歴の保存期間の短縮。
+
+`--json` ではロックファイルの差分を `changes`、依存関係の宣言の差分を `declarations`、確認が必要な項目を `reviews`（`code`、`subject`、`reason`）に出力する。`changes` の `before` と `after` はバージョンごとに `version`（判明した場合）、`direct`、`kind`、`hasInstallScript` を含む配列とする。`declarations` には `group`、`name`、`change` を含める。集計は `summary`、終了コードは `exitCode` に出力する。
+
+終了コードは `REVIEW` がなければ差分があっても `0`、あれば `1` とする。比較できない場合は `2` を返し、JSON には `error` と `exitCode` を含める。両方にロックファイルがない場合や、明示した設定ファイルが両方にない場合も比較できない。
 
 ## 16. エラー
 

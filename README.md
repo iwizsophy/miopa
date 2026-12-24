@@ -381,6 +381,49 @@ Doctor follows npm aliases to the target package and checks root `overrides` bef
 
 Doctor reads local declarations. Lifecycle scripts, pnpm hook code, existing client caches and upstream behavior are outside its inspection. When a reverse proxy exposes a path prefix, verify that clients can fetch the archive URLs advertised by that proxy.
 
+## Check locked versions before installing
+
+Run `miopa check` in the consuming project before `npm ci` or `pnpm install --frozen-lockfile`. Miopa reads the installed client's settings and checks the route and download policy for each locked version, including transitive dependencies. You can run it with the server stopped.
+
+```sh
+miopa check --server-dir ../gate
+miopa check --lockfile ./pnpm-lock.yaml --server-dir ../gate --check-github --json
+miopa check --offline --server-dir ../gate
+```
+
+Use the same `--project`, `--server-dir`, `--config`, `--manager`, `--gate-url` and `--registry` options as for `doctor`. With an explicit `--lockfile`, the project defaults to its directory. The default `enforce` mode requires a valid allowlist.
+
+- For registry packages, Miopa checks policy. It uses local OSV data and fetches public npm metadata only when it needs a publication date. Use `--offline` to prevent registry requests. If Miopa needs a publication date in that mode, it reports `ERROR`.
+- Miopa checks manual archives locally. If the hash differs from the one recorded for the same GitHub release, Miopa reports `BLOCK` even after the cached archive has been evicted.
+- By default, Miopa checks the GitHub Releases cache without contacting GitHub. If the cache needs online verification, retry with `--check-github` to check release and asset listings. This option cannot be combined with `--offline` and does not update the cache or extend the offline deadline.
+
+Miopa does not download archives or confirm that a registry has a version. The checks cannot guarantee a successful install. Use `--json` for per-package results in `packages`, counts in `summary` and the `exitCode`. If the check cannot start, the JSON contains `error` and `exitCode`.
+
+| Exit | Result |
+| --- | --- |
+| 0 | `PASS`, `WARN`, `SKIP` (workspace links or bundled dependencies) or `REMOTE` (GitHub lists an archive whose contents are unverified locally) |
+| 1 | `BLOCK` (policy, route or integrity failure), `BYPASS` (a route outside Miopa or an unresolved pnpm registry name) or `MISSING` (a required archive is unavailable) |
+| 2 | `ERROR` (incomplete check) or invalid input. This takes precedence over exit 1. |
+
+If npm's `replace-registry-host` is a full URL matching the locked archive's host and path prefix, Miopa reports `ERROR`. Check that setting for your installed npm version because rewrite behavior varies by version.
+
+## Review dependency changes against Git
+
+Run `miopa diff` to compare the working tree, including unstaged edits, with a local Git commit. The default is `HEAD`. In CI, use `--base origin/main` if the runner already has that reference. Miopa does not fetch, check out files or install packages.
+
+```sh
+miopa diff
+miopa diff --base origin/main --project ./app --server-dir ./gate --json
+```
+
+By default, Miopa compares one lockfile in the project directory and the dependency declarations in its `package.json`. Use `--manager npm` or `--manager pnpm` when both formats are present, or select a file with `--lockfile`. npm shrinkwrap takes priority over `package-lock.json`. The project defaults to the working directory or the parent of an explicit lockfile.
+
+Only regular files in the same Git repository are eligible. Miopa looks for its configuration and allowlist in the project by default. Use `--server-dir` or `--config` to select another location. Miopa also compares registry routes in `.npmrc` and `pnpm-workspace.yaml`. It ignores environment variables, home directory settings and credential-only changes.
+
+`ADDED`, `UPDATED` and `REMOVED` describe changes, including transitive versions and aliases. Miopa detects swaps between installation paths even if the set of versions stays the same. `REVIEW` highlights changes such as a different source, a changed or removed checksum for the same version, an indicator of a new install script or a less restrictive policy. A lockfile flag cannot tell you what a dependency's script does.
+
+With `--json`, `changes` lists locked versions, `declarations` lists dependency declarations and `reviews` lists each finding's `code`, `subject` and `reason`. The report includes `summary` and `exitCode` and omits raw dependency specifications, URLs and credentials. Ordinary changes return exit code 0. A `REVIEW` returns 1. An incomplete comparison returns 2 with JSON fields `error` and `exitCode`. For example, exit 2 applies if neither side contains a lockfile or if an explicitly requested configuration is missing on both sides.
+
 ## Registry Resolution
 
 For names without an imported or configured source assignment, Miopa resolves upstream registries from the server's `.npmrc`.

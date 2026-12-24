@@ -2,6 +2,11 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Run `miopa check` before installation to check locked versions against client routes, Miopa policies and local archives. Use `--check-github` to check GitHub Releases online without downloading archives.
+- Run `miopa diff` to compare dependencies and policy settings in the working tree with a local Git commit. It flags changes that need review. Both commands support `--json`.
+
 ## 0.3.0
 
 Miopa now checks whether packages from GitHub Releases are still available. After upgrading, start Miopa online once to verify older cache entries before using them offline.
@@ -44,6 +49,11 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- `miopa check` で、インストール前にロックファイルの各バージョンの取得先、配信条件、手元のアーカイブを確認できます。`--check-github` を付けると、本体をダウンロードせずに GitHub Releases の配布状況も確認できます。
+- `miopa diff` でローカルの Git コミットと作業ツリーの依存関係や設定を比較し、確認が必要な変更を見つけられます。どちらのコマンドも `--json` に対応しています。
 
 ### 0.3.0
 

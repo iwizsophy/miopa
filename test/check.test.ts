@@ -1,0 +1,215 @@
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { create } from "tar";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runCheck } from "../src/check";
+import { GitHubCheck } from "../src/check-github";
+import * as client from "../src/doctor-client";
+
+const gate = "http://127.0.0.1:4873/";
+const npm = "https://registry.npmjs.org/";
+const version = "1.0.0";
+const rule = { repository: "team/lib", assetPattern: "lib-*.tgz", versionRange: "1.x", onDemand: true };
+
+describe("miopa check", () => {
+  let root: string;
+  let settings: Record<string, string>;
+  const fetcher = vi.fn<typeof fetch>();
+  const save = (file: string, data: unknown) => writeFile(path.join(root, file), JSON.stringify(data));
+  const config = (data: object) => save("miopa.config.json", { mode: "through", ...data });
+  const lock = (packages: object, file = "package-lock.json") => save(file, { lockfileVersion: 3, packages });
+  async function json(code: number, ...args: string[]) {
+    const result = await runCheck(["--json", ...args], root);
+    expect(result.exitCode, result.lines.join("\n")).toBe(code);
+    const parsed = JSON.parse(result.lines[0]);
+    expect(parsed.exitCode).toBe(code);
+    expect(result.lines.join("")).not.toContain("SECRET");
+    return parsed;
+  }
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "miopa-check-"));
+    for (const key of Object.keys(process.env)) if (key.startsWith("MIOPA_")) vi.stubEnv(key, undefined);
+    vi.spyOn(os, "homedir").mockReturnValue(path.join(root, "home"));
+    vi.stubGlobal("fetch", fetcher.mockReset().mockRejectedValue(new Error("Unexpected lookup")));
+    settings = { registry: gate };
+    vi.spyOn(client, "inspectClient").mockImplementation(async (dir, manager = "npm") => ({
+      root: dir, manager, registries: client.clientRegistries(settings, manager),
+      settings, lockDirs: [dir], manifests: [], ignoredConfigs: []
+    }));
+    await config({});
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("reports every distinct locked route, including transitive denials and a bundled package", async () => {
+    await lock({
+      "node_modules/z": { version, resolved: npm + "z/-/z-1.0.0.tgz" },
+      "node_modules/z/node_modules/a": { version }, "node_modules/a": { version },
+      "node_modules/z/node_modules/b": { inBundle: true },
+      "node_modules/sub/node_modules/a": { version, resolved: "https://user:SECRET@private.invalid/a/-/a-1.0.0.tgz" },
+      "node_modules/git": { version: "git+ssh://user:SECRET@host/lib" }
+    });
+    await config({ mode: "enforce" });
+    await save("miopa.allowlist.json", { packages: { z: { generated: [{ kind: "pin", value: version }] } } });
+    const { summary, packages } = await json(1);
+    expect(summary).toMatchObject({ total: 5, PASS: 1, SKIP: 1, BLOCK: 1, BYPASS: 2 });
+    expect(packages.map((r: { name: string }) => r.name)).toEqual(["a", "a", "b", "git", "z"]);
+    expect(packages.at(-1)).toMatchObject({ source: "registry", checks: { Allowlist: expect.stringContaining("PASS") } });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("applies scoped routes even with a registry override and respects npm host replacement", async () => {
+    settings = { registry: npm, "@team:registry": "https://private.invalid/SECRET/" };
+    await lock({ "node_modules/@team/a": { version }, "node_modules/z": { version, resolved: npm + "z/-/z-1.0.0.tgz" } });
+    expect((await json(1)).summary.BYPASS).toBe(2);
+    expect((await json(1, "--registry", gate)).summary.BYPASS).toBe(1);
+    settings = { registry: gate, "replace-registry-host": "never" };
+    expect((await json(1)).packages.at(-1).status).toBe("BYPASS");
+    settings = { registry: "https://gate.invalid/path/" };
+    expect((await json(0, "--gate-url", settings.registry)).summary.PASS).toBe(2);
+  });
+
+  it("does not assume that a URL-prefix replacement keeps a locked tarball inside the gate", async () => {
+    settings = { registry: npm, "@team:registry": gate, "replace-registry-host": gate + "@team/" };
+    await lock({ "node_modules/@team/a": { version, resolved: gate + "@team/a/-/a-1.0.0.tgz" } });
+    expect((await json(2)).packages[0]).toMatchObject({ status: "ERROR", reason: expect.stringContaining("URL-prefix") });
+    settings["replace-registry-host"] = gate + "@other/";
+    expect((await json(0)).summary.PASS).toBe(1);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("selects shrinkwrap before package-lock and rejects wrong archive identities", async () => {
+    await lock({ "node_modules/ok": { version } });
+    await lock({
+      "node_modules/lib": { version, resolved: gate + "lib/-/lib-2.0.0.tgz" },
+      "node_modules/a": { version, resolved: gate + "b/-/a-1.0.0.tgz" },
+      "node_modules/b": { version, resolved: gate + "b/-/miopa-registry/1.0.0.tgz" },
+      "node_modules/internal": { version, name: "other" }
+    }, "npm-shrinkwrap.json");
+    await config({ packageSources: { internal: "local" } });
+    expect((await json(1)).summary).toMatchObject({ BLOCK: 3, BYPASS: 1 });
+    const { lines, exitCode } = await runCheck(["--lockfile", "package-lock.json"], root);
+    expect(exitCode).toBe(0);
+    expect(lines[0]).toMatch(/^PASS ok@1.0.0/);
+  });
+
+  it("uses the pnpm client for an explicit yaml file and never rebinds external archive hosts", async () => {
+    await save("custom.yaml", { lockfileVersion: "9.0", packages: {
+      "p@1.0.0": { resolution: { tarball: npm + "p/-/p-1.0.0.tgz" } },
+      "lib@1.0.0": { resolution: { tarball: gate + "lib/-/miopa-registry/1.0.0.tgz" } }
+    } });
+    await config({ security: { denylist: { lib: "*" } }, packageSources: { lib: "https://private.invalid/" } });
+    expect((await json(1, "--lockfile", "custom.yaml")).packages).toMatchObject([
+      { status: "PASS", source: "assigned" }, { status: "BYPASS" }
+    ]);
+    expect(client.inspectClient).toHaveBeenCalledWith(root, "pnpm");
+  });
+
+  it("checks each named pnpm registry, catalog and importer without falling back to the default", async () => {
+    Object.assign(settings, {
+      namedRegistries: { corp: "https://SECRET@internal.invalid/", permitted: gate },
+      catalog: { pkg: "corp:^1" }
+    });
+    const importer = (specifier: string) => ({ dependencies: { pkg: { specifier, version } } });
+    await save("pnpm-lock.yaml", { lockfileVersion: "9.0", packages: { "pkg@1.0.0": {} },
+      importers: { ".": importer("^1"), a: importer("corp:^1"), b: importer("permitted:^1"),
+        c: importer("unknown:^1"), d: importer("catalog:") } });
+    expect((await json(1, "--manager", "pnpm")).summary).toMatchObject({ PASS: 2, BYPASS: 3 });
+    await save("pnpm-lock.yaml", { lockfileVersion: 5.4, packages: { "external.invalid/pkg/1.0.0": {} } });
+    expect((await json(1, "--manager", "pnpm")).summary.BYPASS).toBe(1);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("honors the client spelling of scopes before canonicalizing the Miopa package", async () => {
+    settings["@Corp:registry"] = "https://outside.invalid/SECRET/";
+    await lock({ "node_modules/@Corp/pkg": { version }, "node_modules/sub/node_modules/@corp/pkg": { version } });
+    expect((await json(1)).summary).toMatchObject({ total: 2, PASS: 1, BYPASS: 1 });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("checks pnpm registry-qualified transitive packages without an importer specifier", async () => {
+    Object.assign(settings, { namedRegistries: { work: "https://outside.invalid/SECRET/", local: gate } });
+    await save("pnpm-lock.yaml", { lockfileVersion: "9.0",
+      packages: { "a@work:1.0.0": { resolution: {} }, "b@local:1.0.0": { resolution: {} },
+        "c@other:1.0.0": { resolution: {} } } });
+    expect((await json(1, "--manager", "pnpm")).packages).toMatchObject([
+      { name: "a", status: "BYPASS" }, { name: "b", status: "PASS" }, { name: "c", status: "BYPASS" }
+    ]);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("uses only local bytes for a manual archive, including a manually provided GitHub version", async () => {
+    await mkdir(path.join(root, "package"));
+    await save("package/package.json", { name: "lib", version });
+    await mkdir(path.join(root, "vendor"));
+    const file = path.join(root, "vendor", "other.tgz");
+    await create({ file, cwd: root, gzip: true }, ["package/package.json"]);
+    const digest = createHash("sha512").update(await readFile(file)).digest();
+    const resolved = gate + "lib/-/miopa-local/" + digest.toString("base64url") + ".tgz";
+    await config({ localDir: "vendor", githubReleases: { lib: rule } });
+    await lock({ "node_modules/lib": { version, integrity: "sha512-" + digest.toString("base64"), resolved } });
+    expect((await json(0, "--check-github")).packages[0].source).toBe("local");
+    const history = vi.spyOn(GitHubCheck.prototype, "inspectLocalHistory")
+      .mockResolvedValueOnce({ status: "BLOCK", reason: "Conflicting release history" });
+    expect((await json(1, "--offline")).packages[0]).toMatchObject({ source: "local", status: "BLOCK" });
+    expect(history).toHaveBeenCalledWith(expect.objectContaining({ repository: rule.repository }), version, await readFile(file));
+    await lock({ "node_modules/lib": { version, integrity: "sha512-other", resolved } });
+    expect((await json(1)).packages[0].status).toBe("BLOCK");
+    await config({ localDir: "vendor", packageSources: { lib: "local" } });
+    await lock({ "node_modules/lib": { version, resolved: gate + "lib/-/lib-1.0.0.tgz" } });
+    expect((await json(1)).summary.BLOCK).toBe(1);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("keeps missing local and GitHub archives off public npm", async () => {
+    await config({ packageSources: { a: "local" }, githubReleases: { lib: rule } });
+    await lock({ "node_modules/a": { version }, "node_modules/lib": { version } });
+    expect((await json(1)).summary.MISSING).toBe(2);
+    const inspect = vi.spyOn(GitHubCheck.prototype, "inspect").mockResolvedValue({ status: "REMOTE", reason: "Listed" });
+    await lock({ "node_modules/lib": { version, resolved: gate + "lib/-/lib-2.0.0.tgz" } });
+    expect((await json(1, "--check-github")).summary.BLOCK).toBe(1);
+    expect(inspect).not.toHaveBeenCalled();
+    await lock({ "node_modules/lib": { version, resolved: gate + "lib/-/lib-1.0.0.tgz" } });
+    expect((await json(0, "--check-github")).summary.REMOTE).toBe(1);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("reports incomplete age checks alongside blocks, without network use offline", async () => {
+    await config({ security: { releaseAge: { minimumDays: 5 }, denylist: { bad: "*" } } });
+    await lock({ "node_modules/fresh": { version }, "node_modules/bad": { version } });
+    expect((await json(2, "--offline")).summary).toMatchObject({ ERROR: 1, BLOCK: 1 });
+    expect(fetcher).not.toHaveBeenCalled();
+    fetcher.mockResolvedValueOnce(Response.json({ name: "fresh", time: { [version]: "2001-01-01T00:00:00Z" } }));
+    expect((await json(1)).summary).toMatchObject({ PASS: 1, BLOCK: 1 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not discard earlier lockfiles or registries when an option is repeated", async () => {
+    await lock({});
+    expect((await json(2, "--lockfile=SECRET.json", "--lockfile", "package-lock.json")).error).toContain("miopa check");
+    expect((await json(2, "--registry", npm, "--registry", gate)).error).toContain("miopa check");
+    expect(client.inspectClient).not.toHaveBeenCalled();
+  });
+
+  it("never prints raw parser errors, paths or credentials", async () => {
+    for (const args of [["--manager", "yarn"], ["--bad-SECRET"], ["--check-github", "--offline"], ["--lockfile", " "],
+      ["--manager", "npm", "--lockfile", "pnpm-lock.yaml"], ["--lockfile", "SECRET.json"]]) {
+      expect((await json(2, ...args)).error).toBeTruthy();
+    }
+    await writeFile(path.join(root, "package-lock.json"), "{SECRET");
+    expect((await json(2)).error).toContain("lockfile");
+    await lock({});
+    await config({ mode: "enforce" });
+    expect((await json(2)).error).toContain("allowlist");
+    expect((await json(2, "--config", "SECRET.json")).error).toContain("configuration");
+    const result = await runCheck(["--bad-SECRET"], root);
+    expect(result.lines[0]).toMatch(/^ERROR miopa check/);
+  });
+});

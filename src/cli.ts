@@ -2,6 +2,8 @@
 import { resolveGenerateAllowlistCommandOptions, resolveStartCommandOptions } from "./config";
 import { generateAllowlist } from "./generate-allowlist";
 import { startServer } from "./server";
+import { diffUsage, runDiff } from "./diff";
+import { checkUsage, runCheck } from "./check";
 import { scanUsage, runScan } from "./scan";
 import { explainUsage, runExplain } from "./explain";
 import { doctorUsage, runDoctor } from "./doctor";
@@ -15,6 +17,8 @@ function printUsage(): void {
   miopa update-osv [--full]
   ${explainUsage}
   ${scanUsage}
+  ${checkUsage}
+  ${diffUsage}
   miopa generate-allowlist [--logs <path>] [--lockfile <path>] [--out <path>]
   ${generateMetadataUsage}
   ${refreshUsage}
@@ -27,7 +31,7 @@ async function main(): Promise<void> {
   const cwd = process.cwd();
 
   if (!command || ["--help", "-h", "help"].includes(command) ||
-      (["start", "generate-allowlist", "generate-metadata", "refresh", "import", "update-osv", "explain", "scan"].includes(command) &&
+      (["start", "generate-allowlist", "generate-metadata", "refresh", "import", "update-osv", "explain", "scan", "check", "diff"].includes(command) &&
         rest.length === 1 && ["--help", "-h"].includes(rest[0]))) {
     printUsage();
     process.exitCode = 0;
@@ -81,13 +85,13 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "explain" || command === "doctor" || command === "scan") {
+  if (command === "explain" || command === "doctor" || command === "scan" || command === "check" || command === "diff") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
       console.log(doctorUsage);
       return;
     }
     try {
-      const run = { explain: runExplain, doctor: runDoctor, scan: runScan }[command];
+      const run = { explain: runExplain, doctor: runDoctor, scan: runScan, check: runCheck, diff: runDiff }[command];
       const report = await run(rest, cwd);
       console.log(report.lines.join("\n"));
       process.exitCode = report.exitCode;
