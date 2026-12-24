@@ -511,4 +511,4 @@ To report a bug or propose a change, see the [contribution guide](./CONTRIBUTING
 
 ## License
 
-The [MIT License](./LICENSE) covers Miopa's own code and documentation. Its dependencies and the packages it serves retain their own licenses. See [third-party notices](./THIRD-PARTY-NOTICES.md) for the direct runtime dependencies. Release archives include the license file starting with `v0.2.1`.
+The [MIT License](./LICENSE) covers Miopa's own code and documentation. Its dependencies and the packages it serves retain their own licenses. See [third-party notices](./THIRD-PARTY-NOTICES.md) for the direct runtime dependencies. Release archives include `LICENSE`.
