@@ -87,6 +87,22 @@ describe("local Git comparison", () => {
     expect(await comparison.after(absent)).toBeUndefined();
   });
 
+  it.runIf(process.platform === "win32")("accepts short Windows project paths without following junctions", async ({ skip }) => {
+    // Windows runners may supply an 8.3 temp directory, while Git reports the full path.
+    const short = execFileSync("cmd.exe", ["/d", "/u", "/c", "for %I in (.) do @echo %~fsI"], {
+      cwd: project, encoding: "utf16le", windowsHide: true
+    }).trim();
+    if (!path.relative(project, short)) return skip("8.3 names disabled on this volume");
+    const reader = await openComparison(short, original);
+    const alias = path.join(short, "package.json");
+    expect(await reader.before(alias)).toBe("original");
+    expect(await reader.after(alias)).toBe("working");
+    expect(await reader.before(file)).toBe("original");
+    expect(await reader.after(path.join(short, "new.json"))).toBe("untracked");
+    await expect(reader.after(path.join(short, "..", "junction", "missing.json"))).rejects.toThrow();
+    await expect(reader.before(path.join(temp, "other"))).rejects.toThrow();
+  });
+
   it("rejects invalid revisions and does not expose Git errors or interpret input as flags", async () => {
     await expect(openComparison(project, "--help")).rejects.toThrow("Cannot read");
     await expect(openComparison(project, "invalid;secret")).rejects.toThrow("Cannot read");
@@ -111,6 +127,7 @@ describe("local Git comparison", () => {
       await expect(comparison.after(path.join(root, "junction", suffix))).rejects.toThrow();
     }
     await expect(openComparison(path.join(root, "junction"), "HEAD")).rejects.toThrow();
+    await expect(openComparison(path.join(root, "junction", path.basename(root)), "HEAD")).rejects.toThrow();
   });
 
   it("fails on a missing local Git object instead of reporting an absent dependency file", async () => {

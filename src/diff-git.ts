@@ -53,10 +53,41 @@ async function workingFile(root: string, relative: string) {
   } finally { await handle.close(); }
 }
 
+// Windows can supply 8.3 paths (including TEMP) while Git uses long names.
+// Only expand verified directory prefixes. Files may be missing in either
+// tree, and resolving each file with realpath would follow untrusted links.
+async function projectPaths(project: string) {
+  const directory = await realpath(project);
+  const aliases: [string, string][] = [];
+  let original = project;
+  let expanded = directory;
+  while (path.relative(original, expanded)) {
+    if (process.platform !== "win32" || original === path.dirname(original) || expanded === path.dirname(expanded) ||
+        !(await lstat(original)).isDirectory()) {
+      throw new Error("Invalid Git project path.");
+    }
+    aliases.push([original, expanded]);
+    original = path.dirname(original);
+    expanded = path.dirname(expanded);
+  }
+
+  function expand(file: string) {
+    if (path.isAbsolute(file)) {
+      for (const [short, full] of aliases) {
+        const child = path.relative(short, file);
+        if (!path.isAbsolute(child) && child.split(path.sep)[0] !== "..") return path.join(full, child);
+      }
+    }
+    return file;
+  }
+  return { directory, expand };
+}
+
 export async function openComparison(project: string, base: string) {
-  if (!path.isAbsolute(project) || path.relative(project, await realpath(project)) || !base.trim()) {
+  if (!path.isAbsolute(project) || !base.trim()) {
     throw new Error("Invalid Git project or revision.");
   }
+  const { directory, expand } = await projectPaths(project);
   const executable = await findGit();
   // Ignore inherited repository overrides. Disable filters by reading raw blobs,
   // and forbid network transports even with Git versions predating NO_LAZY_FETCH.
@@ -69,7 +100,7 @@ export async function openComparison(project: string, base: string) {
   async function git(...args: string[]) {
     try {
       const { stdout } = await exec(executable, ["--no-pager", "-c", "core.fsmonitor=false", ...args],
-        { cwd: project, env, encoding: "buffer", windowsHide: true, timeout: 30_000, maxBuffer: 128 * 1024 * 1024 });
+        { cwd: directory, env, encoding: "buffer", windowsHide: true, timeout: 30_000, maxBuffer: 128 * 1024 * 1024 });
       return utf8.decode(stdout);
     } catch {
       throw new Error("Cannot read the local Git revision or object.");
@@ -82,7 +113,7 @@ export async function openComparison(project: string, base: string) {
   const [, root, commit] = parsed;
 
   async function before(file: string) {
-    const relative = relativeFile(root, file).split(path.sep).join("/");
+    const relative = relativeFile(root, expand(file)).split(path.sep).join("/");
     // An empty ls-tree result can also mean a symlink, submodule or regular
     // file sits above this path. Only a missing child of a tree is optional.
     let selector = relative;
@@ -102,7 +133,7 @@ export async function openComparison(project: string, base: string) {
     }
   }
   async function after(file: string) {
-    return workingFile(root, relativeFile(root, file));
+    return workingFile(root, relativeFile(root, expand(file)));
   }
   return { before, after };
 }
