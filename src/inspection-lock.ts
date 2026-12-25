@@ -1,8 +1,9 @@
 import { extname } from "node:path";
 import semver from "semver";
 import { parseDocument } from "yaml";
-import { derivePackageNameFromPackagePath, extractPackageNameFromPnpmPackageKey } from "./lockfile";
+import { derivePackageNameFromPackagePath, extractPackageNameFromPnpmPackageKey } from "./lockfile-names";
 import { isRegistryPackageName } from "./package-name";
+import { parsePolicyJson } from "./policy-json";
 
 // Location identifies an installed npm path or a pnpm package, never a download URL.
 // Source fields are internal inputs to routing comparisons and may contain secrets.
@@ -23,6 +24,7 @@ export type LockedPackage = {
 };
 
 type Entry = Record<string, unknown>;
+type LockPurpose = "scan" | "inspection" | "generation";
 const groups = ["dependencies", "devDependencies", "optionalDependencies"];
 const nonRegistry = /^(?:file:|link:|workspace:|git[+:]|git@[^:]+:|ssh:|github:|gitlab:|bitbucket:|https?:)/i;
 const workspace = /^(?:link|workspace):/i;
@@ -72,7 +74,8 @@ function npmLocation(parent: string, dependency: string, packages: Entry): strin
   }
 }
 
-function npmEntries(lock: Entry, inspect: boolean): LockedPackage[] {
+function npmEntries(lock: Entry, purpose: LockPurpose): LockedPackage[] {
+  const inspect = purpose !== "scan";
   const rows: LockedPackage[] = [];
   function visit(installed: string, location: string, entry: Entry, direct: boolean) {
     const local = entry.link === true || entry.inBundle === true || entry.bundled === true;
@@ -96,12 +99,16 @@ function npmEntries(lock: Entry, inspect: boolean): LockedPackage[] {
     if (lock.lockfileVersion !== 2 && lock.lockfileVersion !== 3) throw new Error();
     const packages = object(lock.packages);
     const installed = new Map<string, LockedPackage>();
+    const linkedProjects = new Set<string>();
     for (const [key, value] of Object.entries(packages)) {
       const entry = object(value);
       const derived = derivePackageNameFromPackagePath(key);
       if (!derived) continue;
       visit(derived, key, entry, !Object.hasOwn(packages, "") && key === "node_modules/" + derived);
       installed.set(key, rows[rows.length - 1]);
+      if (purpose === "generation" && entry.link === true && typeof entry.resolved === "string") {
+        linkedProjects.add(entry.resolved.replace(/^file:/i, "").replace(/^\.\//, ""));
+      }
     }
     // Legacy dependencies can omit origins. Prefer installed records whenever present.
     if (installed.size || lock.dependencies === undefined) {
@@ -112,12 +119,14 @@ function npmEntries(lock: Entry, inspect: boolean): LockedPackage[] {
           if (entry[group] === undefined || (!direct && group === "devDependencies")) continue;
           for (const [dep, requirement] of Object.entries(object(entry[group]))) {
             const alias = name(dep);
-            const spec = string(requirement).trim();
+            // npm accepts an empty dependency range as a wildcard.
+            const spec = requirement === "" ? "*" : string(requirement).trim();
             const location = npmLocation(key, dep, packages);
             const row = location && installed.get(location);
             if (!row) {
-              // Retrospective scans evaluate installed records, not installability.
-              if (!inspect || group === "optionalDependencies") continue;
+              // A linked project's own dependencies can be outside this lock.
+              // Generate from installed records, keeping preflight checks strict.
+              if (!inspect || group === "optionalDependencies" || (direct && key !== "" && linkedProjects.has(key))) continue;
               throw new Error();
             }
             row.direct ||= direct;
@@ -277,19 +286,21 @@ function pnpmEntries(lock: Entry, inspect: boolean): LockedPackage[] {
 
 export const invalidLockfile = "Invalid, unreadable or unsupported lockfile. Expected an npm or pnpm lockfile.";
 
-// Scans and preflight checks must interpret aliases, nested paths and peer contexts identically.
-export function lockRecords(file: string, content: string, purpose: "scan" | "inspection"): LockedPackage[] {
+// Use the same identities for scans, preflight checks and allowlist generation.
+export function lockRecords(file: string, content: string, purpose: LockPurpose): LockedPackage[] {
   const extension = extname(file).toLowerCase();
-  if (extension === ".json") return npmEntries(object(JSON.parse(content)), purpose === "inspection");
+  if (extension === ".json") return npmEntries(object(parsePolicyJson(content)), purpose);
   if (extension !== ".yaml" && extension !== ".yml") throw new Error();
   const doc = parseDocument(content);
   if (doc.errors.length || doc.warnings.length) throw new Error();
-  return pnpmEntries(object(doc.toJS()), purpose === "inspection");
+  return pnpmEntries(object(doc.toJS()), purpose !== "scan");
 }
 
-export function parseInspectionLock(file: string, content: string): LockedPackage[] {
+export function parseInspectionLock(
+  file: string, content: string, purpose: "inspection" | "generation" = "inspection"
+): LockedPackage[] {
   try {
-    const records = lockRecords(file, content, "inspection");
+    const records = lockRecords(file, content, purpose);
     for (const row of records) {
       if (row.version !== undefined ? !exact(row.version) : row.kind === "registry") throw new Error();
       if (row.registry !== undefined) {

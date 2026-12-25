@@ -2,6 +2,7 @@
 import { resolveGenerateAllowlistCommandOptions, resolveStartCommandOptions } from "./config";
 import { generateAllowlist } from "./generate-allowlist";
 import { startServer } from "./server";
+import { runUpdatePolicy, updatePolicyUsage } from "./update-policy";
 import { diffUsage, runDiff } from "./diff";
 import { checkUsage, runCheck } from "./check";
 import { scanUsage, runScan } from "./scan";
@@ -14,6 +15,7 @@ import { refreshUsage, runRefresh } from "./refresh-metadata";
 function printUsage(): void {
   console.error(`Usage:
   miopa start [--config <path>] [--mode <record|enforce|through>] [--host <host>] [--port <port>] [--local-dir <folder>] [--allowlist <path>] [--log-file <path>] [--upstream-registry <url>] [--expose-request-id-header]
+  ${updatePolicyUsage}
   miopa update-osv [--full]
   ${explainUsage}
   ${scanUsage}
@@ -31,7 +33,7 @@ async function main(): Promise<void> {
   const cwd = process.cwd();
 
   if (!command || ["--help", "-h", "help"].includes(command) ||
-      (["start", "generate-allowlist", "generate-metadata", "refresh", "import", "update-osv", "explain", "scan", "check", "diff"].includes(command) &&
+      (["start", "generate-allowlist", "generate-metadata", "refresh", "import", "update-policy", "update-osv", "explain", "scan", "check", "diff"].includes(command) &&
         rest.length === 1 && ["--help", "-h"].includes(rest[0]))) {
     printUsage();
     process.exitCode = 0;
@@ -49,6 +51,11 @@ async function main(): Promise<void> {
 
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
+    return;
+  }
+
+  if (command === "update-policy") {
+    console.log(await runUpdatePolicy(rest, cwd));
     return;
   }
 

@@ -55,6 +55,20 @@ describe("project dependency inspection", () => {
       .toThrow(/Invalid/);
   });
 
+  it("accepts npm wildcard requests but still checks required dependencies of linked projects", () => {
+    const packages = {
+      "": { dependencies: { pkg: "", local: "file:../local" } },
+      "node_modules/pkg": { version: "1.0.0" },
+      "node_modules/local": { resolved: "../local", link: true }
+    };
+    expect(npm({ lockfileVersion: 3, packages })).toMatchObject([
+      { name: "pkg", kind: "registry", direct: true }, { name: "local", kind: "external" }
+    ]);
+    expect(() => npm({ lockfileVersion: 3, packages: {
+      ...packages, "../local": { devDependencies: { missing: "*" } }
+    } })).toThrow(/Invalid.*lockfile/);
+  });
+
   it("walks legacy npm aliases and retains non-registry references for review", () => {
     expect(npm({ dependencies: {
       alias: { version: "npm:@org/pkg@1.0.0", dependencies: { leaf: { version: "2.0.0+build" } } },

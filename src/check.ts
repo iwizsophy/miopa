@@ -10,7 +10,8 @@ import { matchesLockIntegrity } from "./lock-integrity";
 import { resolveRegistryForPackage } from "./npmrc";
 import { extractTarballPackageName } from "./package-name";
 import {
-  hasInvalidArchiveMarker, isWithinRegistry, loadRegistryRouting, matchPackageSource, registryTarballMarker, registryTarballPath
+  hasInvalidArchiveMarker, isWithinRegistry, loadRegistryRouting, matchPackageSource,
+  registryTarballMarker, registryTarballPath, standardTarballPath
 } from "./package-sources";
 import { openRegistryCheck } from "./registry-check";
 import { localArchiveHash, releasePath } from "./release-archive";
@@ -111,12 +112,12 @@ async function inspectPackage(row: LockedPackage, context: Context): Promise<Dec
 
   if (suffix) {
     const assigned = suffix.startsWith(registryTarballMarker);
-    const standard = "/-/" + name.slice(name.lastIndexOf("/") + 1) + "-" + version + ".tgz";
-    if (assigned ? !(source instanceof URL) || "/" + name + suffix !== registryTarballPath(name, version)
-      : suffix !== standard) return wrongPath;
+    const archivePath = "/" + name + suffix;
+    if (assigned ? !(source instanceof URL) || archivePath !== registryTarballPath(name, version)
+      : archivePath !== standardTarballPath(name, version)) return wrongPath;
   }
   const registry = source instanceof URL ? source : resolveRegistryForPackage(routing.npmConfig, name);
-  return { source: source ? "assigned" : "registry", ...await policy.evaluate(name, version, registry) };
+  return { source: source ? "assigned" : "registry", ...await policy.evaluate(name, version, registry, { integrity }) };
 }
 
 async function batch(entries: LockedPackage[], context: Context) {
@@ -164,7 +165,7 @@ export async function runCheck(args: string[], cwd: string) {
       const lock = await readProjectLock(dir, client.manager, input.file);
       for (const row of parseInspectionLock(lock.file, lock.content)) rows.push(row);
     }
-    error = "Could not load Miopa configuration or package sources. Check --config, --gate-url and --server-dir.";
+    error = "Could not load Miopa configuration or package sources. Check --config, --gate-url and --server-dir. For shared policies run miopa update-policy.";
     const options = await resolveInspectionOptions(cwd, values, client.root);
     const routing = await loadRegistryRouting(options);
     const gates = (values["gate-url"] ? [values["gate-url"]] : routing.selfRegistryUrls).map(registryUrl);
@@ -179,7 +180,9 @@ export async function runCheck(args: string[], cwd: string) {
       const summary = { total: packages.length, PASS: 0, REMOTE: 0, WARN: 0, SKIP: 0, BLOCK: 0, BYPASS: 0, MISSING: 0, ERROR: 0 };
       for (const { status } of packages) summary[status]++;
       const exitCode = summary.ERROR ? 2 : summary.BLOCK || summary.BYPASS || summary.MISSING ? 1 : 0;
-      const lines = values.json ? [JSON.stringify({ packages, summary, exitCode })] : [
+      const policyRevision = options.policyRevision;
+      const lines = values.json ? [JSON.stringify({ packages, summary, exitCode, policyRevision })] : [
+        ...(policyRevision ? ["Shared policy revision " + policyRevision] : []),
         ...packages.map(pkg => pkg.status + " " + pkg.name + (pkg.version ? "@" + pkg.version : "") +
           (pkg.alias ? " (alias " + pkg.alias + ")" : "") + " [" + pkg.source + "] " + pkg.reason),
         Object.entries(summary).map(([key, count]) => key + "=" + count).join(" ")

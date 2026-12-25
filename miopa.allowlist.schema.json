@@ -69,6 +69,11 @@
         "value": {
           "type": "string",
           "minLength": 1
+        },
+        "integrity": {
+          "type": "string",
+          "description": "One canonical, base64-encoded SRI digest of the compressed archive.",
+          "pattern": "^(?:sha256-[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=|sha384-[A-Za-z0-9+/]{64}|sha512-[A-Za-z0-9+/]{85}[AQgw]==)$"
         }
       },
       "additionalProperties": true
@@ -86,7 +91,8 @@
         "value": {
           "type": "string",
           "minLength": 1
-        }
+        },
+        "integrity": false
       },
       "additionalProperties": true
     },
@@ -98,7 +104,8 @@
       "properties": {
         "kind": {
           "const": "pass"
-        }
+        },
+        "integrity": false
       },
       "additionalProperties": true
     }

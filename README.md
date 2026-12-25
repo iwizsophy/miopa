@@ -66,9 +66,9 @@ A local install keeps your global CLI intact. The browser download needs no npm 
    miopa generate-allowlist --lockfile ./package-lock.json --out ./miopa.allowlist.json
    ```
 
-   To route installs through Miopa while creating a lockfile, start it with `miopa start --mode through` and point npm at it as in step 1. This mode neither applies the allowlist nor writes audit logs. Stop the server before continuing to step 3.
+   To route installs through Miopa while creating a lockfile, start it with `miopa start --mode through` and point npm at it as in step 1. This mode skips the local allowlist and audit logs. Any shared policy still applies. Stop the server before continuing to step 3.
 
-3. **Apply the allowlist.** Check the `generated` versions and add any `manual` rules you need. Run the following in the server's directory. Clients continue using the same registry URL.
+3. **Apply the allowlist.** Review the `generated` versions and hashes and add any `manual` rules you need. Run the following in the server's directory. Clients continue using the same registry URL.
 
    ```bash
    miopa start
@@ -95,7 +95,7 @@ Add the following to the server's `miopa.config.json` and restart Miopa. This ex
 }
 ```
 
-To try this without an allowlist, run `miopa start --mode record`. All security checks are off by default. Include only the checks you want to enable.
+To try this without a local allowlist, run `miopa start --mode record`. All security checks are off by default. Include only the checks you want to enable.
 
 - **Waiting period.** `minimumDays` is a nonnegative integer. Each day is 24 hours. A positive value also blocks versions with missing or invalid publication times. For an urgent fix, add `"exclude": ["@example/core@1.2.3"]` inside `releaseAge`. Each exception waives only the age check for that exact version.
 - **Malware.** Miopa checks active `MAL-` reports in the [OSV npm export](https://google.github.io/osv.dev/data/). This check covers known malware. It cannot rule out new threats or detect general vulnerabilities. Add `"action": "warn"` inside `malware` to log a warning when fetching a flagged archive and permit the download. The default is `"block"`.
@@ -129,7 +129,7 @@ Use an exact version and the same options as the server. Miopa displays the sour
 
 ### Check for malware reported after a download
 
-When OSV is enabled, `record` and `enforce` retain public npm downloads for 30 days. Set `security.malware.historyDays` to 0 to stop recording new entries. `through` does not save downloads. Each successful OSV update checks retained versions and warns on standard error about newly matching reports. The local history stores names, versions, expiry and report IDs. Projects sharing the same OSV cache also share this history.
+When OSV is enabled locally, `record` and `enforce` retain public npm downloads for 30 days. Set `security.malware.historyDays` to 0 to stop recording new entries. `through` does not save downloads. Each successful OSV update checks retained versions and warns on standard error about newly matching reports. The local history stores names, versions, expiry and report IDs. Projects sharing the same OSV cache also share this history.
 
 ```bash
 miopa scan --history
@@ -156,7 +156,7 @@ Miopa rejects names npm cannot install, such as `node_modules`. If an archive us
 
 Miopa saves the archive and its SHA-512 together in `miopa.config.json.imports/`. If you use `--config` or `MIOPA_CONFIG`, use the same configuration for `import` and `start`. The store sits beside that file with `.imports` appended to its name. Copy or back up the entire store with the configuration to preserve both the packages and their source assignments. A running proxy picks up registrations on restart.
 
-Repeating an import with identical bytes succeeds. Different bytes for the same name and registry version are rejected. If you start with `--local-dir`, pass the same option when importing. Miopa checks that directory against the incoming archive and previously registered versions before saving anything. If the name or its scope already selects a registry through `packageSources` or a server-side `@scope:registry`, import reports the conflicting rule. To make a deliberate exception for one package, set its exact name to `"local"` in `packageSources` before importing.
+Repeating an import with identical bytes succeeds. Different bytes for the same name and registry version are rejected. If you start with `--local-dir`, pass the same option when importing. Miopa checks that directory against the incoming archive and previously registered versions before saving anything. If the name or its scope already selects a registry through `packageSources` or a server-side `@scope:registry`, import reports the conflicting rule. For an exception consistent with any shared policy, set its exact name to `"local"` in `packageSources` before importing.
 
 ## Sync npm packages from GitHub Releases at startup
 
@@ -188,7 +188,7 @@ At each `miopa start`, Miopa selects the **highest stable version** in `versionR
 
 For a private repository, set up read access before starting Miopa. [Authenticate to a private release repository](#authenticate-to-a-private-release-repository)
 
-If Miopa already routes the package's scope to a registry, add the exact name with value `"local"` under `packageSources` to make it an exception. Miopa reports conflicting assignments at startup.
+If the local configuration sends a scope to a registry, assign the exact name to `"local"` in `packageSources`. Miopa rejects assignments that conflict with the shared policy.
 
 For the default `enforce` mode, create `miopa.allowlist.json` with `{"packages": {}}` for a local-only setup. Start Miopa, set `registry=http://127.0.0.1:4873/` in the consumer project's `.npmrc`, and run `npm install @company/tool`. Use `miopa doctor @company/tool` to check the route. Miopa reserves this name locally in every mode, even before the first download. If a sync fails, Miopa warns and continues checking other packages. By default, restart Miopa to pick up newly published versions.
 
@@ -303,7 +303,7 @@ Then run `miopa start` in that environment. Miopa uses the first available crede
 
 Place archives produced by `npm pack` in a folder such as `./vendor/npm`. For packages without an assigned source, choose how much of the public registry to make available alongside them.
 
-The table assumes no `security` settings. If configured, the additional checks apply to public npm downloads in every mode.
+The table assumes no `security` or `sharedPolicy` settings. Both add restrictions in every mode.
 
 | Public packages to offer | Server command |
 | --- | --- |
@@ -397,7 +397,7 @@ Use the same `--project`, `--server-dir`, `--config`, `--manager`, `--gate-url` 
 - Miopa checks manual archives locally. If the hash differs from the one recorded for the same GitHub release, Miopa reports `BLOCK` even after the cached archive has been evicted.
 - By default, Miopa checks the GitHub Releases cache without contacting GitHub. If the cache needs online verification, retry with `--check-github` to check release and asset listings. This option cannot be combined with `--offline` and does not update the cache or extend the offline deadline.
 
-Miopa does not download archives or confirm that a registry has a version. The checks cannot guarantee a successful install. Use `--json` for per-package results in `packages`, counts in `summary` and the `exitCode`. If the check cannot start, the JSON contains `error` and `exitCode`.
+Miopa does not download archives or confirm that a registry has a version. The checks cannot guarantee a successful install. Use `--json` for per-package results in `packages`, counts in `summary` and the `exitCode`. With a shared policy, `policyRevision` identifies the revision used. If the check cannot start, the JSON contains `error` and `exitCode`.
 
 | Exit | Result |
 | --- | --- |
@@ -453,15 +453,79 @@ Each package has:
 
 Rule kinds:
 
-- `pin`: exact version only
+- `pin`: exact version with an optional archive hash
 - `range`: npm semver range syntax
-- `pass`: do not version-restrict that package in Miopa
+- `pass`: all versions in this list, subject to pinned hashes
 
-Miopa ignores extra properties when checking the allowlist.
+Extra properties are allowed. Miopa reserves `integrity` for `pin` rules. Use unique JSON keys in configuration files, allowlists and npm lockfiles.
 
 `generate-allowlist` combines the versions from `--logs` and `--lockfile` when you specify both. It skips local downloads when reading audit logs. It reads the lockfile independently, so a package served by the local registry can still contribute a pin through the lockfile. Supported inputs are `package-lock.json`, `npm-shrinkwrap.json`, and `pnpm-lock.yaml`. The command preserves `manual` rules and extra properties on package entries. It does not read `package.json`.
 
 Miopa-generated `400`, `403`, `404`, `502`, and `503` responses use a stable JSON body with `statusCode`, `error`, `code`, and `message`. Upstream errors are passed through for packages served exclusively by the upstream registry.
+
+### Pin the archive for one version
+
+Use a reviewed lockfile to generate a candidate allowlist. Before starting Miopa, compare the proposed hashes with values from a trusted source. Substitute a version from your lockfile for `@types/node@24.12.2`. A hash from an untrusted lockfile cannot establish who published a package or whether it is safe.
+
+```sh
+miopa generate-allowlist --lockfile ./package-lock.json --out ./miopa.allowlist.json
+miopa explain @types/node@24.12.2
+```
+
+The [example allowlist](./miopa.allowlist.example.json) shows a pin for `@types/node`. A `pin` in `manual` or `generated` can have one `integrity` value in Subresource Integrity (SRI) format. Use the algorithm name, a hyphen and the Base64 digest of the compressed `.tgz`. For registry entries, the generator prefers SHA-512, then SHA-384, then SHA-256. Logs and SHA-1 alone supply only versions. Regeneration preserves hashes for versions that remain allowed. It stops if digests conflict, even across multiple copies of the same package version. Verify the archive independently before changing an approved value.
+
+- A matching `pass` or `range` cannot override a pin. If the registry publishes a conflicting digest for the same algorithm, Miopa hides the version and rejects direct `GET` and `HEAD` requests with HTTP 403.
+- If any version has a pinned hash, Miopa uses a versioned path such as `/@team/widget/-/widget-1.0.0.tgz` for every registry version of that package. Registries assigned by `packageSources` keep the `/-/miopa-registry/` path. If an old lockfile uses an opaque URL such as `/@team/widget/-/latest.tgz`, refresh it through Miopa and review the changes before installing.
+- `HEAD` checks metadata only. On `GET`, Miopa verifies the entire archive against the pin and any upstream `dist.integrity` before sending bytes. A mismatch returns HTTP 502. A missing upstream digest never disables the pin.
+- `miopa explain` shows the pin. `miopa check` reports `BLOCK` on a conflicting lockfile digest or `WARN` if no digest is comparable. `miopa diff` flags changes to the approved hash or its removal while the version remains allowed.
+
+Pins cover registry downloads through Miopa. Local archives and GitHub Releases keep their own checks. Direct downloads and packages reused from a client cache are outside Miopa's control.
+
+## Share registry policy through GitHub
+
+To use the same rules on developer PCs and CI runners, put one reviewed JSON file in a trusted GitHub repository. For example, save this as `miopa.policy.json` on the default branch of `company/npm-policy`.
+
+```json
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "packageSources": { "@company/*": "https://npm.company.example/" },
+  "security": { "releaseAge": { "minimumDays": 3 } }
+}
+```
+
+Increase the positive integer `revision` for every change, including whitespace edits and reversions. Choose at least one of `packageSources`, `security` and `allowlist`. An optional `allowlist` uses the same `packages` object as the local file. An empty `packages` object blocks all registry versions. Keep credentials, local paths and `security.malware.historyDays` on each machine.
+
+Add `sharedPolicy` to the local `miopa.config.json`. Replace the repository name and configure [GitHub authentication](#authenticate-to-a-private-release-repository) with read access to **Contents** for a private repository.
+
+```json
+{
+  "sharedPolicy": {
+    "repository": "company/npm-policy",
+    "path": "miopa.policy.json",
+    "refreshMinutes": 5,
+    "maxAgeHours": 24
+  }
+}
+```
+
+Only `repository` is required. The example shows the defaults for the other fields. Set `ref` to choose a branch, tag or commit.
+
+Run `miopa update-policy` from the server directory to refresh the local copy before diagnostics in CI. In the default `enforce` mode, prepare your local allowlist first. The running server checks the shared file at the next scheduled refresh. Restart Miopa to apply changes to local settings, `.npmrc`, the local allowlist or registered archives.
+
+```sh
+miopa update-policy --config ./miopa.config.json
+miopa start --config ./miopa.config.json
+```
+
+- All modes, including `through` and `record`, apply the shared allowlist when present. In `enforce` the local allowlist is also required and both must permit the version. Miopa rejects conflicting sources or hashes.
+- With `sharedPolicy`, Miopa rejects writes, `npm audit` submissions and unsupported reads with HTTP 403, even without `packageSources`.
+- For public npm, either denylist can block a version. The longest applicable wait and stricter OSV settings apply. Enabling OSV only in the shared policy does not start recording local download history by default. An exception waives only the wait in its own policy.
+- Miopa checks GitHub at startup and every `refreshMinutes` (1–60 minutes). During temporary outages it can reuse a verified copy for up to `maxAgeHours` (1–72 hours) after the last successful check or until the optional UTC `expiresAt`, whichever comes first.
+- If access is revoked, the policy expires, content is invalid or a revision is rolled back or edited in place, Miopa refuses to start or suspends delivery on the running server (HTTP 503). Restore access or publish a corrected higher revision and run `miopa update-policy`.
+- A running server remembers the last accepted revision and file hash even if the cache disappears. Keep the policy cache across restarts so Miopa can still detect rollbacks.
+
+`doctor`, `check`, `explain`, `scan`, `import` and `refresh` use the cached policy. `--check-github` only checks GitHub Releases. `diff` compares local references and intervals without fetching policy content. See [shared policy details](./POLICY.md).
 
 ## Logging
 
@@ -471,7 +535,7 @@ Miopa-generated `400`, `403`, `404`, `502`, and `503` responses use a stable JSO
 - a new run overwrites the specified log file, and logs do not rotate
 - `through` emits no audit logs and ignores `--log-file`
 
-Archive `HEAD` requests use the same version policy as `GET` and produce a separate `tarball_head` event on success. In `record` and `enforce`, Miopa requests the entire upstream archive even when a client asks for a byte range. Only completed upstream downloads contribute pins from the log. Miopa sends rewritten metadata with `Cache-Control: no-store`.
+Archive `HEAD` requests use the same version policy as `GET` and produce a separate `tarball_head` event on success. In `record` and `enforce`, and for pinned downloads in `through`, Miopa requests the entire upstream archive even when a client asks for a byte range. Only completed upstream downloads contribute pins from the log. Miopa sends rewritten metadata with `Cache-Control: no-store`.
 
 `requestId` is for internal correlation and is not exposed in response headers by default.
 `requestedSpec` records the selector only when Miopa can actually observe it. In v1, metadata and passthrough events usually log `null`, while tarball events log the resolved concrete version.

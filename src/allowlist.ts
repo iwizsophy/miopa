@@ -1,3 +1,4 @@
+import { parsePolicyJson } from "./policy-json";
 import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020";
 import semver from "semver";
 import { readFile } from "node:fs/promises";
@@ -31,9 +32,51 @@ async function getAllowlistValidator(): Promise<ValidateFunction<Allowlist>> {
   return validateAllowlistCache;
 }
 
+// A reviewed pin binds exactly one digest. Lockfile SRI lists are reduced
+// to a single canonical digest before being offered for review.
+export function isPinIntegrity(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const match = /^sha(256|384|512)-([A-Za-z0-9+/]{43,86}={0,2})$/.exec(value);
+  if (!match) return false;
+  const bytes = Buffer.from(match[2], "base64");
+  return bytes.length * 8 === Number(match[1]) && bytes.toString("base64") === match[2];
+}
+
+function approvedDigests(name: string, entry: AllowlistPackageEntry): Map<string, string> {
+  const approvals = new Map<string, string>();
+  for (const rule of [...(entry.manual ?? []), ...entry.generated]) {
+    if (!Object.hasOwn(rule, "integrity")) continue;
+    if (rule.kind !== "pin" || !isPinIntegrity(rule.integrity)) {
+      throw new Error("Invalid integrity for " + name + ". Expected one SHA-256, SHA-384 or SHA-512 SRI on a pin.");
+    }
+    if (canonicalizePackageName(name) !== name || rule.value.trim() !== rule.value ||
+        semver.valid(rule.value) !== rule.value.split("+", 1)[0]) {
+      throw new Error("An integrity pin requires a canonical package name and exact version.");
+    }
+    const previous = approvals.get(rule.value);
+    if (previous && previous !== rule.integrity) {
+      throw new Error("Conflicting integrity pins for " + name + "@" + rule.value);
+    }
+    approvals.set(rule.value, rule.integrity);
+  }
+  return approvals;
+}
+
+export function pinnedIntegrity(allowlist: Allowlist | undefined, name: string, version: string): string | undefined {
+  const entry = getPackageEntry(allowlist, name);
+  if (!entry) return;
+  // A range, pass or digest-free pin may match first but cannot erase the
+  // exact version's digest. Conflicting pins were rejected while loading.
+  for (const rule of entry.manual ?? []) {
+    if (rule.kind === "pin" && rule.value === version && rule.integrity) return rule.integrity;
+  }
+  return entry.generated.find(rule => rule.value === version && rule.integrity)?.integrity;
+}
+
 function validateRules(allowlist: Allowlist): void {
   for (const [packageName, entry] of Object.entries(allowlist.packages)) {
     canonicalizePackageName(packageName);
+    approvedDigests(packageName, entry);
 
     for (const rule of [...(entry.manual ?? []), ...entry.generated]) {
       if ((rule.kind === "pin" || rule.kind === "range") && !rule.value) {
@@ -56,7 +99,7 @@ export async function loadAllowlist(filePath: string): Promise<Allowlist> {
 }
 
 export async function parseAllowlist(text: string): Promise<Allowlist> {
-  const raw = JSON.parse(text) as unknown;
+  const raw = parsePolicyJson(text);
   const validate = await getAllowlistValidator();
   if (!validate(raw)) {
     const details = validate.errors
@@ -99,6 +142,9 @@ export function evaluatePackageVersion(
     };
   }
 
+  if (pinnedIntegrity(allowlist, normalizedPackageName, version)) {
+    return { allowed: true, matchedRule: "pin:" + version, matchedRuleKind: "pin", packageName: normalizedPackageName };
+  }
   const rules: AllowlistRule[] = [...(entry.manual ?? []), ...entry.generated];
   for (const rule of rules) {
     if (rule.kind === "pass") {
@@ -177,7 +223,8 @@ function compareVersions(left: string, right: string): number {
 
 export function buildGeneratedAllowlist(
   observedVersions: Map<string, Set<string>>,
-  existingAllowlist?: Allowlist
+  existingAllowlist?: Allowlist,
+  integrities: ReadonlyMap<string, string> = new Map()
 ): Allowlist {
   const root: Allowlist = existingAllowlist
     ? structuredClone(existingAllowlist)
@@ -192,32 +239,36 @@ export function buildGeneratedAllowlist(
   ]);
   const sortedPackageNames = [...packageNames].sort((left, right) => left.localeCompare(right));
 
-  const sortedPackages: Allowlist["packages"] = {};
+  const sortedPackages: Allowlist["packages"] = Object.create(null);
   for (const packageName of sortedPackageNames) {
-    const existingEntry = root.packages[packageName];
-    const generatedVersions = [...(observedVersions.get(packageName) ?? new Set<string>())].sort(
-      compareVersions
-    );
-    const generated: PinRule[] = generatedVersions.map((version) => ({
-      kind: "pin",
-      value: version
-    }));
-
-    sortedPackages[packageName] = {
-      ...(existingEntry ?? {}),
-      generated
-    };
-
-    if (!sortedPackages[packageName].generated) {
-      sortedPackages[packageName].generated = [];
+    const existing = Object.hasOwn(root.packages, packageName) ? root.packages[packageName] : undefined;
+    const approved = existing ? approvedDigests(packageName, existing) : new Map<string, string>();
+    const versions = new Set(observedVersions.get(packageName));
+    const previous = new Map<string, PinRule>();
+    for (const rule of existing?.generated ?? []) {
+      previous.set(rule.value, { ...previous.get(rule.value), ...rule });
+      // Removing the hash while a broader manual rule still allows the same
+      // version would weaken the policy on a partial log or lockfile refresh.
+      if (rule.integrity && existing?.manual?.some(manual => manual.kind === "pass" ||
+          (manual.kind === "range" ? semver.satisfies(rule.value, manual.value) : manual.value === rule.value))) {
+        versions.add(rule.value);
+      }
     }
+    const generated = [...versions].sort(compareVersions).map((version): PinRule => {
+      const key = packageName + "@" + version;
+      const digest = integrities.get(key);
+      const approvedDigest = approved.get(version);
+      if (digest !== undefined && approvedDigest !== undefined && digest !== approvedDigest) {
+        throw new Error("Lockfile integrity differs from the approved pin for " + key + ". Review the archive before changing the pin.");
+      }
+      return { ...previous.get(version), kind: "pin", value: version, ...(digest !== undefined && { integrity: digest }) };
+    });
+    sortedPackages[packageName] = { ...existing, generated };
   }
-
-  return {
-    ...root,
-    $schema: root.$schema ?? "./miopa.allowlist.schema.json",
-    packages: sortedPackages
-  };
+  root.$schema ??= "./miopa.allowlist.schema.json";
+  root.packages = sortedPackages;
+  validateRules(root);
+  return root;
 }
 
 export function sortManualRules(rules: ManualRule[] | undefined): ManualRule[] | undefined {

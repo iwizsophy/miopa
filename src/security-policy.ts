@@ -3,7 +3,12 @@ import semver from "semver";
 import { isInstallablePackageName } from "./package-name";
 import type { OsvStore } from "./osv-store";
 
-export type SecurityOptions = {
+// Internal only. JSON configuration cannot supply a shorter per-version
+// interval. Losing these overrides in serialization retains the longer wait.
+export const partialReleaseWaits = Symbol("partialReleaseWaits");
+type PartialWaits = { [partialReleaseWaits]?: ReadonlyMap<string, number> };
+
+export type SecurityOptions = PartialWaits & {
   denylist?: Record<string, string>;
   releaseAge?: { minimumDays: number; exclude?: string[] };
   malware?: {
@@ -19,7 +24,7 @@ export type SecurityOptions = {
 export type MalwarePolicy = Required<Omit<NonNullable<SecurityOptions["malware"]>, "historyDays">> & {
   historyDays?: number;
 };
-export type SecurityPolicy = {
+export type SecurityPolicy = PartialWaits & {
   denylist: ReadonlyMap<string, semver.Range>;
   minimumMs: number;
   exceptions: Set<string>;
@@ -27,7 +32,7 @@ export type SecurityPolicy = {
 };
 
 export type SecurityBlock = {
-  code: "MIOPA_DENYLIST_BLOCKED" | "MIOPA_MALWARE_BLOCKED" | "MIOPA_RELEASE_TIME_UNKNOWN" | "MIOPA_RELEASE_TOO_NEW" | "MIOPA_OSV_UNAVAILABLE";
+  code: "MIOPA_PIN_MISMATCH" | "MIOPA_DENYLIST_BLOCKED" | "MIOPA_MALWARE_BLOCKED" | "MIOPA_RELEASE_TIME_UNKNOWN" | "MIOPA_RELEASE_TOO_NEW" | "MIOPA_OSV_UNAVAILABLE";
   message: string;
   status: 403 | 503;
 };
@@ -102,7 +107,11 @@ export function securityPolicy(options?: SecurityOptions): SecurityPolicy | unde
     if (!Number.isSafeInteger(Date.now() + historyDays * day)) throw new Error("Invalid historyDays.");
     if (enabled) policy = { enabled, providers, action, refreshHours, maxAgeHours, historyDays };
   }
-  if (denylist.size || minimumMs || policy) return { denylist, minimumMs, exceptions, malware: policy };
+  if (denylist.size || minimumMs || policy) {
+    const result: SecurityPolicy = { denylist, minimumMs, exceptions, malware: policy };
+    if (options[partialReleaseWaits]) result[partialReleaseWaits] = options[partialReleaseWaits];
+    return result;
+  }
 }
 
 export function publicNpm(registry: URL): boolean {
@@ -153,16 +162,17 @@ export function checkMalware(policy: SecurityPolicy, store: OsvStore | undefined
 export function checkReleaseAge(policy: SecurityPolicy, name: string, version: string, time: unknown,
   now: number): VersionDecision & { remainingMs?: number } {
   const spec = name + "@" + version;
-  if (policy.minimumMs && !policy.exceptions.has(spec)) {
+  const minimumMs = policy[partialReleaseWaits]?.get(spec) ?? policy.minimumMs;
+  if (minimumMs && !policy.exceptions.has(spec)) {
     const stamp = time && typeof time === "object" && Object.hasOwn(time, version)
       ? (time as Record<string, unknown>)[version] : undefined;
     const published = validTimestamp(stamp) ? Date.parse(stamp) : NaN;
     if (!Number.isFinite(published)) {
       return { block: { status: 403, code: "MIOPA_RELEASE_TIME_UNKNOWN", message: `No valid publication time for ${spec}.` } };
     }
-    if (now - published < policy.minimumMs) {
+    if (now - published < minimumMs) {
       return {
-        remainingMs: policy.minimumMs - (now - published),
+        remainingMs: minimumMs - (now - published),
         block: { status: 403, code: "MIOPA_RELEASE_TOO_NEW", message: `${spec} is inside the release waiting period.` }
       };
     }

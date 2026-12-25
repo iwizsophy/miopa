@@ -567,6 +567,81 @@ describe.sequential("package manager compatibility e2e", () => {
     }
   }, 120000);
 
+  it("uses generated shared pins with real npm and pnpm clients and stops a changed archive before npm ci", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "miopa-shared-pins-"));
+    cleanupPaths.push(root);
+    const name = "fixture-shared-pin";
+    const registry = await createFixtureRegistry(root, [{ name, versions: ["1.0.0"] }]);
+    const realFetch = globalThis.fetch;
+    async function client() {
+      const cwd = await createProject(root, name);
+      return { cwd, env: getBaseEnv(cwd, path.join(cwd, "cache"), path.join(cwd, ".npmrc")) };
+    }
+    async function generate(cwd: string, file: string) {
+      return generateAllowlist({ cwd, lockfilePath: path.join(cwd, file), outPath: path.join(cwd, "pins.json") });
+    }
+    try {
+      const seed = await client();
+      const flags = ["--ignore-scripts", "--no-audit", "--registry"];
+      const result = await runCommand("npm", ["install", "--package-lock-only", ...flags, registry.baseUrl], seed);
+      expect(result.code, result.stderr).toBe(0);
+      const allowlist = await generate(seed.cwd, "package-lock.json");
+      expect(allowlist.packages[name].generated[0].integrity).toMatch(/^sha512-/);
+      const archived: string[] = [];
+      let changed = false;
+      vi.stubEnv("GH_TOKEN", "shared-policy-fixture");
+      vi.stubEnv("MIOPA_POLICY_CACHE_DIR", path.join(root, "policies"));
+      vi.stubGlobal("fetch", async (input: URL, init: RequestInit) => {
+        const url = new URL(input);
+        if (url.href === "https://api.github.com/repos/team/controls/contents/miopa.policy.json") {
+          return Response.json({ schemaVersion: 1, revision: 7, allowlist });
+        }
+        expect(url.origin).toBe(new URL(registry.baseUrl).origin);
+        expect(new Headers(init.headers).has("authorization")).toBe(false);
+        const response = await realFetch(input, init);
+        if (url.pathname.endsWith(".tgz")) {
+          archived.push(url.pathname);
+          if (changed) {
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            bytes[0] ^= 1;
+            return new Response(bytes);
+          }
+        }
+        return response;
+      });
+      const app = await createServer({
+        configPath: "", cwd: root, mode: "through", host: "127.0.0.1", port: 0,
+        exposeRequestIdHeader: false, upstreamRegistry: registry.baseUrl, sharedPolicy: { repository: "team/controls" }
+      });
+      try {
+        const gate = await app.listen({ host: "127.0.0.1", port: 0 });
+        const npm = await client();
+        const install = await runCommand("npm", ["install", ...flags, gate], npm);
+        expect(install.code, install.stderr).toBe(0);
+        expect(await readInstalledVersion(npm.cwd, name)).toBe("1.0.0");
+        expect(await generate(npm.cwd, "package-lock.json")).toEqual(allowlist);
+        const pnpm = await client();
+        await installWithPnpm(gate, pnpm);
+        expect(await readInstalledVersion(pnpm.cwd, name)).toBe("1.0.0");
+        expect(await generate(pnpm.cwd, "pnpm-lock.yaml")).toEqual(allowlist);
+        expect(archived.length).toBeGreaterThanOrEqual(2);
+
+        // Use a fresh client cache and the lockfile that points to Miopa.
+        const replay = await client();
+        await copyFile(path.join(npm.cwd, "package-lock.json"), path.join(replay.cwd, "package-lock.json"));
+        changed = true;
+        const ci = await runCommand("npm", ["ci", ...flags, gate], replay);
+        expect(ci.code).not.toBe(0);
+        expect(ci.stderr).toContain("E502");
+        await expect(readInstalledVersion(replay.cwd, name)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally { await app.close(); }
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await registry.close();
+    }
+  }, 120000);
+
   it("replays local and public versions with npm ci and pnpm and records only public pins", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "miopa-replay-"));
     cleanupPaths.push(root);

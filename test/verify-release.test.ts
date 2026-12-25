@@ -174,7 +174,7 @@ describe("release verification", () => {
     expect(verify()).toMatchObject({ status: 1, stderr: expect.stringContaining(Object.keys(settings)[0]) });
   });
 
-  it.each(["LICENSE", "OSV.md", "THIRD-PARTY-NOTICES.md", "dist/cli.js", "miopa.allowlist.schema.json"])("requires %s", async file => {
+  it.each(["LICENSE", "OSV.md", "POLICY.md", "THIRD-PARTY-NOTICES.md", "dist/cli.js", "miopa.allowlist.schema.json"])("requires %s", async file => {
     await pack(files.filter(entry => entry !== file));
     expect(verify()).toMatchObject({ status: 1, stderr: expect.stringContaining("Missing packed files: " + file) });
   });
