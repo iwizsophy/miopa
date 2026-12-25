@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { releaseCacheTestOptions } from "./release-cache-options";
 import { resolveStartCommandOptions } from "../src/config";
 import { runDoctor } from "../src/doctor";
 import { releasePolicies, selectAsset, selectReleases } from "../src/github-release-policy";
@@ -28,7 +29,7 @@ type Fixture = {
   bytes: Buffer; file: string; asset: { id: number; name: string; state: string; size: number; digest: string };
 };
 
-describe("startup GitHub release sync", () => {
+describe("startup GitHub release sync", releaseCacheTestOptions, () => {
   let root: string;
   let gate: string;
   let releases: Fixture[];

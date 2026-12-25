@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { releaseCacheTestOptions } from "./release-cache-options";
 import { resolveStartCommandOptions } from "../src/config";
 import { releasePolicies, type GitHubReleaseRule, type ReleaseAsset } from "../src/github-release-policy";
 import { runImport } from "../src/import-package";
@@ -23,7 +24,7 @@ const hour = 60 * minute;
 type App = Awaited<ReturnType<typeof createServer>>;
 type Tag = { id: number; tag_name: string; prerelease: boolean; draft: boolean; assets: ReleaseAsset[] };
 
-describe("GitHub release revalidation", () => {
+describe("GitHub release revalidation", releaseCacheTestOptions, () => {
   it("defaults to the maximum intervals and allows clients only to shorten them", () => {
     const policy = (options: object) => releasePolicies({ [name]: { ...rule, ...options } }).get(name);
     expect(policy({})).toMatchObject({ revalidateIntervalMinutes: 5, offlineGraceHours: 72 });
