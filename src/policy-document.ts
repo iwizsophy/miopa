@@ -1,3 +1,4 @@
+import { validateUnreserve } from "./name-reservations";
 import { parsePolicyJson } from "./policy-json";
 import { releasePolicies, type GitHubReleaseRule } from "./github-release-policy";
 import { isRegistryPackageName } from "./package-name";
@@ -13,6 +14,7 @@ export const policyReadOptions = { maxBytes: maxPolicyBytes, preserveBOM: true }
 export type PolicyDocument = {
   schemaVersion: 1;
   revision: number;
+  unreserve?: string[];
   expiresAt?: string;
   security?: StartCommandOptions["security"];
   packageSources?: StartCommandOptions["packageSources"];
@@ -25,13 +27,14 @@ export async function parsePolicy(text: string): Promise<PolicyDocument> {
     if (Buffer.byteLength(text) > maxPolicyBytes) throw new Error();
     const doc = parsePolicyJson(text) as PolicyDocument;
     if (doc.schemaVersion !== 1 || !Number.isSafeInteger(doc.revision) || doc.revision < 1 ||
-        Object.keys(doc).some(k => !["schemaVersion", "revision", "expiresAt", "packageSources", "githubReleases", "security", "allowlist"].includes(k)) ||
+        Object.keys(doc).some(k => !["schemaVersion", "revision", "expiresAt", "unreserve", "packageSources", "githubReleases", "security", "allowlist"].includes(k)) ||
         (doc.expiresAt !== undefined && !validTimestamp(doc.expiresAt)) ||
         (doc.packageSources === undefined && doc.githubReleases === undefined &&
           doc.security === undefined && doc.allowlist === undefined)) throw new Error();
     // Do not normalize the document in place. The raw bytes identify the
     // revision and history retention remains a workstation setting.
     sharedReleases({}, doc.githubReleases, mergeSources(undefined, doc.packageSources));
+    validateUnreserve(doc);
     mergeSecurity(undefined, doc.security);
     if (doc.allowlist !== undefined) {
       doc.allowlist = await parseAllowlist(JSON.stringify(doc.allowlist));

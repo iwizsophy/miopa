@@ -117,7 +117,7 @@ Miopa は上流の設定に従ってリクエストを転送する。ローカ�
 
 共有ファイルは BOM のない UTF-8 で 1 MiB 以下とし、`schemaVersion` は `1`、`revision` は正の整数とする。`expiresAt` には任意で期限を指定できる（RFC 3339 形式、UTC なら末尾は `Z`）。`packageSources`、`githubReleases`、`security`、`allowlist` のうち少なくとも一つを指定する。未知の最上位キーや重複キーは認めない。認証情報、ローカルのパス、サーバーの起動設定は各端末で管理する。
 
-- 共有の `packageSources` には 14.2 節を適用する。ローカルの個別指定で共有のスコープ全体の配布元を変更するなど、配布元が競合する設定は拒否する。共有ファイル自体に定めた個別の例外は有効である。
+- 共有の `packageSources` には 14.2 節を適用する。ローカルの個別指定で共有のスコープ全体の配布元を変更するなど、配布元が競合する設定は拒否する。端末で `local` に指定したスコープ内の名前を共有のレジストリに割り当てるには、端末でもその名前に同じレジストリを明示する。
 - 共有の `githubReleases` は 14.3 節に従う。保持件数は端末ごとに `sharedPolicy.keepLatest` で指定する。共有ファイルの各パッケージに `keepLatest` を指定することはできない。
 - 共有の `allowlist` は 11 節と同じ `packages` を持つオブジェクトとする。レジストリのパッケージ名として使えないキーや大文字を含むキーは拒否する。省略すれば共有の許可リストによる制限はなく、`{"packages": {}}` なら上流からの取得はすべて拒否する。`enforce` ではローカルと共有の両方の許可が必要である。固定値が競合する設定は拒否する。
 - `security` の対象は 7.4 節の公開 npm に限る。どちらかの緊急ブロックリストに一致すれば取得を拒否する。公開後の待機期間は例外をそれぞれの設定に適用してから長い方を使う。例えばローカルの 7 日間の待機を免除しても、共有側でそのバージョンに 3 日間の待機を定めていれば 3 日間待つ。
@@ -407,9 +407,17 @@ Miopa はリクエストの送信先に対応する認証情報を選ぶ。上�
 
 クライアントは `.npmrc` の `registry` に Miopa を指定する。Miopa を通る依存先の取得には、直接依存と間接依存のどちらにも上記の規則を適用する。社内名を外部に問い合わせない構成にするには、管理者が、登録先の社内レジストリからも公開側に転送されないことを確認する。
 
+#### 名前の予約と解除
+
+Miopa は `githubReleases` の名前と、`packageSources` で `local` を指定した名前やスコープを予約する。端末側はサーバーの起動時に、共有側はポリシーの更新時に予約を記録する。後の設定で省略された予約は `local` として保持し、対象が見つからなくてもレジストリには問い合わせない。スコープ内で個別に指定した例外も記録する。予約解除を伴う設定の適用に失敗した場合は、それまでの予約を維持する。解除の処理中に別のプロセスが共有ポリシーを更新した場合は、先に始めた処理で新しい状態を上書きしない。
+
+- 端末側の履歴は設定ファイルの絶対パスごとに、共有側はさらにリポジトリ、ファイルのパス、参照先ごとに分ける。保存先は 15.13 節のキャッシュディレクトリとする。旧形式の共有キャッシュでは最後に保存した有効な文書から予約を読み取る。取得権限が失われた後も予約を残す。設定の参照先が変わった場合やキャッシュを削除した場合、新しい履歴に以前の予約は含まれない。
+- 予約を解除する場合は、予約元の設定から対象を削除し、同じ文書の最上位に `unreserve` を指定する。値はアルファベットを小文字にそろえた名前やスコープの配列とし、空の配列、重複、同じ文書で予約したままの指定を拒否する。端末と共有の予約は互いに解除できない。
+- スコープの予約を解除しても、個別に予約した名前は保護する。予約したスコープ内の名前を例外として新しくレジストリに割り当てる場合は、その名前を `unreserve` に追加し、レジストリの URL を個別に指定する。予約した名前を明示的に解除せずにレジストリに割り当てると、Miopa はその設定を拒否する。
+
 ### 14.3 GitHub Releases からの自動取得
 
-共有ポリシーの `githubReleases` にある名前は、大文字と小文字を区別せず、指定された GitHub Releases だけから取得する。端末の `.npmrc` にあるスコープの指定よりも優先する。同じ名前に適用される `packageSources` の配布元がレジストリの場合や、端末の `githubReleases`、`import`、`--local-dir` に同名の登録がある場合は、バージョンにかかわらず競合として拒否する。共有設定を適用した後の同名の `import` も拒否する。共有の配布設定を削除した後は残った設定に従う。外部への問い合わせを防ぐには、名前またはスコープに対する `local` の指定を残す。
+共有ポリシーの `githubReleases` にある名前は、大文字と小文字を区別せず、指定された GitHub Releases だけから取得する。端末の `.npmrc` にあるスコープの指定よりも優先する。同じ名前に適用される `packageSources` の配布元がレジストリの場合や、端末の `githubReleases`、`import`、`--local-dir` に同名の登録がある場合は、バージョンにかかわらず競合として拒否する。共有設定を適用した後の同名の `import` も拒否する。共有の配布設定を削除した後も 14.2 節の予約を適用する。履歴のない端末でも名前を保護するには、名前またはスコープに対する `local` の指定を残す。
 
 管理者は `githubReleases` のキーに個別の npm パッケージ名を指定する。各キーには GitHub.com 上の `repository`（所有者/リポジトリ名）、添付ファイル名の大文字と小文字を区別する glob パターン `assetPattern`、npm 形式のバージョン範囲 `versionRange` を設定する。`keepLatest` は1以上の整数で、既定値は3とする。`keepVersions` は個別のバージョンまたは範囲の配列で、既定値は空配列とする。`onDemand` は真偽値で、既定値は `false` とする。
 
@@ -464,7 +472,8 @@ miopa start --mode through
 miopa start --local-dir ./vendor/npm --mode enforce --allowlist ./custom.allowlist.json
 miopa start --local-dir ./vendor/npm --mode through
 miopa import ./axios-helpers-1.26.0.tgz
-miopa generate-metadata core-1.6.0.tgz
+miopa generate-metadata dist/core-1.6.0.tgz
+miopa release verify ./dist --tag v1.6.0 --repository company/framework-core --policy-file ./miopa.policy.json --json
 miopa refresh
 miopa refresh @framework/core --config ./miopa.config.json
 miopa update-policy --config ./miopa.config.json
@@ -474,6 +483,8 @@ miopa explain @example/core@2.0.0 --mode record
 miopa scan --history
 miopa scan --logs ./miopa.log.jsonl --lockfile ./package-lock.json
 miopa check --project ./app --server-dir ./gate --check-github --json
+miopa check --project ./app --server-dir ./gate --verify-archives --json
+miopa policy retire @team/widget --file miopa.policy.json
 miopa diff --base origin/main --project ./app --server-dir ./gate --json
 miopa start --mode enforce --upstream-registry https://registry.npmjs.org/
 miopa generate-allowlist --logs ./miopa.log.jsonl --out ./miopa.allowlist.json
@@ -601,16 +612,22 @@ Miopa は OSV の自動更新と手動更新のどちらでも履歴を照合す
 
 `--lockfile <path>` の相対パスはコマンドを実行したディレクトリを基準とする。ファイルを指定した場合、`--project` の既定値はその親ディレクトリとする。ファイルを省略した場合、npm では `npm-shrinkwrap.json`、`package-lock.json` の順に探す。pnpm では `pnpm-lock.yaml` を使う。対象形式は npm の 1、2、3 と pnpm の 5、6、9 とする。同じ名前とバージョンでも、別名や取得先、検証値が違えば別々に判定する。
 
-`--policy-file <path>` に指定した候補ファイルの相対パスは実行ディレクトリを基準とする。7.5 節の形式と有効期限を確認し、端末の設定に候補を組み合わせて検査する。共有先の指定や保存済みの共有ポリシーは不要とする。既存の共有ルールは重ねて適用しない。保存済みのリビジョンとの比較、共有ポリシーの取得や更新、サーバーへの適用は行わない。テキスト形式では検査結果に `Simulation` と明示する。JSON 形式では `simulation` に `true`、`policyRevision` に候補の番号を出力する。
+`--policy-file <path>` に指定した候補ファイルの相対パスは実行ディレクトリを基準とする。7.5 節の形式と有効期限を確認し、端末の設定に候補を組み合わせて検査する。共有先の指定や保存済みの共有ポリシーは不要とする。既存の共有ルールは重ねて適用しない。14.2 節の予約履歴があれば候補に反映する。保存済みのリビジョンとの比較、共有ポリシーの取得や更新、サーバーへの適用は行わない。テキスト形式では検査結果に `Simulation` と明示する。JSON 形式では `simulation` に `true`、`policyRevision` に候補の番号を出力する。
 
 候補の検査で Miopa が公開 npm に公開日時を問い合わせるのは、`--check-npm` を指定した場合に限る。指定がなく公開日時が必要な場合は `ERROR` を返す。`--check-npm` は `--policy-file` を必須とし、`--check-github` と併用できる。`--offline` とオンラインでの確認を同時に指定した場合は引数の誤りとする。
 
 - ワークスペースへのリンクと同梱の依存パッケージは `SKIP` とする。クライアントのレジストリやロックファイルの URL が Miopa を経由しない場合は `BYPASS` とする。pnpm のロックファイルでは `importers` で指定した名前付きレジストリも調べる。名前から接続先を特定できない場合も `BYPASS` とする。取得先のパスとパッケージ名、バージョン、配布元が矛盾する場合は `BLOCK` とする。
 - npm の `replace-registry-host` に完全な URL を指定し、ロックファイルの取得先が同じホスト名で、パスが指定のパスと同じかその配下にある場合は `ERROR` とする。npm のバージョンによって書き換えの動作が異なるためである。
-- レジストリを経由する場合は 15.9 節と同じ条件で許可リストと公開 npm の取得制限を判定する。OSV は手元のデータで照合する。`--offline` を指定するとレジストリに接続しない。この場合、公開日時の確認が必要なら `ERROR` とする。レジストリにそのバージョンがあるかどうかは確認しない。
-- 固定値があるレジストリのバージョンについて、ロックファイルに同じ方式で異なる値があれば `BLOCK`、比較できる値がなければ `WARN` とする。アーカイブ自体の検証は取得時に行う。
+- レジストリを経由する場合は 15.9 節と同じ条件で許可リストと公開 npm の取得制限を判定する。OSV は手元のデータで照合する。`--offline` を指定するとレジストリに接続しない。この場合、公開日時の確認が必要なら `ERROR` とする。既定ではレジストリにそのバージョンがあるかどうかは確認しない。
+- 固定値があるレジストリのバージョンについて、ロックファイルに同じ方式で異なる値があれば `BLOCK`、比較できる値がなければ通常は `WARN` とする。`--verify-archives` を指定した場合はアーカイブと固定値を直接照合する。
 - ロックファイルに `integrity` があれば手元のアーカイブと照合する。手動で登録したアーカイブは同じ配布元・バージョンの検証履歴が GitHub Releases のキャッシュにあれば、その SHA-256 とも照合する。キャッシュから本体を削除した後も履歴を使い、この照合のために GitHub には接続しない。検証値が一致しなければ `BLOCK` とする。
-- GitHub Releases のキャッシュをオフラインで使う場合は認証情報と猶予期間も確認する。GitHub に問い合わせるのは `--check-github` を指定した場合に限る。この場合は公開中のリリース一覧にないタグを保持件数に含めない。必要なアーカイブが見つからなければ `MISSING` とする。リリースと添付ファイルの一覧で取得条件に合うアーカイブを確認でき、手元に本体がなければ `REMOTE` とする。アーカイブはダウンロードせず、キャッシュや確認時刻を更新しない。`--offline` と `--check-github` は併用できない。
+- GitHub Releases のキャッシュをオフラインで使う場合は認証情報と猶予期間も確認する。`--check-github` または `--verify-archives` があれば、GitHub のリリースと添付ファイルの一覧を確認し、公開中の一覧にないタグを保持件数に含めない。必要なアーカイブが見つからなければ `MISSING` とする。`--check-github` だけを指定した場合は本体を取得しない。取得条件に合うアーカイブが一覧にあり、手元に本体がなければ `REMOTE` とする。どちらのオプションも `--offline` と併用できない。
+
+`--verify-archives` は通常の検査に加え、配信条件を満たすバージョンの実体をオンラインで検証する。`--policy-file` との併用は認めない。Miopa はパッケージをインストールせず、スクリプトも実行しない。配布用キャッシュや確認時刻も更新しない。
+
+- レジストリでは配布元のメタデータと配信時のパス解決規則を使い、指定したオリジンとベースパス内で取得する。リダイレクト先にも同じ制限を適用する。ロックファイルの `integrity`、許可リストの固定値、配布元の `dist.integrity` のうち少なくとも一つを必要とする。指定された値をすべて照合し、`dist.shasum` があれば併せて検証する。バージョンはビルド識別子も含めて照合する。取得したメタデータとアーカイブ内の `package.json` は UTF-8 の JSON とし、同じオブジェクト内でキーの重複を認めない。
+- GitHub Releases では手元に本体があっても再取得し、サイズ、SHA-256、保持中の本体、既知のハッシュ値を照合する。添付メタデータがあれば、15.6 節の形式とアーカイブの内容を確認する。
+- 取得したアーカイブの名前、バージョン、ロックファイルにある検証値の不一致は `BLOCK` とする。取得先の障害などで検査を完了できない場合は `ERROR` とする。
 
 `--json` では判定結果を `packages`、総数と判定別件数を `summary`、終了コードを `exitCode` に出力する。共有ポリシーがあれば `policyRevision` に適用した `revision` も出力する。パッケージごとの判定結果には `name`、`status`、`source`、`reason` と、該当する場合に `version`、`alias`、`checks` を含める。入力や設定の誤りなどで検査を開始できない場合は `error` と `exitCode` を返す。
 
@@ -659,6 +676,8 @@ miopa policy diff --base <ref> [--file <path>] [--lockfile <path> | --projects <
 
 `policy diff` は作業ツリーのファイルを、同じリポジトリ内で `--base` が指すコミットの同一パスと比較する。空白や改行を含む内容が変わった場合は、基準版より大きい `revision` を必要とする。基準版の期限切れは許容し、基準版にファイルがなければ新規追加として確認を促す。配布元や許可範囲の変更、許可済みのバージョンに対するハッシュ固定の追加・変更・解除、有効期限の延長や撤廃、緊急ブロック、待機期間、OSV の制限緩和などを `REVIEW` として報告する。
 
+`policy diff` と `diff` は、予約の指定が失われて履歴のない端末で外部に問い合わせる可能性がある場合に `NAME_RESERVATION_LOST`、`unreserve` に新しい項目がある場合に `NAME_UNRESERVED` を報告する。`policy diff` ではロックファイルを指定しなくてもこの判定を行う。
+
 `--lockfile` に npm または pnpm のロックファイルを指定すると、新旧の共有ルールを同じ依存関係に適用し、判定が変わるものを `IMPACT` として報告する。別のリポジトリのロックファイルも指定できる。対象はレジストリから取得する依存関係とする。`ALLOW` は共有ルールで許可、`BLOCK` は拒否、`REVIEW` は配布元の変更や実行環境に依存する条件などの確認が必要なことを示す。`onDemand` の変更で取得できる URL が変わる場合も確認を促す。端末の設定、実際の公開日時、OSV のデータ、アーカイブの有無は調べない。
 
 終了コードは指摘がなければ `0`、確認を要する変更があれば `1`、入力不正、期限切れ、比較失敗などの場合は `2` とする。JSON には `revision`、`expiresAt`、`exitCode` を含め、比較時には `baseRevision`、`reviews`（`code`、`subject`、`reason`）、`impact`（`name`、`version`、`before`、`after`）を加える。エラー時は `error` と `exitCode` を返す。
@@ -671,6 +690,18 @@ miopa policy diff --base <ref> [--file <path>] [--lockfile <path> | --projects <
 一覧の順に検査し、JSON の最上位の `impact` に代えて `projects` と `summary` を返す。各結果には表示名 `name`、判定 `status` と、差分 `impact` またはエラー内容 `error` を含める。差分があれば `CHANGED`、なければ `UNCHANGED`、検査に失敗した場合は `ERROR` とする。検査に失敗してもほかのプロジェクトの結果を返し、終了コードは `2` を優先する。
 
 `summary` はプロジェクトの総数 `total`、判定が変わった件数 `affected`、新たに拒否される依存先がある件数 `newlyBlocked`、検査に失敗した件数 `errors` を示す。どの項目もプロジェクト単位で集計する。
+
+### 15.15 `policy retire`
+
+`miopa policy retire <package> [--file <path>]` は有効な共有ポリシーの `githubReleases` から指定の名前を取り除き、`packageSources` に同じ名前を `local` として残す。`revision` を 1 増やし、検証した候補を標準出力に書き出す。既定の入力は実行ディレクトリの `miopa.policy.json` とする。入力ファイルやキャッシュは変更しない。成功時の終了コードは `0`、対象の登録がない場合や入出力の文書が無効な場合は `2` とする。
+
+### 15.16 `release verify`
+
+`miopa release verify <directory|file.tgz> --tag <version> --policy-file <path> [--repository <owner/repo>] [--json]` は公開前の配布物をローカルで検証する。タグには安定版の `X.Y.Z` または `vX.Y.Z` を指定する。共有ポリシーの有効期限と配布設定を検査し、`versionRange` または `keepVersions` に含まれるバージョンだけを対象とする。
+
+フォルダーを指定した場合は、直下にある一つのリポジトリ向けの配布物を検証する。配布先を省略した場合はパッケージの配布設定から決める。対象のタグで配布する名前ごとに、ファイル名のパターンに一致するアーカイブが一つだけあり、15.6 節の添付ファイルがそろっていることを確認する。アーカイブがない添付ファイルは拒否する。`.tgz` を指定した場合はその一組だけを調べる。
+
+Miopa はアーカイブ内の名前とバージョンを配布設定とタグに照らし、ファイル名、サイズ、SHA-256、SHA-512、依存情報を含む正規化後の全項目を添付ファイルと照合する。アーカイブ内の `package.json` と添付ファイルには UTF-8 の JSON を使い、同じオブジェクト内でキーの重複を認めない。終了コードは成功時に `0`、配布物の不備は `1`、引数や入力先、共有ポリシーの誤りは `2` とする。`--json` では検証結果を `packages`、入力エラーを `error`、終了コードを `exitCode` に出力する。
 
 ## 16. エラー
 

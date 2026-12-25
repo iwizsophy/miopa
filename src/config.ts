@@ -1,6 +1,7 @@
 import path from "node:path";
 import { lstat, readFile } from "node:fs/promises";
 
+import { validateUnreserve } from "./name-reservations";
 import { parsePolicyJson } from "./policy-json";
 import { policySource } from "./policy-source";
 import { cachedOptions } from "./policy-store";
@@ -23,6 +24,7 @@ async function present(file: string): Promise<boolean> {
 type ParsedArgs = Record<string, string | boolean | undefined>;
 
 type ConfigFile = Partial<{
+  unreserve: string[];
   sharedPolicy: StartCommandOptions["sharedPolicy"];
   security: StartCommandOptions["security"];
   githubReleases: StartCommandOptions["githubReleases"];
@@ -38,6 +40,7 @@ type ConfigFile = Partial<{
 }>;
 
 const configTypes = {
+  unreserve: "object",
   sharedPolicy: "object",
   security: "object",
   githubReleases: "object",
@@ -105,7 +108,7 @@ export function parseConfigFile(text: string, configPath: string): ConfigFile {
     if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`Expected an object in ${configPath}.`);
     for (const [key, value] of Object.entries(config)) {
       if (!Object.hasOwn(configTypes, key)) throw new Error(`Unknown setting in ${configPath}: ${key}.`);
-      if (value === null || Array.isArray(value) || typeof value !== configTypes[key as keyof ConfigFile] ||
+      if (value === null || Array.isArray(value) !== (key === "unreserve") || typeof value !== configTypes[key as keyof ConfigFile] ||
           (typeof value === "string" && !value.trim())) {
         if (key === "localDir") throw new Error("--local-dir requires a directory path.");
         throw new Error(`Invalid ${key} in ${configPath}.`);
@@ -113,6 +116,7 @@ export function parseConfigFile(text: string, configPath: string): ConfigFile {
     }
     const source = (config as ConfigFile).sharedPolicy;
     if (source !== undefined) policySource(source);
+    validateUnreserve(config as ConfigFile);
     securityPolicy((config as ConfigFile).security);
     return config as ConfigFile;
   } catch (error) {
@@ -217,6 +221,7 @@ export async function resolveStartCommandOptions(
     mode,
     security: configFile.security,
     sharedPolicy: configFile.sharedPolicy,
+    unreserve: configFile.unreserve,
     githubReleases: configFile.githubReleases,
     packageSources: configFile.packageSources,
     port: parseNumber(

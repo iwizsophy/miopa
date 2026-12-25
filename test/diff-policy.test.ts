@@ -31,7 +31,8 @@ describe("configuration changes requiring review", () => {
     expect(codes(changes)).toEqual([
       "ENFORCE_DISABLED", "UPSTREAM_CHANGED", "LOCAL_DIR_CHANGED",
       "PACKAGE_SOURCE_CHANGED", "PACKAGE_SOURCE_CHANGED", "PACKAGE_SOURCE_CHANGED",
-      "GITHUB_RELEASES_CHANGED", "GITHUB_RELEASES_CHANGED", "GITHUB_RELEASES_CHANGED"
+      "GITHUB_RELEASES_CHANGED", "GITHUB_RELEASES_CHANGED", "GITHUB_RELEASES_CHANGED",
+      "NAME_RESERVATION_LOST", "NAME_RESERVATION_LOST"
     ]);
     expect(JSON.stringify(changes)).not.toMatch(/https|secret|private|team\/new/);
   });

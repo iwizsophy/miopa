@@ -23,6 +23,18 @@ Validate a proposed file before merging it. Compare revisions against the base c
 - `miopa check --policy-file <path>` evaluates a candidate in place of the cached shared document. It uses the same workstation settings, routing, local archives and registry checks as a normal check. The simulation stays offline by default. After reviewing the proposed sources, add `--check-github` to inspect release listings, `--check-npm` to look up public npm release dates, or both. Use `policy diff` to check the revision against Git.
 - `miopa policy diff --base <ref> --projects <path>` compares both policy revisions against each named lockfile independently. A project that cannot be read is an error even if other projects have no findings. Project labels appear in the report. Lockfile paths and registry credentials do not.
 
+### Retiring internal names
+
+GitHub release mappings and `local` package sources reserve names. Keep a portable record of retired names in the policy so that a new workstation also knows about them. The workstation keeps its previous reservations when a later document omits them. Only an explicit `unreserve` entry may release a reservation. A scope and an exact name are separate reservations. An unavailable GitHub source never authorizes a registry fallback.
+
+Run `miopa policy retire @team/widget --file miopa.policy.json > next.policy.json` to prepare the next revision. The default input is `miopa.policy.json`. Use a different output file and write UTF-8 without a BOM. The command requires an existing mapping, increments the revision and adds an exact `local` reservation. It does not update GitHub, modify the input or remove manual copies. Validate the output, review the diff and merge the change through your usual process.
+
+- Workstation reservations are recorded when starting Miopa. Their key is the absolute configuration path. Shared reservations are recorded on policy updates and also depend on the repository, policy path and ref. Miopa uses the policy cache directory for both histories. Existing caches can supply the last accepted policy. A new key or deleted cache has no history.
+- An omitted reservation behaves like a `local` assignment. A direct switch to a registry is rejected unless the owner releases the reservation. Miopa checks the replacement configuration before committing a release. If activation fails, the old reservation remains in force and a later revision cannot silently drop it. Simulations read the relevant history without changing it.
+- To release a reservation deliberately, remove the mapping and corresponding `local` entry and add `"unreserve": ["@team/widget"]` to the same document. Use a nonempty list of unique lower-case package names or scopes such as `@team/*`. Upgrade clients before using this field. Leave it in the policy so machines that skip revisions see it.
+- To make a registry exception under a retained local scope, also set an exact registry URL. A workstation-local scope requires the same exact exception locally. Neither owner can release the other's reservation. A scope release leaves independently reserved names protected.
+- `miopa diff` and `miopa policy diff` report `NAME_RESERVATION_LOST` when fresh clients could lose protection and `NAME_UNRESERVED` for a new explicit release, even without a lockfile in the policy review. Review these changes before contacting a registry.
+
 ## Set up a shared policy
 
 Start with a protected GitHub repository. Limit who can approve changes, particularly registry destinations and hashes. Save this example as `miopa.policy.json` at the root of its default branch. It reserves a local scope, rejects an example public release and permits a single registry version. Adapt all three controls to your project before use.
@@ -115,7 +127,7 @@ Use the same release settings as in the [local guide](./README.md#sync-npm-packa
 - To migrate a manual import, stop Miopa and back up the directory named after the config file with `.imports` appended. Identify each matching entry by the name in `registration.json`. Move its entire directory outside the imports directory, including the archive. Keeping backups inside the imports directory can prevent startup.
 - Names are case-insensitive. A shared mapping selects GitHub even if the workstation's npm scope points elsewhere. A conflicting registry assignment in `packageSources`, a local release rule for the same name, a loose archive or a manual import of any version prevents activation. New imports for that name are rejected.
 - On policy refresh the server synchronizes only new or changed mappings, then switches the release catalog and rules together. Reordering or repeating `keepVersions` entries has no effect. An unchanged mapping with `onDemand` disabled picks up new versions on restart. GitHub retry deadlines survive changes to the mappings. Requests already in progress retain their original handles. If synchronization cannot reach GitHub, the existing release availability and offline limits still apply. No matching release means no fallback to a registry.
-- Removing a mapping restores the remaining source settings. Keep a `local` reservation to prevent registry lookup after retirement. Cached bytes alone never assign a package to GitHub.
+- [Retire the mapping](#retiring-internal-names) with an exact `local` entry to protect both existing and new clients. Cached bytes alone never assign a package to GitHub.
 
 ## Review a policy change
 

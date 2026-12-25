@@ -222,12 +222,34 @@ Register each internal dependency under its own exact name in `githubReleases` o
 
 Use `generate-metadata` and `refresh` to manage release metadata. Existing `onDemand` configurations use the new metadata automatically.
 
-**Publishers** can attach one small JSON file per archive so that listing older versions does not download every `.tgz`. Generate it from the final archive after packing and naming it. This example adds both files to an existing release tagged `v1.6.0`.
+**Publishers** can attach one small JSON file per archive so that listing older versions does not download every `.tgz`. Generate it from the final archive after packing and naming it. If you use a shared policy, check the files before uploading them to GitHub.
+
+For this example, pack `@framework/core@1.6.0`, rename the archive to `dist/core-1.6.0.tgz` and save the following shared policy as `miopa.policy.json`. Keep `keepLatest` in the workstation configuration. The upload step assumes a draft release for `v1.6.0` already exists.
+
+```json
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "githubReleases": {
+    "@framework/core": {
+      "repository": "company/framework-core",
+      "assetPattern": "core-*.tgz",
+      "versionRange": "1.x"
+    }
+  }
+}
+```
 
 ```bash
-miopa generate-metadata core-1.6.0.tgz
-gh release upload v1.6.0 core-1.6.0.tgz core-1.6.0.tgz.metadata.json --repo company/framework-core
+miopa generate-metadata dist/core-1.6.0.tgz || exit 1
+miopa release verify ./dist --tag v1.6.0 --repository company/framework-core --policy-file ./miopa.policy.json --json || exit 1
+# After verification succeeds, attach both files to the draft release.
+gh release upload v1.6.0 dist/core-1.6.0.tgz dist/core-1.6.0.tgz.metadata.json --repo company/framework-core
 ```
+
+`release verify` reads only local files. The manifest and sidecar must contain UTF-8 JSON with unique keys. It checks the stable tag (`v1.6.0` or `1.6.0`), package name, allowed versions, filename pattern, hashes and complete manifest including dependencies. A directory represents one release. Include a matching archive and JSON for every eligible package from that repository. Miopa checks direct children only and rejects ambiguous matches and orphaned JSON files. To check a single pair, pass the `.tgz` instead of the directory. Set `--repository` in CI to catch a wrong destination. Otherwise Miopa infers it from the mappings.
+
+The command returns 0 on success, 1 for an invalid release and 2 for invalid arguments, policy or input path. With `--json`, inspect `packages` for per-file results or `error` for an input error. A pass does not confirm GitHub permissions or an actual upload.
 
 The filename must match the archive name exactly, including `.tgz`, followed by `.metadata.json`. To add metadata to an existing release, use its original archive and upload only the JSON. The generator refuses to overwrite a different file. The UTF-8 JSON (up to 1 MiB) contains `schemaVersion: 1`, the normalized package manifest including dependencies, and the archive's name, size, SHA-256 and SHA-512 integrity. Review the manifest before sharing it.
 
@@ -400,15 +422,18 @@ Run `miopa check` in the consuming project before `npm ci` or `pnpm install --fr
 miopa check --server-dir ../gate
 miopa check --lockfile ./pnpm-lock.yaml --server-dir ../gate --check-github --json
 miopa check --offline --server-dir ../gate
+miopa check --server-dir ../gate --verify-archives --json
 ```
 
 Use the same `--project`, `--server-dir`, `--config`, `--manager`, `--gate-url` and `--registry` options as for `doctor`. With an explicit `--lockfile`, the project defaults to its directory. The default `enforce` mode requires a valid allowlist.
 
-- For registry packages, Miopa checks policy. It uses local OSV data and fetches public npm metadata only when it needs a publication date. Use `--offline` to prevent registry requests. If Miopa needs a publication date in that mode, it reports `ERROR`.
+- By default, Miopa checks registry policy. It uses local OSV data and fetches public npm metadata only when it needs a publication date. Use `--offline` to prevent registry requests. If Miopa needs a publication date in that mode, it reports `ERROR`.
 - Miopa checks manual archives locally. If the hash differs from the one recorded for the same GitHub release, Miopa reports `BLOCK` even after the cached archive has been evicted.
 - By default, Miopa checks the GitHub Releases cache without contacting GitHub. If the cache needs online verification, retry with `--check-github` to check release and asset listings. This option cannot be combined with `--offline` and does not update the cache or extend the offline deadline.
 
-Miopa does not download archives or confirm that a registry has a version. The checks cannot guarantee a successful install. Use `--json` for per-package results in `packages`, counts in `summary` and the `exitCode`. With a shared policy, `policyRevision` identifies the revision used. If the check cannot start, the JSON contains `error` and `exitCode`.
+Add `--verify-archives` for an online check of the actual files. Miopa downloads eligible registry archives and GitHub release assets, even for a cached release. It checks the package name and version, lockfile integrity, registry pins and distribution hashes where available. It verifies GitHub's size and SHA-256 and compares any published metadata with the archive. Registry version checks include build identifiers such as `+cpu.1`. For a registry archive, Miopa requires at least one of a lockfile integrity value, an approved pin or a registry integrity value. Registry downloads and redirects must stay within the configured origin and base path.
+
+This option costs bandwidth. Miopa does not install packages, run package scripts, populate the release cache or extend offline access. It cannot be combined with `--offline` or `--policy-file`. By default, Miopa skips downloads and registry version lookups. The checks cannot guarantee a successful install. Use `--json` for per-package results in `packages`, counts in `summary` and the `exitCode`. With a shared policy, `policyRevision` identifies the revision used. If the check cannot start, the JSON contains `error` and `exitCode`.
 
 | Exit | Result |
 | --- | --- |
@@ -426,7 +451,7 @@ miopa check --policy-file ../policies/miopa.policy.json --server-dir ../gate --j
 
 The candidate replaces the cached shared policy for this check only. It works without a configured policy source or an initial sync. Miopa still applies the workstation's routing, local archives, security settings and any enforced local allowlist. Relative policy paths start at the command's working directory. Look for `simulation: true` and `policyRevision` in a JSON report. The server and caches stay unchanged. Use `policy diff` separately to check the revision against Git.
 
-By default the simulation makes no registry or GitHub requests. If a release date is required, the result is `ERROR`. Review source assignments before using `--check-npm` to look up publication dates, since removing a private mapping could send its name to public npm. Use `--check-github` for live release listings. You can combine these two flags with a trusted candidate. Neither can be used with `--offline`.
+By default the simulation makes no registry or GitHub requests. If a release date is required, the result is `ERROR`. Review source assignments before using `--check-npm` to look up publication dates, since clients without prior reservations could send an omitted name to public npm. Use `--check-github` for live release listings. You can combine these two flags with a trusted candidate. Neither can be used with `--offline`.
 
 ## Review dependency changes against Git
 
@@ -498,7 +523,7 @@ The [example allowlist](./miopa.allowlist.example.json) shows a pin for `@types/
 - A matching `pass` or `range` cannot override a pin. If the registry publishes a conflicting digest for the same algorithm, Miopa hides the version and rejects direct `GET` and `HEAD` requests with HTTP 403.
 - If any version has a pinned hash, Miopa uses a versioned path such as `/@team/widget/-/widget-1.0.0.tgz` for every registry version of that package. Registries assigned by `packageSources` keep the `/-/miopa-registry/` path. If an old lockfile uses an opaque URL such as `/@team/widget/-/latest.tgz`, refresh it through Miopa and review the changes before installing.
 - `HEAD` checks metadata only. On `GET`, Miopa verifies the entire archive against the pin and any upstream `dist.integrity` before sending bytes. A mismatch returns HTTP 502. A missing upstream digest never disables the pin.
-- `miopa explain` shows the pin. `miopa check` reports `BLOCK` on a conflicting lockfile digest or `WARN` if no digest is comparable. `miopa diff` flags changes to the approved hash or its removal while the version remains allowed.
+- `miopa explain` shows the pin. `miopa check` reports `BLOCK` on a conflicting lockfile digest or `WARN` if no digest is comparable. With `--verify-archives`, Miopa can check a pin directly against the downloaded file. `miopa diff` flags changes to the approved hash or its removal while the version remains allowed.
 
 Pins cover registry downloads through Miopa. Local archives and GitHub Releases keep their own checks. Direct downloads and packages reused from a client cache are outside Miopa's control.
 
@@ -571,6 +596,17 @@ Put `githubReleases` in the shared file to configure an internal package once. F
 Upgrade all clients first. Older clients reject the new field. Give each developer and CI runner read access to both repositories. Reserve the name or scope as `local` before removing matching local release rules, imports and loose archives. See the [migration instructions](./POLICY.md#assign-a-github-release-source). Miopa rejects conflicts, even for a different version of the same name. Keep `@team/*` set to `local` when retiring this mapping so the name stays private.
 
 Use the usual release settings except `keepLatest`. Set `sharedPolicy.keepLatest` in the local config to keep a different number of recent versions per shared package (default 3). Shared `keepVersions` still applies. Restart after changing local settings. On each policy refresh, Miopa synchronizes only new or changed mappings. Unchanged packages with `onDemand` disabled keep their startup versions until restart, subject to availability checks.
+
+### Keep retired names private
+
+Miopa remembers `githubReleases` names and `packageSources` entries set to `local` (including scopes). If a later configuration omits one, the same workstation keeps the name local. To protect fresh machines and CI runners, keep the reservation in the file as well.
+
+```sh
+miopa policy retire @team/widget --file miopa.policy.json > next.policy.json
+miopa policy validate --file next.policy.json
+```
+
+Review the output before replacing the shared policy. The command increments the revision, removes the mapping and leaves an exact `local` entry. A failed configuration update keeps previous reservations in force. Use a different output path so shell redirection cannot truncate the original file. To deliberately release a name, remove its reservation and add `"unreserve": ["@team/widget"]` in the same document. If a scope such as `@team/*` still protects it, also assign an exact registry URL for that name. See [reservation history and exceptions](./POLICY.md#retiring-internal-names).
 
 ### Review policy changes before merging
 
