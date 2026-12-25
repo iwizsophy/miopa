@@ -20,9 +20,7 @@ export async function runExplain(args: string[], cwd: string) {
   const options = await cachedOptions(await resolveStartCommandOptions(flags, cwd));
   const routing = await loadRegistryRouting(options);
   const assigned = matchPackageSource(routing.packageSources, name);
-  const local = assigned === "local" || (!assigned && options.localDir &&
-    (await routing.loadArchives()).byName.get(name)?.has(version));
-  const source = local ? (routing.releases.has(name) ? "GitHub Releases" : "local")
+  const source = assigned === "local" ? (routing.releases.has(name) ? "GitHub Releases" : "local")
     : (assigned instanceof URL ? assigned : resolveRegistryForPackage(routing.npmConfig, name));
 
   // Explain policy only. Never sync GitHub releases or start a server.

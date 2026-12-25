@@ -468,6 +468,24 @@ describe("GitHub Releases from a shared policy", () => {
     await expect(start()).rejects.toThrow(/shared|github|conflict/i);
   });
 
+  it("preserves an automatic localDir reservation across conflicting and corrected registry assignments", async () => {
+    const manual = await publish("2.0.0");
+    await configure({ localDir: path.dirname(manual.file) });
+    document = { schemaVersion: 1, revision: 1, security: {} };
+    const app = await start();
+    const url = (await listed(app, ["2.0.0"]))("2.0.0");
+
+    refresh(2, { packageSources: { [name]: "https://assigned.example.org/" } });
+    expect((await app.inject(metadata)).json().code).toBe("MIOPA_POLICY_UNAVAILABLE");
+    expect((await app.inject(url)).json().code).toBe("MIOPA_POLICY_UNAVAILABLE");
+
+    refresh(3, { security: {} });
+    expect((await listed(app, ["2.0.0"]))("2.0.0")).toBe(url);
+    expect((await app.inject(url)).rawPayload).toEqual(manual.bytes);
+    expect((await app.inject(standard("99.0.0"))).statusCode).toBe(404);
+    expect(calls.map(call => call.pathname)).toEqual(Array(3).fill("/repos/team/policy/contents/miopa.policy.json"));
+  });
+
   it("suspends delivery on a new conflict with a loose archive and resumes once the conflict is resolved", async () => {
     const manual = await publish("2.0.0");
     await configure({ localDir: path.dirname(manual.file) });

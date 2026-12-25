@@ -20,7 +20,7 @@ function isProject(value: unknown): value is Project {
     !/[:\x00-\x1f\x7f]/.test(lockfile);
 }
 
-async function readProjects(file: string): Promise<Project[]> {
+export async function readProjects(file: string): Promise<Project[]> {
   const text = await readReviewFile(file, policyReadOptions);
   if (!text) throw new Error();
   const list = parsePolicyJson(text);

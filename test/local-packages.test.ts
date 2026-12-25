@@ -17,10 +17,12 @@ describe("local registry packages", () => {
 
   beforeEach(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), "miopa-archives-"));
+    vi.stubEnv("MIOPA_POLICY_CACHE_DIR", path.join(root, "cache"));
     localDir = path.join(root, "vendor");
     await mkdir(localDir);
   });
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     await server?.close();
     server = undefined;
@@ -36,34 +38,28 @@ describe("local registry packages", () => {
     return file;
   }
 
-  async function start(mode: MiopaMode, packages = {}) {
+  async function start(mode: MiopaMode, packages = {}, packageSources?: Record<string, string>) {
     const allowlistPath = path.join(root, "miopa.allowlist.json");
     await writeFile(allowlistPath, JSON.stringify({ packages }));
     server = await createServer({
       cwd: root, configPath: "", host: "127.0.0.1", port: 0, exposeRequestIdHeader: true,
-      localDir, mode, allowlistPath, upstreamRegistry: "https://registry.example.test/"
+      localDir, mode, packageSources, allowlistPath, upstreamRegistry: "https://registry.example.test/"
     });
     return server;
   }
 
-  it("merges only visible public versions and serves local bytes for overlapping versions", async () => {
+  it("keeps a loose archive local even when an allowlist pin names a higher public version", async () => {
     const manifest = { name: "sample", version: "1.0.0", dependencies: { dep: "^2" } };
     const file = await archive(manifest);
     const bytes = await readFile(file);
-    const versions = ["1.0.0", "2.0.0", "3.0.0"].map(version => [version, {
-      name: "sample", version, dist: { tarball: `https://registry.example.test/sample/-/sample-${version}.tgz` }
-    }]);
-    const upstream = vi.fn(async () => Response.json({
-      name: "sample", versions: Object.fromEntries(versions),
-      "dist-tags": { latest: "3.0.0", legacy: "1.0.0", hidden: "3.0.0" }
-    }));
+    const upstream = vi.fn();
     vi.stubGlobal("fetch", upstream);
     const app = await start("enforce", { sample: { generated: [{ kind: "pin", value: "2.0.0" }] } });
     const response = await app.inject({ url: "/sample", headers: { "if-none-match": '"upstream-only"' } });
     const data = response.json();
     expect(response.headers["cache-control"]).toBe("no-store");
-    expect(data["dist-tags"]).toEqual({ latest: "2.0.0", legacy: "1.0.0" });
-    expect(Object.keys(data.versions).sort()).toEqual(["1.0.0", "2.0.0"]);
+    expect(data["dist-tags"]).toEqual({ latest: "1.0.0" });
+    expect(Object.keys(data.versions)).toEqual(["1.0.0"]);
     expect(data.versions["1.0.0"]).toMatchObject({ ...manifest, dist: {
       integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`
     } });
@@ -76,11 +72,11 @@ describe("local registry packages", () => {
     expect((await app.inject(tarball.replace(/[^/]+$/, "missing.tgz"))).statusCode).toBe(404);
     await writeFile(file, "changed after startup");
     expect((await app.inject(tarball)).statusCode).toBe(502);
-    expect(upstream).toHaveBeenCalledTimes(1);
-    expect((await app.inject("/sample/-/sample-1.0.0.tgz")).statusCode).toBe(403);
+    expect((await app.inject("/sample/-/sample-1.0.0.tgz")).statusCode).toBe(404);
+    expect(upstream).not.toHaveBeenCalled();
   });
 
-  it.each(["enforce", "record", "through"] as const)("serves a local prerelease with an unavailable upstream in %s", async mode => {
+  it.each(["enforce", "record", "through"] as const)("reserves the scoped manifest name and serves only local prereleases in %s", async mode => {
     await archive({ name: "@team/sample", version: "1.0.0-beta.2" });
     await archive({ name: "@team/sample", version: "1.0.0-beta.10" }, "other.tgz");
     const upstream = vi.fn(async () => { throw new Error("offline"); });
@@ -90,33 +86,31 @@ describe("local registry packages", () => {
     expect(data["dist-tags"].latest).toBe("1.0.0-beta.10");
     const tarball = new URL(data.versions["1.0.0-beta.10"].dist.tarball);
     expect((await app.inject(tarball.pathname)).statusCode).toBe(200);
-    expect(upstream).toHaveBeenCalledTimes(mode === "enforce" ? 0 : 1);
+    expect((await app.inject({ method: "HEAD", url: "/@team/sample" })).statusCode).toBe(200);
+    expect((await app.inject("/@team%2fsample/-/sample-99.0.0.tgz")).statusCode).toBe(404);
+    expect(upstream).not.toHaveBeenCalled();
   });
 
-  const publicVersions = ["1.0.0", "2.0.0", "3.0.0", "4.0.0-beta.1"];
-  const allTags = { latest: "3.0.0", next: "4.0.0-beta.1" };
-  it.each([
-    { policy: "record", mode: "record", manual: [], visible: publicVersions, tags: allTags },
-    { policy: "through", mode: "through", manual: [], visible: publicVersions, tags: allTags },
-    { policy: "manual pass", mode: "enforce", manual: [{ kind: "pass" }], visible: publicVersions, tags: allTags },
-    { policy: "manual range", mode: "enforce", manual: [{ kind: "range", value: ">=1 <3" }],
-      visible: ["1.0.0", "2.0.0"], tags: { latest: "2.0.0" } }
-  ] as const)("prefers a local copy among the public versions allowed by $policy", async ({ mode, manual, visible, tags }) => {
+  it.each(["through", "record", "enforce"] as const)("never merges public versions or tags for a loose name in %s", async mode => {
     const file = await archive({ name: "sample", version: "1.0.0", description: "local copy" });
     const upstream = vi.fn(async () => Response.json({
-      name: "sample", "dist-tags": { latest: "1.0.0", next: "4.0.0-beta.1" },
-      versions: Object.fromEntries(publicVersions.map(version => [version, {
+      name: "sample", "dist-tags": { latest: "99.0.0", legacy: "1.0.0" },
+      versions: Object.fromEntries(["1.0.0", "99.0.0"].map(version => [version, {
         name: "sample", version, dist: { tarball: `https://registry.example.test/sample/-/sample-${version}.tgz` }
       }]))
     }));
     vi.stubGlobal("fetch", upstream);
-    const app = await start(mode, { sample: { generated: [], manual } });
+    const app = await start(mode, { sample: { generated: [], manual: [{ kind: "pass" }] } });
     const metadata = (await app.inject("/sample")).json();
-    expect(metadata["dist-tags"]).toEqual(tags);
-    expect(Object.keys(metadata.versions).sort()).toEqual(visible);
+    expect(metadata["dist-tags"]).toEqual({ latest: "1.0.0" });
+    expect(Object.keys(metadata.versions)).toEqual(["1.0.0"]);
     expect(metadata.versions["1.0.0"].description).toBe("local copy");
-    expect(new URL(metadata.versions["2.0.0"].dist.tarball).pathname).toBe("/sample/-/sample-2.0.0.tgz");
     expect((await app.inject(new URL(metadata.versions["1.0.0"].dist.tarball).pathname)).rawPayload).toEqual(await readFile(file));
+    for (const method of ["GET", "HEAD"] as const) {
+      expect((await app.inject({ method, url: "/sample/-/sample-99.0.0.tgz" })).statusCode).toBe(404);
+      expect((await app.inject({ method, url: "/sample/-/miopa-registry/99.0.0.tgz" })).statusCode).toBe(403);
+    }
+    expect(upstream).not.toHaveBeenCalled();
   });
 
   it("deduplicates identical archives and refuses ambiguous local content", async () => {
@@ -177,6 +171,18 @@ describe("local registry packages", () => {
       expect(response.rawPayload).toEqual(bytes);
     }
     expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["duplicate name", Buffer.from('{"n\\u0061me":"internal","name":"other","version":"1.0.0"}')],
+    ["duplicate version", Buffer.from('{"name":"internal","version":"1.0.0","version":"2.0.0"}')],
+    ["invalid UTF-8", Buffer.concat([Buffer.from('{"name":"internal","version":"1.0.0","note":"'),
+      Buffer.from([0xff]), Buffer.from('"}')])]
+  ] as const)("stops before reserving names from a manifest with %s", async (_reason, manifest) => {
+    await mkdir(path.join(root, "package"));
+    await writeFile(path.join(root, "package", "package.json"), manifest);
+    await create({ cwd: root, file: path.join(localDir, "internal.tgz"), gzip: true }, ["package/package.json"]);
+    await expect(start("through")).rejects.toThrow(/Cannot index/);
   });
 
   it("keeps the root manifest when a packed payload contains long paths and nested manifests", async () => {
@@ -245,7 +251,7 @@ describe("local registry packages", () => {
     const deleted = await restarted.inject(newUrl);
     expect(deleted.statusCode).toBe(502);
     expect(deleted.json().code).toBe("MIOPA_INTEGRITY_MISMATCH");
-    expect(upstream).toHaveBeenCalledTimes(3);
+    expect(upstream).not.toHaveBeenCalled();
   });
 
   it("rejects a download when the indexed directory has been replaced by a link", async () => {
@@ -264,38 +270,33 @@ describe("local registry packages", () => {
     expect(result.json().code).toBe("MIOPA_INTEGRITY_MISMATCH");
   });
 
-  it.each([
-    ["returns HTTP 503", () => new Response(null, { status: 503 })],
-    ["returns unreadable JSON", () => new Response("{")],
-    ["returns an unusable tarball URL", () => Response.json({
-      name: "sample", versions: { "2.0.0": { dist: { tarball: "" } } }, "dist-tags": { latest: "2.0.0" }
-    })]
-  ] as const)("still serves local bytes when an enabled upstream %s", async (_problem, response) => {
-    const file = await archive({ name: "sample", version: "1.0.0" });
-    const upstream = vi.fn(async () => response());
+  it.each(["@team/sample", "@team/*", "@team:registry"])("rejects a conflicting %s before serving loose archives", async key => {
+    await archive({ name: "@team/sample", version: "1.0.0" });
+    const registry = "https://private.example.test/";
+    const upstream = vi.fn();
     vi.stubGlobal("fetch", upstream);
-    const app = await start("enforce", { sample: { manual: [{ kind: "pin", value: "2.0.0" }], generated: [] } });
-
-    const result = await app.inject("/sample");
-    expect(result.statusCode).toBe(200);
-    const metadata = result.json();
-    expect(Object.keys(metadata.versions)).toEqual(["1.0.0"]);
-    expect(metadata["dist-tags"]).toEqual({ latest: "1.0.0" });
-    const localUrl = new URL(metadata.versions["1.0.0"].dist.tarball).pathname;
-    expect((await app.inject(localUrl)).rawPayload).toEqual(await readFile(file));
-    expect(upstream).toHaveBeenCalledTimes(1);
+    if (key === "@team:registry") await writeFile(path.join(root, ".npmrc"), key + "=" + registry);
+    const sources = key === "@team:registry" ? undefined : { [key]: registry };
+    await expect(start("through", {}, sources)).rejects.toThrow(/@team\/sample.*conflict/i);
+    expect(upstream).not.toHaveBeenCalled();
   });
 
-  it("serves merged GET and HEAD metadata behind a proxy without reusing upstream validators", async () => {
+  it("keeps sibling names available on their registry when one scoped name is reserved", async () => {
+    await archive({ name: "@team/sample", version: "1.0.0" });
+    const upstream = vi.fn(async (_url: URL) => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", upstream);
+    const app = await start("through");
+    expect((await app.inject("/@team/sample")).statusCode).toBe(200);
+    expect((await app.inject("/@team/other")).statusCode).toBe(404);
+    expect(upstream).toHaveBeenCalledOnce();
+    expect(decodeURIComponent(upstream.mock.calls[0][0].pathname)).toBe("/@team/other");
+  });
+
+  it("serves local GET and HEAD metadata behind a proxy without forwarding validators", async () => {
     const file = await archive({ name: "@team/sample", version: "1.0.0" });
     const bytes = await readFile(file);
     const clientFetch = fetch;
-    const upstream = vi.fn<typeof fetch>(async () => Response.json({
-      name: "@team/sample",
-      versions: {
-        "2.0.0": { version: "2.0.0", dist: { tarball: "https://registry.example.test/@team/sample/-/sample-2.0.0.tgz" } }
-      }
-    }, { headers: { etag: '"upstream"', "last-modified": "Mon, 01 Jun 2026 00:00:00 GMT" } }));
+    const upstream = vi.fn();
     vi.stubGlobal("fetch", upstream);
     const app = await start("record");
     const baseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -318,14 +319,8 @@ describe("local registry packages", () => {
     const versions = JSON.parse(body).versions;
     const digest = createHash("sha512").update(bytes).digest("base64url");
     expect(versions["1.0.0"].dist.tarball).toBe(`https://packages.example.test/@team/sample/-/miopa-local/${digest}.tgz`);
-    expect(versions["2.0.0"].dist.tarball).toBe("https://packages.example.test/@team/sample/-/sample-2.0.0.tgz");
-    expect(upstream).toHaveBeenCalledTimes(2);
-    for (const [, options] of upstream.mock.calls) {
-      expect(options?.method).toBe("GET");
-      const headers = new Headers(options?.headers);
-      expect(headers.has("if-none-match")).toBe(false);
-      expect(headers.has("if-modified-since")).toBe(false);
-    }
+    expect(Object.keys(versions)).toEqual(["1.0.0"]);
+    expect(upstream).not.toHaveBeenCalled();
   });
 
   it("identifies malformed archives and invalid manifests at startup", async () => {

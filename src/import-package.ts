@@ -6,7 +6,7 @@ import { cachedOptions } from "./policy-store";
 import { resolveStartCommandOptions } from "./config";
 import { publishImport } from "./import-store";
 import { ReleaseCache, sha256 } from "./release-cache";
-import { assertNoLocalConflict, inspectArchive, loadLocalPackages, readRegularFile } from "./local-packages";
+import { assertNoLocalConflict, inspectArchive, readRegularFile } from "./local-packages";
 import { assertLocalAssignment, loadRegistryRouting } from "./package-sources";
 
 export const importUsage = "miopa import <file.tgz> [--config <path>] [--local-dir <folder>]";
@@ -27,13 +27,11 @@ export async function runImport(args: string[], cwd: string) {
     throw new Error("Cannot import a package managed by a shared GitHub release: " + name);
   }
   const registration = { name, version, integrity };
-  const { npmConfig, packageSources, importDirectory, imports, releases } = await loadRegistryRouting(options);
+  const { npmConfig, packageSources, importDirectory, loadArchives, releases } = await loadRegistryRouting(options);
   assertLocalAssignment(packageSources, npmConfig, name);
   const releaseRule = releases.get(name);
   if (options.localDir) {
-    const loose = await loadLocalPackages(options.localDir, { directory: importDirectory });
-    for (const existing of imports) assertNoLocalConflict(loose.byName, existing);
-    assertNoLocalConflict(loose.byName, registration);
+    assertNoLocalConflict((await loadArchives()).byName, registration);
   }
   if (releaseRule) {
     const digest = sha256(bytes);

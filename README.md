@@ -125,7 +125,7 @@ Add `"denylist": { "example-package": "*", "@example/core": ">=2.0.0 <2.1.5" }` 
 miopa explain @example/core@2.0.0 --mode record
 ```
 
-Use an exact version and the same options as the server. Miopa displays the source, policy checks, any remaining wait and the final decision. It reads the local OSV database and requests only public npm metadata if a publication time is needed. It does not fetch an archive or verify that one exists. Exit codes are 0 for allow, 1 for block and 2 for an incomplete check.
+Use an exact version and the same options as the server. Miopa displays the source, policy checks, any remaining wait and the final decision. It reads the local OSV database and requests only public npm metadata if a publication time is needed. It indexes configured local archives but does not download anything to check availability. A local source can be allowed even if the requested version is missing. Use `miopa check` to test a locked version. Exit codes are 0 for allow, 1 for block and 2 for an incomplete check.
 
 ### Check for malware reported after a download
 
@@ -247,9 +247,23 @@ miopa release verify ./dist --tag v1.6.0 --repository company/framework-core --p
 gh release upload v1.6.0 dist/core-1.6.0.tgz dist/core-1.6.0.tgz.metadata.json --repo company/framework-core
 ```
 
-`release verify` reads only local files. The manifest and sidecar must contain UTF-8 JSON with unique keys. It checks the stable tag (`v1.6.0` or `1.6.0`), package name, allowed versions, filename pattern, hashes and complete manifest including dependencies. A directory represents one release. Include a matching archive and JSON for every eligible package from that repository. Miopa checks direct children only and rejects ambiguous matches and orphaned JSON files. To check a single pair, pass the `.tgz` instead of the directory. Set `--repository` in CI to catch a wrong destination. Otherwise Miopa infers it from the mappings.
+By default, `release verify` reads only local files. The manifest and sidecar must contain UTF-8 JSON with unique keys. It checks the stable tag (`v1.6.0` or `1.6.0`), package name, allowed versions, filename pattern, hashes and complete manifest including dependencies. A directory represents one release. Include a matching archive and JSON for every eligible package from that repository. Miopa checks direct children only and rejects ambiguous matches and orphaned JSON files. To check a single pair, pass the `.tgz` instead of the directory. Set `--repository` in CI to catch a wrong destination. Otherwise Miopa infers it from the mappings.
 
 The command returns 0 on success, 1 for an invalid release and 2 for invalid arguments, policy or input path. With `--json`, inspect `packages` for per-file results or `error` for an input error. A pass does not confirm GitHub permissions or an actual upload.
+
+#### Check internal dependencies before publishing
+
+```sh
+miopa release verify ./dist --tag v1.6.0 --repository company/framework-core --policy-file ./miopa.policy.json --check-dependencies --json
+```
+
+After all local files pass, Miopa checks direct runtime, optional and peer dependencies assigned in the shared policy. It follows npm aliases and skips development dependencies and unassigned names. It compares the proposed files and stable GitHub releases against each SemVer range. Startup-only packages must be available on a fresh workstation after publication. A new tag can displace an older version unless you keep it in `keepVersions`. With `onDemand`, eligible older versions can also qualify.
+
+When several packages share a repository and a release tag, pass the complete release directory. A single pair cannot predict which versions a fresh installation will see. Miopa checks the published tags even for dependencies in the same release. If `1.6.0` already exists and you propose `v1.6.0`, the two tags make that version ambiguous and it cannot satisfy a dependency.
+
+Use a trusted policy and grant read access to the dependency repositories. Miopa reads release and asset listings as needed. It does not contact npm, download remote archives, run scripts or prove that an entire install will succeed. The JSON report adds `dependencies`. Missing required versions and unsupported specs give `FAIL`. An assigned registry or local source without a GitHub mapping requires separate review (`REVIEW`). Both return 1. Optional findings give `WARN` and allow success. Access or network errors give `ERROR` and take precedence with exit code 2.
+
+#### Add metadata to an existing release
 
 The filename must match the archive name exactly, including `.tgz`, followed by `.metadata.json`. To add metadata to an existing release, use its original archive and upload only the JSON. The generator refuses to overwrite a different file. The UTF-8 JSON (up to 1 MiB) contains `schemaVersion: 1`, the normalized package manifest including dependencies, and the archive's name, size, SHA-256 and SHA-512 integrity. Review the manifest before sharing it.
 
@@ -323,7 +337,7 @@ Then run `miopa start` in that environment. Miopa uses the first available crede
 
 ## Serve local packages with the public registry
 
-Place archives produced by `npm pack` in a folder such as `./vendor/npm`. For packages without an assigned source, choose how much of the public registry to make available alongside them.
+Place archives produced by `npm pack` in a folder such as `./vendor/npm`. Choose how Miopa handles **other package names** from the public registry.
 
 The table assumes no `security` or `sharedPolicy` settings. Both add restrictions in every mode.
 
@@ -346,11 +360,15 @@ npm install @team/sample@1.0.0 --registry http://127.0.0.1:4873/
 npm install @team/sample --registry http://127.0.0.1:4873/
 ```
 
-Miopa reads names and versions from `package/package.json` inside each `.tgz`, including files in subdirectories. The same name can have both local and allowed upstream versions. Local bytes win a name/version collision. For a name with local versions, `latest` selects the highest available stable version, or the highest prerelease if all are prereleases. In `enforce`, local names with no upstream rule are resolved locally. When upstream versions are enabled for that name, Miopa also queries the configured registry and continues serving local versions if the lookup fails.
+**Change from 0.8.0.** At startup Miopa reserves every exact package name found in `package/package.json` inside the folder's archives, including subdirectories. The reservation covers all versions in every mode. If only `@team/sample@1.0.0` is available locally, a request for `@team/sample@99.0.0` fails without querying a registry, even if a rule permits that version. `latest` selects the highest available stable version, or the highest prerelease if all are prereleases.
+
+Remove conflicting registry assignments before starting. For a server-side registry scope, explicitly set the package name to `local` in `packageSources` where the shared policy permits it. Keep unrelated archives outside the directory. For a previously mixed package, choose one source and check existing lockfile URLs with `miopa doctor`.
+
+After a successful startup, deleting the files or dropping `--local-dir` keeps the reservation in the workstation's policy cache for that configuration path. To release it, remove the archives, explicitly [unreserve the name](./POLICY.md#retiring-internal-names) in the local configuration and restart. New machines and clean CI runs need their own archives or a shared `local` entry. A port conflict during startup leaves previous reservations in place.
 
 Miopa uses npm's registry version for local archives. For example, install a package packed as `v1.0.1+build.2` with `@1.0.1`. Prerelease identifiers such as `-rc.1` are preserved.
 
-Restart after adding, changing or removing archives. Miopa rejects conflicting local archives for the same name and registry version at startup. In every mode, including `through`, it checks each local download against the SHA-512 digest recorded at startup. You can also configure the folder with `MIOPA_LOCAL_DIR` or `localDir` in `miopa.config.json`. Relative paths are resolved from the directory where you start the server.
+Restart after adding, changing or removing archives. Each `package/package.json` must be valid UTF-8 JSON with unique keys in each object. Miopa rejects conflicting local archives for the same name and registry version at startup. In every mode, including `through`, it checks each local download against the SHA-512 digest recorded at startup. You can also configure the folder with `MIOPA_LOCAL_DIR` or `localDir` in `miopa.config.json`. Relative paths are resolved from the directory where you start the server.
 
 ## Assign a package to one source
 
@@ -377,7 +395,7 @@ On the server, put the following settings in `miopa.config.json`. Replace the ex
 
 Create the local archive directory, then start Miopa with `miopa start --config ./miopa.config.json`. A missing explicit config file stops startup. In the client project, run `npm install` or `pnpm install` as usual.
 
-- Exact names take precedence over `@scope/*`. In this example, `@company/offline-tool` comes only from local archives. Other `@company` packages and the unscoped `legacy-widget` come only from the internal registry. Unmatched names use the existing local overlay, server-side scope settings and default registry.
+- Exact names take precedence over `@scope/*`. In this example, `@company/offline-tool` comes only from local archives. Other `@company` packages and the unscoped `legacy-widget` come only from the internal registry. Names without any assignment or reservation use the server's scope settings or default registry.
 - The same choice applies to transitive dependencies, all versions and all three modes. Missing packages, unavailable versions and registry failures end the lookup at the assigned source. In `enforce`, registry versions still require an allowlist rule.
 - Store registry credentials in the server's `.npmrc`. For assigned registries, archive downloads and redirects must stay inside the configured origin and repository path. An off-site storage URL therefore cannot serve an assigned package.
 - With source assignments, Miopa accepts metadata and archive reads for assigned packages. It rejects registry-wide requests such as `npm audit` and `npm search` locally to keep dependency names private. An audit through this proxy cannot produce a vulnerability report.
@@ -597,9 +615,20 @@ Upgrade all clients first. Older clients reject the new field. Give each develop
 
 Use the usual release settings except `keepLatest`. Set `sharedPolicy.keepLatest` in the local config to keep a different number of recent versions per shared package (default 3). Shared `keepVersions` still applies. Restart after changing local settings. On each policy refresh, Miopa synchronizes only new or changed mappings. Unchanged packages with `onDemand` disabled keep their startup versions until restart, subject to availability checks.
 
+### Generate a GitHub Releases mapping
+
+```sh
+miopa policy add github company/framework-core --version-range "2.x" --package @framework/core --keep-latest 5 > next.policy.json
+miopa policy validate --file next.policy.json
+```
+
+Miopa proposes a new revision of `miopa.policy.json` on standard output. If the default file is absent, it starts at revision 1. An explicit `--file` must exist. Always redirect to a different file. Review the proposed source and run `miopa policy diff` after placing the candidate in your working tree.
+
+Miopa selects the highest stable version in range and validates the matching metadata against GitHub's file information. It downloads only the metadata and enables `onDemand` in the proposal. Use `--package` to require the expected name. For multiple packages or a nonstandard filename, specify `--asset-pattern "core-*.tgz"`. When ranges overlap in the same repository, Miopa also checks older releases for ambiguous tags or asset matches. Failures leave standard output empty and report errors on standard error. The optional `--keep-latest` prints a separate configuration hint on standard error. Merge it into the workstation's existing `sharedPolicy` to change retention for **all** shared packages. See the [policy guide](./POLICY.md#generate-a-mapping).
+
 ### Keep retired names private
 
-Miopa remembers `githubReleases` names and `packageSources` entries set to `local` (including scopes). If a later configuration omits one, the same workstation keeps the name local. To protect fresh machines and CI runners, keep the reservation in the file as well.
+Miopa remembers names from `--local-dir`, `githubReleases` names and `packageSources` entries set to `local` (including scopes). If a later configuration omits one, the same workstation keeps the name local. To protect fresh machines and CI runners, keep the reservation in the file as well.
 
 ```sh
 miopa policy retire @team/widget --file miopa.policy.json > next.policy.json
@@ -638,6 +667,14 @@ miopa policy diff --base origin/main --projects ./miopa.projects.json --json
 ```
 
 Use `--projects` in place of `--lockfile`. The report lists each project with changed decisions, counts projects with new blocks and preserves the other results if a lockfile fails. An unchanged result means no decision changed. It does not establish that the project can install. See [project reports and exit codes](./POLICY.md#compare-projects).
+
+#### Check before removing a release
+
+```sh
+miopa release impact @team/widget@1.4.2 --projects ./miopa.projects.json --json
+```
+
+Specify one exact stable version. Use the same project list to find exact name and version matches offline, including transitive packages and alias targets. `IMPACT` means potential use. A lockfile alone cannot establish the upstream behind a proxy. `OK` means no matching registry dependency in that lockfile. `UNKNOWN` means the check failed. Exit codes are 0 for no matches, 1 for any match and 2 for invalid input or any unknown project, even if other projects matched. The report covers only the supplied projects and never deletes anything.
 
 ## Logging
 

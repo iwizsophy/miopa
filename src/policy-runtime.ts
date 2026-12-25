@@ -37,18 +37,25 @@ async function closeRuntime(runtime: RuntimeContext, keep?: RuntimeContext) {
   }
 }
 
-export async function managedRuntime(raw: StartCommandOptions, initialize: (o: EffectiveOptions) => Promise<RuntimeContext>) {
+export async function managedRuntime(raw: StartCommandOptions, initialize: (o: EffectiveOptions) => Promise<RuntimeContext>,
+  beforeActivation?: () => Promise<void>) {
   const options = await workstationNames(raw);
   const interval = options.sharedPolicy && policySource(options.sharedPolicy).refreshMinutes * 60_000;
   let snapshot: Awaited<ReturnType<typeof updatePolicy>> | undefined;
   let current!: RuntimeContext;
+  // The listener must bind before either a shared or workstation reservation
+  // can be released. A failed bind follows the normal preparation failure path.
+  async function prepare(effective: EffectiveOptions) {
+    current = await initialize(effective);
+    await beforeActivation?.();
+  }
   try {
     if (interval) {
       snapshot = await updatePolicy(options, true, undefined, async state => {
-        current = await initialize(applyPolicy(options, state.document));
+        await prepare(applyPolicy(options, state.document));
       });
-    } else current = await initialize(options);
-    await workstationNames(raw, true, options);
+    } else await prepare(options);
+    await workstationNames(raw, true, options, current.localPackages.directoryNames);
   } catch (error) {
     if (current) await closeRuntime(current);
     throw error;

@@ -33,6 +33,7 @@ describe("security policies for public npm downloads", () => {
 
   beforeEach(async () => {
     cwd = await mkdtemp(path.join(os.tmpdir(), "miopa-security-"));
+    vi.stubEnv("MIOPA_POLICY_CACHE_DIR", path.join(cwd, "policies"));
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   });
 
@@ -43,6 +44,7 @@ describe("security policies for public npm downloads", () => {
       server = undefined;
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
       await rm(cwd, { recursive: true, force: true });
     }
   });
@@ -298,9 +300,9 @@ describe("security policies for public npm downloads", () => {
     const localPath = new URL(metadata.versions["1.0.0"].dist.tarball).pathname;
     expect((await app.inject(localPath)).rawPayload).toEqual(await readFile(file));
     const response = await app.inject(tarball("1.0.0"));
-    expect(response.statusCode).toBe(403);
-    expect(response.json().code).toBe("MIOPA_DENYLIST_BLOCKED");
-    expect(requests.every(url => url === npm + "pkg")).toBe(true);
+    expect(response.statusCode).toBe(404);
+    expect(response.json().code).toBe("MIOPA_LOCAL_TARBALL_NOT_FOUND");
+    expect(requests).toEqual([]);
   });
 
   it("never applies public policies to an assigned private registry with a similar hostname", async () => {
@@ -376,22 +378,17 @@ describe("security policies for public npm downloads", () => {
     }));
   });
 
-  it("keeps only local archives when the OSV snapshot expires partway through a public version list", async () => {
+  it("rejects the entire packument when the OSV snapshot expires partway through a public version list", async () => {
     const { find } = mockStore();
     find.mockReturnValueOnce(undefined).mockImplementation(() => { throw new Error("snapshot expired"); });
     const requests = registry(["2.0.0", "3.0.0", "4.0.0"],
       { "2.0.0": old, "3.0.0": old, "4.0.0": old }, { latest: "2.0.0", legacy: "1.0.0" });
-    const { localDir, file } = await localArchive();
-    const app = await start({ localDir, security: malware() });
+    const app = await start({ security: malware() });
     const response = await app.inject("/pkg");
-    expect(response.statusCode).toBe(200);
-    const metadata = response.json();
-    expect(Object.keys(metadata.versions)).toEqual(["1.0.0"]);
-    expect(metadata["dist-tags"]).toEqual({ latest: "1.0.0" });
-    expect(metadata.time).toBeUndefined();
+    expect(response.statusCode).toBe(503);
+    expect(response.json().code).toBe("MIOPA_OSV_UNAVAILABLE");
+    expect(response.json().versions).toBeUndefined();
     expect(find).toHaveBeenCalledTimes(2);
-    const url = new URL(metadata.versions["1.0.0"].dist.tarball).pathname;
-    expect((await app.inject(url)).rawPayload).toEqual(await readFile(file));
     expect((await app.inject(tarball("2.0.0"))).statusCode).toBe(503);
     expect(new Set(requests)).toEqual(new Set([npm + "pkg"]));
   });

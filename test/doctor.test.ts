@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { create } from "tar";
 import { runDoctor } from "../src/doctor";
 import { clientRegistries } from "../src/doctor-client";
 import { manifestInputs, overrideInputs, parseDependencySpec, readDoctorLock } from "../src/doctor-inputs";
@@ -20,7 +21,7 @@ describe.sequential("doctor", () => {
     root = await mkdtemp(path.join(os.tmpdir(), "miopa doctor-"));
     client = path.join(root, "consumer");
     server = path.join(root, "gate");
-    await Promise.all([mkdir(client), mkdir(server)]);
+    await Promise.all([mkdir(client), mkdir(path.join(server, "vendor"), { recursive: true })]);
     await Promise.all([
       json(client, "package.json", { name: "consumer", private: true }),
       json(server, "miopa.config.json", { localDir: "vendor", packageSources: {
@@ -45,6 +46,14 @@ describe.sequential("doctor", () => {
     await rm(root, { recursive: true, force: true });
   });
   const doctor = (...args: string[]) => runDoctor(["--server-dir", server, ...args], client);
+
+  it("identifies a loose package by manifest before the first startup", async () => {
+    await mkdir(path.join(server, "package"));
+    await json(server, "package/package.json", { name: "private-tool", version: "1.0.0" });
+    await create({ cwd: server, file: path.join(server, "vendor", "unrelated.tgz"), gzip: true }, ["package/package.json"]);
+    const result = await doctor("private-tool");
+    expect(result.lines.join("\n")).toContain("gate policy private-tool -> local");
+  });
 
   it("reads npm workspace root over user settings, ignores a member npmrc and explains exact or scoped sources", async () => {
     const member = path.join(client, "packages/member");

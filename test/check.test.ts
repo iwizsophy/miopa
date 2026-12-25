@@ -184,7 +184,9 @@ describe("miopa check", () => {
     expect(history).toHaveBeenCalledWith(expect.objectContaining({ repository: rule.repository }), version, await readFile(file));
     await lock({ "node_modules/lib": { version, integrity: "sha512-other", resolved } });
     expect((await json(1)).packages[0].status).toBe("BLOCK");
-    await config({ localDir: "vendor", packageSources: { lib: "local" } });
+    await config({ localDir: "vendor" });
+    await lock({ "node_modules/lib": { version: "9.0.0" } });
+    expect((await json(1, "--verify-archives")).packages[0]).toMatchObject({ source: "local", status: "MISSING" });
     await lock({ "node_modules/lib": { version, resolved: gate + "lib/-/lib-1.0.0.tgz" } });
     expect((await json(1)).summary.BLOCK).toBe(1);
     expect(fetcher).not.toHaveBeenCalled();

@@ -2,6 +2,13 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- **Breaking change.** `--local-dir` reserves every indexed name in all modes. Miopa no longer merges registry versions into local listings. Miopa rejects invalid UTF-8 and duplicate JSON keys in directory manifests. Remove conflicting registry assignments before startup. Reservations persist after file removal. To release a name, remove its archives and use `unreserve` in the workstation configuration.
+- Run `miopa release verify --check-dependencies` to check direct internal dependencies against the proposed files and GitHub release listings before publication.
+- Use `miopa release impact <package@version> --projects <path>` to identify npm and pnpm projects that may depend on a release before removing it.
+- Generate a shared policy proposal from release metadata with `miopa policy add github <owner/repo> --version-range <range>`. Retention stays in the workstation configuration.
+
 ## 0.8.0
 
 Miopa now keeps internal package names reserved when you remove a distribution source. You can also verify archives before publishing them to GitHub Releases or installing locked dependencies.
@@ -90,6 +97,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- **互換性に影響する変更**　Miopa は全モードで `--local-dir` から読み取った名前を予約し、同名のパッケージをレジストリに問い合わせません。フォルダー内のアーカイブで `package.json` が UTF-8 として不正な場合や、キーが重複する場合は起動しません。起動前に配布元の競合を解消してください。アーカイブを削除した後も予約は残ります。予約を解除する場合は、アーカイブを取り除き、端末の設定で `unreserve` に名前を指定してください。
+- `miopa release verify` に `--check-dependencies` を付けると、社内の依存パッケージに必要な版がそろっているか、同時に配布するファイルや GitHub Releases の一覧から公開前に確認できます。
+- `miopa release impact <package@version> --projects <path>` で、配信停止の影響を受ける可能性がある npm・pnpm プロジェクトを調べられます。
+- `miopa policy add github <owner/repo> --version-range <range>` で、リリースのメタデータから共有ポリシー案を生成できます。保持件数は引き続き端末側で設定します。
 
 ### 0.8.0
 

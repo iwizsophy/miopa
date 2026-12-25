@@ -43,13 +43,6 @@ export class RegistryRules {
   get hasPins() { return this.pinned.size > 0; }
   hasPinnedVersions(name: string) { return this.pinned.has(name); }
 
-  grantsAny(name: string) {
-    return this.lists.every(list => {
-      const entry = getPackageEntry(list, name);
-      return entry?.manual?.length || entry?.generated.length;
-    });
-  }
-
   passesAll(name: string) {
     return this.lists.every(list => hasPassRule(getPackageEntry(list, name)));
   }
