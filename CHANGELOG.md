@@ -2,11 +2,13 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.8.0
 
-- Keep internal names and local scopes reserved when a later configuration omits them. Use `miopa policy retire` to retain the reservation on new machines, and `unreserve` for deliberate releases. Policy reviews flag both lost and explicitly released reservations.
-- Run `miopa release verify` to check a release directory or a single archive and its metadata against the proposed tag and shared policy before upload.
-- Use `miopa check --verify-archives` to download and verify allowed registry and GitHub archives without installing packages or updating the release cache.
+Miopa now keeps internal package names reserved when you remove a distribution source. You can also verify archives before publishing them to GitHub Releases or installing locked dependencies.
+
+- Miopa blocks registry access for names and scopes previously reserved on the workstation through GitHub mappings or `local` entries. Keep `local` entries in the shared policy to protect new workstations and clean CI runs. Use `miopa policy retire` to replace a GitHub mapping with a `local` entry. To release a reservation, upgrade clients first and follow the [`unreserve` procedure](./POLICY.md#retiring-internal-names). Both `miopa diff` and `miopa policy diff` distinguish missing reservations from explicit releases.
+- Run `miopa release verify` to compare a single archive and its metadata or an entire release directory with the tag and shared policy. Miopa checks filenames, hashes and the full package manifest offline.
+- Run `miopa check --verify-archives` to download eligible registry and GitHub archives and check their names, versions and hashes before installation. Miopa neither installs packages nor updates the release cache. This online check cannot be combined with `--offline` or `--policy-file`.
 
 ## 0.7.0
 
@@ -89,11 +91,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.8.0
 
-- Miopa は配布設定を削除した後も、社内パッケージ名やスコープの予約を端末に残します。`miopa policy retire` で新しい端末にも予約を引き継げます。意図的に予約を解除する場合は `unreserve` に対象を指定します。予約が消える変更や明示的な解除は、設定の差分で確認できます。
-- `miopa release verify` で、公開前にアーカイブと添付用のメタデータをタグや共有ポリシーと照合できます。一つのアーカイブとリリース用フォルダーのどちらも指定できます。
-- `miopa check --verify-archives` で、レジストリや GitHub Releases から配信条件を満たすアーカイブを取得し、インストール前に検証できます。Miopa は配布用のキャッシュを更新しません。
+Miopa は配布元の設定を削除した後も、社内パッケージ名の予約を端末に残します。GitHub Releases への公開前や依存パッケージのインストール前に、アーカイブの中身も検証できるようになりました。
+
+- Miopa は、端末に予約が残っている名前やスコープのパッケージをレジストリから取得しません。新しい端末や履歴のない CI 環境でも名前を保護するには、共有ポリシーに `local` の設定を残してください。`miopa policy retire` で GitHub の配布設定を `local` に変更できます。予約を解除する場合は、各端末の Miopa を更新してから、[`unreserve` の手順](./POLICY.md#retiring-internal-names)に従ってください。`miopa diff` と `miopa policy diff` では、予約の記載漏れと明示的な解除を区別して確認できます。
+- `miopa release verify` で、アーカイブとメタデータの組み合わせをタグや共有ポリシーと照合できます。Miopa は一組のファイルまたは配布用フォルダー全体を対象に、ファイル名、ハッシュ値、`package.json` の内容をオフラインで検証します。
+- `miopa check --verify-archives` で、配布条件を満たすアーカイブをレジストリや GitHub Releases から取得し、パッケージ名、バージョン、ハッシュ値を検証できます。Miopa はパッケージのインストールや配布用キャッシュの更新を行いません。この検証にはネットワーク接続が必要です。`--offline` や `--policy-file` とは併用できません。
 
 ### 0.7.0
 
