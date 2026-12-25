@@ -494,7 +494,7 @@ To use the same rules on developer PCs and CI runners, put one reviewed JSON fil
 }
 ```
 
-Increase the positive integer `revision` for every change, including whitespace edits and reversions. Choose at least one of `packageSources`, `security` and `allowlist`. An optional `allowlist` uses the same `packages` object as the local file. An empty `packages` object blocks all registry versions. Keep credentials, local paths and `security.malware.historyDays` on each machine.
+Increase the positive integer `revision` for every change, including whitespace edits and reversions. Choose at least one of `packageSources`, `githubReleases`, `security` and `allowlist`. An optional `allowlist` uses the same `packages` object as the local file. Use lowercase registry package names in the shared list. An empty `packages` object blocks all registry versions. Keep credentials, local paths and `security.malware.historyDays` on each machine.
 
 Add `sharedPolicy` to the local `miopa.config.json`. Replace the repository name and configure [GitHub authentication](#authenticate-to-a-private-release-repository) with read access to **Contents** for a private repository.
 
@@ -526,6 +526,42 @@ miopa start --config ./miopa.config.json
 - A running server remembers the last accepted revision and file hash even if the cache disappears. Keep the policy cache across restarts so Miopa can still detect rollbacks.
 
 `doctor`, `check`, `explain`, `scan`, `import` and `refresh` use the cached policy. `--check-github` only checks GitHub Releases. `diff` compares local references and intervals without fetching policy content. See [shared policy details](./POLICY.md).
+
+### Share GitHub Releases mappings
+
+Put `githubReleases` in the shared file to configure an internal package once. For example, the following policy serves `@team/widget` from GitHub and reserves the rest of the scope. When editing an existing policy, preserve the other rules and increment its revision.
+
+```json
+{
+  "schemaVersion": 1,
+  "revision": 2,
+  "packageSources": { "@team/*": "local" },
+  "githubReleases": {
+    "@team/widget": {
+      "repository": "company/widgets",
+      "assetPattern": "widget-*.tgz",
+      "versionRange": "1.x",
+      "onDemand": true
+    }
+  }
+}
+```
+
+Upgrade all clients first. Older clients reject the new field. Give each developer and CI runner read access to both repositories. Reserve the name or scope as `local` before removing matching local release rules, imports and loose archives. See the [migration instructions](./POLICY.md#assign-a-github-release-source). Miopa rejects conflicts, even for a different version of the same name. Keep `@team/*` set to `local` when retiring this mapping so the name stays private.
+
+Use the usual release settings except `keepLatest`. Set `sharedPolicy.keepLatest` in the local config to keep a different number of recent versions per shared package (default 3). Shared `keepVersions` still applies. Restart after changing local settings. On each policy refresh, Miopa synchronizes only new or changed mappings. Unchanged packages with `onDemand` disabled keep their startup versions until restart, subject to availability checks.
+
+### Review policy changes before merging
+
+Run these commands in the policy repository. The default file is `miopa.policy.json`. Use `--file <path>` for another path. The base commit must be available locally.
+
+```sh
+miopa policy validate
+miopa policy diff --base origin/main
+miopa policy diff --base origin/main --lockfile ../app/package-lock.json --json
+```
+
+`validate` checks the candidate alone. `diff` checks the revision against Git and flags routing, allowlist and security changes that need review. An optional npm or pnpm lockfile shows changes in decisions for locked registry versions. Neither command uses the server cache or the network. Exit codes are 0 for no findings, 1 for changes requiring review and 2 for invalid input or a failed comparison. See the [review guide](./POLICY.md#review-a-policy-change) for limitations and CI output.
 
 ## Logging
 

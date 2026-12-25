@@ -8,15 +8,23 @@ import { registryUrl } from "./client-routing";
 import { parseConfigFile } from "./config";
 import type { Review } from "./diff-dependencies";
 import { requireObject, type Settings } from "./doctor-client";
-import { releasePolicies } from "./github-release-policy";
+import { releasePolicies, releaseSettings } from "./github-release-policy";
 import { normalizeRegistryUrl } from "./npmrc";
 import { isRegistryPackageName } from "./package-name";
 import { loadPackageSources } from "./package-sources";
+import type { PolicyDocument } from "./policy-document";
 import { policySource } from "./policy-source";
 import { securityPolicy, type SecurityPolicy } from "./security-policy";
-import type { Allowlist, AllowlistPackageEntry } from "./types";
+import type { Allowlist, AllowlistPackageEntry, StartCommandOptions } from "./types";
 
 type ReadSnapshot = (file: string) => Promise<string | undefined>;
+
+function controls(config: Pick<StartCommandOptions, "packageSources" | "githubReleases" | "security">) {
+  const sources = loadPackageSources(config.packageSources, []);
+  const releases = new Map([...releasePolicies(config.githubReleases)].map(([key, rule]) =>
+    [key, releaseSettings(rule)] as const));
+  return { sources, releases, security: securityPolicy(config.security) };
+}
 
 // Compare only versioned settings. Do not expand environment variables or read user-level defaults.
 async function snapshot(server: string, configFile: string, read: ReadSnapshot) {
@@ -25,15 +33,12 @@ async function snapshot(server: string, configFile: string, read: ReadSnapshot) 
   if (!["enforce", "record", "through"].includes(mode)) throw new Error();
   if (config.port !== undefined && (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535)) throw new Error();
 
-  const sources = loadPackageSources(config.packageSources, []);
-  const releases = new Map([...releasePolicies(config.githubReleases)].map(([key, { matchesAsset, ...rule }]) =>
-    [key, { ...rule, keepVersions: [...new Set(rule.keepVersions)].sort() }] as const));
   const allowlistPath = path.resolve(server, config.allowlistPath ?? "miopa.allowlist.json");
   const text = await read(allowlistPath);
   const allowlist = text === undefined ? undefined : await parseAllowlist(text);
   if (allowlist && !Object.keys(allowlist.packages).every(isRegistryPackageName)) throw new Error();
   return {
-    mode, sources, releases, allowlist, allowlistPath, security: securityPolicy(config.security),
+    mode, ...controls(config), allowlist, allowlistPath,
     sharedPolicy: config.sharedPolicy && policySource(config.sharedPolicy),
     upstream: config.upstreamRegistry && normalizeRegistryUrl(config.upstreamRegistry),
     localDir: config.localDir && path.resolve(server, config.localDir)
@@ -65,15 +70,22 @@ function expanded(old: Allowlist | undefined, name: string, entry: AllowlistPack
   const previous = getPackageEntry(old, name);
   if (hasPassRule(previous)) return false;
   // Pins use exact string equality; a pass also admits prereleases excluded by a '*' range.
-  const ranges = (previous?.manual ?? []).flatMap(rule => rule.kind === "range" ? [rule.value] : []).join(" || ");
+  // Combining independent rules with "||" lets node-semver collapse a
+  // wildcard and silently lose separately approved prerelease alternatives.
+  const ranges = (previous?.manual ?? []).flatMap(rule => rule.kind === "range" ? [rule.value] : []);
   return [...entry.generated, ...(entry.manual ?? [])].some(rule => {
     if (rule.kind === "pass") return true;
     if (rule.kind === "pin") return !evaluatePackageVersion(old, name, rule.value).allowed;
-    return !ranges || !semver.subset(rule.value, ranges);
+    return new semver.Range(rule.value).set.some(alternative => {
+      const spec = alternative.join(" ") || "*";
+      return !ranges.some(range => semver.subset(spec, range));
+    });
   });
 }
 
-function comparePinnedIntegrity(old: Allowlist | undefined, next: Allowlist, name: string, changes: Review[]) {
+function comparePinnedIntegrity(
+  old: Allowlist | undefined, next: Allowlist | undefined, name: string, changes: Review[], sharedReview = false
+) {
   const previous = getPackageEntry(old, name);
   if (!previous) return;
   // A pass or range can still grant a version after its exact pin disappears.
@@ -82,7 +94,7 @@ function comparePinnedIntegrity(old: Allowlist | undefined, next: Allowlist, nam
   for (const rule of [...(previous.manual ?? []), ...previous.generated]) {
     if (rule.kind !== "pin" || !rule.integrity || checked.has(rule.value)) continue;
     checked.add(rule.value);
-    if (!evaluatePackageVersion(next, name, rule.value).allowed) continue;
+    if (!sharedReview && !evaluatePackageVersion(next, name, rule.value).allowed) continue;
     const current = pinnedIntegrity(next, name, rule.value);
     if (current !== rule.integrity) {
       changes.push({
@@ -91,6 +103,66 @@ function comparePinnedIntegrity(old: Allowlist | undefined, next: Allowlist, nam
       });
     }
   }
+  // A new hash can prevent delivery even if both lists grant the version.
+  // The regular project diff reports relaxations only.
+  const candidate = sharedReview && getPackageEntry(next, name);
+  if (!candidate) return;
+  for (const rule of [...(candidate.manual ?? []), ...candidate.generated]) {
+    if (rule.kind !== "pin" || !rule.integrity || checked.has(rule.value)) continue;
+    checked.add(rule.value);
+    if (evaluatePackageVersion(old, name, rule.value).allowed) {
+      changes.push({ code: "ALLOWLIST_INTEGRITY", subject: name + "@" + rule.value,
+        reason: "A previously allowed version now requires an approved archive digest." });
+    }
+  }
+}
+
+function compareControls(old: ReturnType<typeof controls>, next: ReturnType<typeof controls>, changes: Review[]) {
+  for (const name of new Set([...old.sources.keys(), ...next.sources.keys()])) {
+    if (String(old.sources.get(name)) !== String(next.sources.get(name))) {
+      changes.push({ code: "PACKAGE_SOURCE_CHANGED", subject: name, reason: "Package source assignment changed." });
+    }
+  }
+  for (const name of new Set([...old.releases.keys(), ...next.releases.keys()])) {
+    if (!isDeepStrictEqual(old.releases.get(name), next.releases.get(name))) {
+      changes.push({ code: "GITHUB_RELEASES_CHANGED", subject: name, reason: "GitHub Releases policy changed." });
+    }
+  }
+  compareSecurity(old.security, next.security, changes);
+}
+
+export function compareSharedPolicy(previous: PolicyDocument | undefined, candidate: PolicyDocument): Review[] {
+  if (!previous) {
+    return [{ code: "POLICY_ADDED", subject: "policy", reason: "No policy file at this path in the base commit." }];
+  }
+  const changes: Review[] = [];
+  compareControls(controls(previous), controls(candidate), changes);
+  if (previous.expiresAt && (!candidate.expiresAt || Date.parse(candidate.expiresAt) > Date.parse(previous.expiresAt))) {
+    changes.push({ code: "EXPIRY_EXTENDED", subject: "expiresAt", reason: "Policy expiration extended or removed." });
+  }
+
+  const old = previous.allowlist;
+  const next = candidate.allowlist;
+  // An omitted shared list imposes no restriction. An empty one denies all registry versions.
+  if (!old && next) {
+    changes.push({ code: "ALLOWLIST_ENABLED", subject: "allowlist", reason: "New restrictions on registry versions." });
+  } else if (old && !next) {
+    changes.push({ code: "ALLOWLIST_REMOVED", subject: "allowlist", reason: "Shared allowlist no longer enforced." });
+  }
+  if (old) {
+    for (const [name, entry] of Object.entries(next?.packages ?? {})) {
+      if (expanded(old, name, entry)) {
+        changes.push({ code: "ALLOWLIST_EXPANDED", subject: name, reason: "Allowlist may permit additional versions." });
+      }
+    }
+    for (const [name, entry] of Object.entries(old.packages)) {
+      if (next && expanded(next, name, entry)) {
+        changes.push({ code: "ALLOWLIST_RESTRICTED", subject: name, reason: "Allowlist may exclude previously allowed versions." });
+      }
+      comparePinnedIntegrity(old, next, name, changes, true);
+    }
+  }
+  return changes.sort((a, b) => a.code.localeCompare(b.code) || a.subject.localeCompare(b.subject));
 }
 
 function destination(value: unknown): string {
@@ -209,17 +281,7 @@ export async function comparePolicy(
     if (old.localDir !== next.localDir) {
       changes.push({ code: "LOCAL_DIR_CHANGED", subject: "localDir", reason: "Local archive directory changed." });
     }
-    for (const name of new Set([...old.sources.keys(), ...next.sources.keys()])) {
-      if (String(old.sources.get(name)) !== String(next.sources.get(name))) {
-        changes.push({ code: "PACKAGE_SOURCE_CHANGED", subject: name, reason: "Package source assignment changed." });
-      }
-    }
-    for (const name of new Set([...old.releases.keys(), ...next.releases.keys()])) {
-      if (!isDeepStrictEqual(old.releases.get(name), next.releases.get(name))) {
-        changes.push({ code: "GITHUB_RELEASES_CHANGED", subject: name, reason: "GitHub Releases policy changed." });
-      }
-    }
-    compareSecurity(old.security, next.security, changes);
+    compareControls(old, next, changes);
     if (old.allowlistPath !== next.allowlistPath) {
       changes.push({ code: "ALLOWLIST_PATH_CHANGED", subject: "allowlistPath", reason: "Allowlist file selection changed." });
     }

@@ -1,0 +1,380 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { create } from "tar";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { runCheck } from "../src/check";
+import { runRefresh } from "../src/refresh-metadata";
+import { resolveStartCommandOptions } from "../src/config";
+import { runExplain } from "../src/explain";
+import { runImport } from "../src/import-package";
+import * as osv from "../src/osv-store";
+import { sha256 } from "../src/release-cache";
+import { createServer } from "../src/server";
+import { runUpdatePolicy } from "../src/update-policy";
+
+const name = "@team/widget";
+const metadata = "/@team%2fwidget";
+const rule = { repository: "team/packages", assetPattern: "widget-*.tgz", versionRange: "1.x" };
+const reservation = { packageSources: { "@team/*": "local" } };
+const sharedPolicy = { repository: "team/policy", refreshMinutes: 1, maxAgeHours: 1, keepLatest: 1 };
+const mapping = (settings = {}) => ({ githubReleases: { [name]: { ...rule, ...settings } } });
+const standard = (version: string) => "/" + name + "/-/widget-" + version + ".tgz";
+type App = Awaited<ReturnType<typeof createServer>>;
+type Archive = { repository: string; version: string; id: number; file: string; bytes: Buffer };
+
+describe("GitHub Releases from a shared policy", () => {
+  let root: string;
+  let document: object;
+  let offline: boolean;
+  let rateLimited: boolean;
+  let now: number;
+  const apps = new Set<App>();
+  const archives: Archive[] = [];
+  const calls: URL[] = [];
+  let beforeDownload: ((archive: Archive) => Promise<void>) | undefined;
+
+  async function configure(extra = {}) {
+    await writeFile(path.join(root, "miopa.config.json"), JSON.stringify({ mode: "through", sharedPolicy, ...extra }));
+  }
+
+  function refresh(revision: number, settings: object) {
+    document = { schemaVersion: 1, revision, ...settings };
+    now += 60_000;
+  }
+
+  async function publish(version: string, repository = rule.repository, packageName = name) {
+    const cwd = await mkdtemp(path.join(root, "fixture-"));
+    await mkdir(path.join(cwd, "package"));
+    await writeFile(path.join(cwd, "package/package.json"), JSON.stringify({ name: packageName, version, description: repository }));
+    const file = path.join(cwd, "widget-" + version + ".tgz");
+    await create({ cwd, gzip: true, file }, ["package/package.json"]);
+    const entry = { repository, version, id: archives.length + 1, file, bytes: await readFile(file) };
+    archives.push(entry);
+    return entry;
+  }
+
+  async function start() {
+    const app = await createServer(await resolveStartCommandOptions([], root));
+    apps.add(app);
+    return app;
+  }
+
+  async function listed(app: App, versions: string[]) {
+    const response = await app.inject(metadata);
+    expect(response.statusCode, response.body).toBe(200);
+    const entries = response.json().versions;
+    expect(Object.keys(entries).sort()).toEqual(versions);
+    return (version: string) => new URL(entries[version].dist.tarball).pathname;
+  }
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "miopa-shared-releases-"));
+    now = Date.now();
+    offline = false;
+    rateLimited = false;
+    document = { schemaVersion: 1, revision: 1, ...mapping() };
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.spyOn(os, "homedir").mockReturnValue(root);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const key of Object.keys(process.env)) if (key.startsWith("MIOPA_")) vi.stubEnv(key, undefined);
+    vi.stubEnv("GH_TOKEN", "test-token");
+    vi.stubEnv("MIOPA_POLICY_CACHE_DIR", path.join(root, "policies"));
+    vi.stubEnv("MIOPA_RELEASE_CACHE_DIR", path.join(root, "releases"));
+    vi.stubGlobal("fetch", async (input: URL, init: RequestInit) => {
+      const url = new URL(input);
+      calls.push(url);
+      if (url.origin !== "https://api.github.com") throw new Error("Unexpected registry access");
+      if (offline) return new Response(null, { status: 503 });
+      if (url.pathname === "/repos/team/policy/contents/miopa.policy.json") return Response.json(document);
+      const [, repo, route] = /^\/repos\/([^/]+\/[^/]+)\/releases(.*)$/.exec(url.pathname) ?? [];
+      if (!repo) throw new Error("Unexpected GitHub request");
+      if (rateLimited) return new Response(null, { status: 429, headers: { "retry-after": "600" } });
+      const releases = archives.filter(entry => entry.repository === repo);
+      if (!route) return Response.json(releases.map(({ id, version }) => ({
+        id, tag_name: "v" + version, draft: false, prerelease: false
+      })));
+      const entry = releases.find(({ id }) => route === "/" + id + "/assets" || route === "/assets/" + id);
+      if (!entry) return new Response(null, { status: 404 });
+      const asset = { id: entry.id, name: path.basename(entry.file), state: "uploaded",
+        size: entry.bytes.length, digest: sha256(entry.bytes) };
+      if (route.endsWith("/assets")) return Response.json([asset]);
+      if (new Headers(init.headers).get("accept") !== "application/octet-stream") return Response.json(asset);
+      await beforeDownload?.(entry);
+      return new Response(new Uint8Array(entry.bytes));
+    });
+    await configure();
+  });
+
+  afterEach(async () => {
+    for (const app of apps) await app.close();
+    apps.clear();
+    archives.length = 0;
+    beforeDownload = undefined;
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    await rm(root, { recursive: true, force: true });
+    expect(calls.splice(0).filter(url => url.origin !== "https://api.github.com")).toEqual([]);
+  });
+
+  it("reserves the exact name, preserves explicit versions and explains the cached source without network access", async () => {
+    const kept = await publish("0.5.0");
+    await publish("1.0.0");
+    const current = await publish("1.1.0");
+    await publish("2.0.0");
+    document = { schemaVersion: 1, revision: 1, ...mapping({ keepVersions: ["0.5.0"] }) };
+    const app = await start();
+    const url = await listed(app, ["0.5.0", "1.1.0"]);
+    expect((await app.inject(url("0.5.0"))).rawPayload).toEqual(kept.bytes);
+    expect((await app.inject(url("1.1.0"))).rawPayload).toEqual(current.bytes);
+    expect((await app.inject(standard("2.0.0"))).statusCode).toBe(404);
+    const before = calls.length;
+    const result = await runExplain([name + "@1.1.0"], root);
+    expect(result.lines.join("\n")).toMatch(/Source\s+GitHub Releases/);
+    const denied = await runExplain([name + "@2.0.0"], root);
+    expect(denied.exitCode).toBe(1);
+    expect(denied.lines.join("\n")).toMatch(/BLOCK Version outside/);
+    expect(calls).toHaveLength(before);
+  });
+
+  it("applies the cached release source to offline checks and explicit metadata refresh", async () => {
+    await publish("1.0.0");
+    const app = await start();
+    await listed(app, ["1.0.0"]);
+    await writeFile(path.join(root, "package.json"), JSON.stringify({ name: "consumer", private: true }));
+    await writeFile(path.join(root, ".npmrc"), "registry=http://127.0.0.1:4873/\n");
+    await writeFile(path.join(root, "package-lock.json"), JSON.stringify({
+      lockfileVersion: 3, packages: {
+        ["node_modules/" + name]: { version: "1.0.0" },
+        ["node_modules/other/node_modules/" + name]: { version: "2.0.0" }
+      }
+    }));
+    const before = calls.length;
+    const result = await runCheck(["--offline", "--json", "--manager", "npm"], root);
+    expect(JSON.parse(result.lines[0])).toMatchObject({
+      policyRevision: 1, exitCode: 1, packages: [
+        { source: "github", version: "1.0.0", status: "PASS" },
+        { source: "github", version: "2.0.0", status: "BLOCK" }
+      ]
+    });
+    expect(calls).toHaveLength(before);
+    expect(await runRefresh([name], root)).toEqual([{ name, versions: 1, archives: 0 }]);
+    expect(calls.slice(before).every(url => url.pathname.startsWith("/repos/team/packages/releases"))).toBe(true);
+  });
+
+  it("keeps the workstation's retention limit across restarts without dropping shared exceptions", async () => {
+    await publish("0.5.0");
+    await publish("1.0.0");
+    document = { schemaVersion: 1, revision: 1, ...mapping({ keepVersions: ["0.5.0"] }) };
+    const first = await start();
+    const old = (await listed(first, ["0.5.0", "1.0.0"]))("1.0.0");
+    await first.close();
+    apps.delete(first);
+    await publish("1.1.0");
+    const second = await start();
+    await listed(second, ["0.5.0", "1.1.0"]);
+    expect((await second.inject(old)).statusCode).toBe(404);
+  });
+
+  it.each(["workstation", "shared"])("keeps the original %s startup snapshot when another mapping changes", async origin => {
+    const stable = origin === "shared" ? mapping() : { githubReleases: {} };
+    if (origin === "workstation") await configure(mapping());
+    document = { schemaVersion: 1, revision: 1, ...reservation, ...stable };
+    const first = await publish("1.0.0");
+    const app = await start();
+    const url = (await listed(app, ["1.0.0"]))("1.0.0");
+    await publish("1.1.0");
+    const before = calls.length;
+    refresh(2, { ...reservation, githubReleases: {
+      ...stable.githubReleases, other: { ...rule, repository: "team/other" }
+    } });
+    expect((await app.inject("/other")).statusCode).toBe(404);
+    await listed(app, ["1.0.0"]);
+    refresh(3, { ...reservation, ...stable });
+    expect((await app.inject(url)).rawPayload).toEqual(first.bytes);
+    await listed(app, ["1.0.0"]);
+    expect(calls.slice(before).some(url => url.pathname.startsWith("/repos/team/packages/"))).toBe(false);
+  });
+
+  it.each([false, true])("retires one source from a shared connection (onDemand=%s)", async onDemand => {
+    const kept = await publish("1.0.0");
+    await publish("1.0.0", "team/other", "other");
+    const packageSources = { ...reservation.packageSources, other: "local" };
+    document = { schemaVersion: 1, revision: 1, packageSources, githubReleases: {
+      [name]: rule, other: { ...rule, repository: "team/other", onDemand }
+    } };
+    const app = await start();
+    const url = (await listed(app, ["1.0.0"]))("1.0.0");
+    const other = await app.inject("/other");
+    expect(other.statusCode).toBe(200);
+    const removed = new URL(other.json().versions["1.0.0"].dist.tarball).pathname;
+    refresh(2, { packageSources, ...mapping() });
+    expect((await app.inject(removed)).statusCode).toBe(404);
+    expect((await app.inject("/other")).statusCode).toBe(404);
+    expect((await app.inject(url)).rawPayload).toEqual(kept.bytes);
+  });
+
+  it("honors Retry-After across removal and re-addition of all shared release mappings", async () => {
+    await publish("1.0.0");
+    rateLimited = true;
+    const app = await start();
+    rateLimited = false;
+    const requests = () => calls.filter(url => url.pathname.includes("/releases")).length;
+    expect(requests()).toBe(1);
+    refresh(2, reservation);
+    expect((await app.inject(metadata)).statusCode).toBe(404);
+    refresh(3, mapping());
+    expect((await app.inject(metadata)).statusCode).toBe(404);
+    expect(requests()).toBe(1);
+    now += 600_000;
+    refresh(4, mapping({ onDemand: true }));
+    await listed(app, ["1.0.0"]);
+    expect(requests()).toBeGreaterThan(1);
+  });
+
+  it("does not resynchronize unchanged mappings for an unrelated policy revision", async () => {
+    await publish("1.0.0");
+    const app = await start();
+    const before = calls.length;
+    refresh(2, { ...mapping(), security: { denylist: { [name]: "*" } } });
+    await listed(app, ["1.0.0"]);
+    expect(calls.slice(before).map(url => url.pathname)).toEqual(["/repos/team/policy/contents/miopa.policy.json"]);
+  });
+
+  it("suspends on a failed release cache swap and closes the unused OSV handle", async () => {
+    document = { schemaVersion: 1, revision: 1, ...reservation };
+    await publish("1.0.0");
+    const app = await start();
+    const close = vi.fn();
+    vi.spyOn(osv, "openOsvStore").mockResolvedValueOnce({ find: () => undefined, close });
+    vi.stubEnv("MIOPA_RELEASE_CACHE_DIR", "relative-path");
+    refresh(2, { ...mapping(), security: { malware: { enabled: true } } });
+    expect((await app.inject(metadata)).json().code).toBe("MIOPA_POLICY_UNAVAILABLE");
+    expect(close).toHaveBeenCalledOnce();
+    vi.stubEnv("MIOPA_RELEASE_CACHE_DIR", path.join(root, "releases"));
+    refresh(3, mapping());
+    await listed(app, ["1.0.0"]);
+  });
+
+  it("keeps shared packages local under an npm scope configured for another registry", async () => {
+    await writeFile(path.join(root, ".npmrc"), "@team:registry=https://registry.example.org/\n");
+    await publish("1.0.0");
+    const app = await start();
+    await listed(app, ["1.0.0"]);
+    expect((await app.inject(standard("2.0.0"))).statusCode).toBe(404);
+  });
+
+  it("never falls back for a missing shared package, including direct tarball requests", async () => {
+    const app = await start();
+    expect((await app.inject(metadata)).statusCode).toBe(404);
+    expect((await app.inject(standard("1.0.0"))).statusCode).toBe(404);
+  });
+
+  it("activates, replaces and removes a release source without serving obsolete URLs", async () => {
+    const first = await publish("1.0.0");
+    const other = await publish("1.0.0", "team/other");
+    document = { schemaVersion: 1, revision: 1, ...reservation };
+    const app = await start();
+    expect((await app.inject(metadata)).statusCode).toBe(404);
+    refresh(2, { ...reservation, ...mapping() });
+    const oldUrl = (await listed(app, ["1.0.0"]))("1.0.0");
+    expect((await app.inject(oldUrl)).rawPayload).toEqual(first.bytes);
+    refresh(3, { ...reservation, ...mapping({ repository: other.repository }) });
+    expect((await app.inject(oldUrl)).statusCode).toBe(404);
+    const newUrl = (await listed(app, ["1.0.0"]))("1.0.0");
+    expect((await app.inject(newUrl)).rawPayload).toEqual(other.bytes);
+    refresh(4, reservation);
+    expect((await app.inject(newUrl)).statusCode).toBe(404);
+    expect((await app.inject(metadata)).statusCode).toBe(404);
+  });
+
+  it("limits direct downloads and retained entries to the current version range", async () => {
+    await publish("1.0.0");
+    await publish("1.1.0");
+    const next = await publish("2.0.0");
+    document = { schemaVersion: 1, revision: 1, ...mapping({ onDemand: true }) };
+    const app = await start();
+    expect((await app.inject(standard("1.0.0"))).statusCode).toBe(200);
+    const oldUrl = (await listed(app, ["1.0.0", "1.1.0"]))("1.0.0");
+    refresh(2, mapping({ onDemand: true, versionRange: "2.x" }));
+    expect((await app.inject(oldUrl)).statusCode).toBe(404);
+    expect((await app.inject(standard("1.1.0"))).statusCode).toBe(404);
+    expect((await app.inject(standard("2.0.0"))).rawPayload).toEqual(next.bytes);
+    await listed(app, ["2.0.0"]);
+  });
+
+  it("keeps the previous release cache open only for requests already using it", async () => {
+    const older = await publish("1.0.0");
+    await publish("1.1.0");
+    document = { schemaVersion: 1, revision: 1, ...mapping({ onDemand: true }) };
+    const app = await start();
+    let resume!: () => void;
+    const waiting = new Promise<void>(resolve => { resume = resolve; });
+    const download = vi.fn(async () => waiting);
+    beforeDownload = download;
+    const request = app.inject(standard("1.0.0")).then(response => response);
+    try {
+      await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+      refresh(2, reservation);
+      expect((await app.inject(standard("1.0.0"))).statusCode).toBe(404);
+    } finally { resume(); }
+    expect((await request).rawPayload).toEqual(older.bytes);
+    expect((await app.inject(metadata)).statusCode).toBe(404);
+  });
+
+  it("serves a verified offline snapshot only until expiry and recovers from an invalid update", async () => {
+    const archive = await publish("1.0.0");
+    const app = await start();
+    const url = (await listed(app, ["1.0.0"]))("1.0.0");
+    await app.close();
+    apps.delete(app);
+    offline = true;
+    now += 60_000;
+    const cached = await start();
+    expect((await cached.inject(url)).rawPayload).toEqual(archive.bytes);
+    now += 59 * 60_000;
+    expect((await cached.inject(url)).json().code).toBe("MIOPA_POLICY_UNAVAILABLE");
+    offline = false;
+    refresh(2, mapping({ keepLatest: 7 }));
+    expect((await cached.inject(metadata)).json().code).toBe("MIOPA_POLICY_UNAVAILABLE");
+    refresh(3, mapping());
+    expect((await cached.inject(url)).rawPayload).toEqual(archive.bytes);
+  });
+
+  it("rejects importing even a different version of a shared name from the cached policy", async () => {
+    const manual = await publish("2.0.0");
+    await runUpdatePolicy([], root);
+    const before = calls.length;
+    await expect(runImport([manual.file], root)).rejects.toThrow(/shared|github|conflict/i);
+    expect(calls).toHaveLength(before);
+  });
+
+  it.each(["import", "directory", "repository"])("rejects an existing %s override at startup", async source => {
+    const manual = await publish("2.0.0");
+    if (source === "import") {
+      await configure({ sharedPolicy: undefined });
+      await runImport([manual.file], root);
+      await configure();
+    } else if (source === "directory") {
+      await configure({ localDir: path.dirname(manual.file) });
+    } else {
+      await configure(mapping({ repository: "team/unapproved" }));
+    }
+    await expect(start()).rejects.toThrow(/shared|github|conflict/i);
+  });
+
+  it("suspends delivery on a new conflict with a loose archive and resumes once the conflict is resolved", async () => {
+    const manual = await publish("2.0.0");
+    await configure({ localDir: path.dirname(manual.file) });
+    document = { schemaVersion: 1, revision: 1, ...reservation };
+    const app = await start();
+    const url = (await listed(app, ["2.0.0"]))("2.0.0");
+    refresh(2, mapping());
+    expect((await app.inject(url)).json().code).toBe("MIOPA_POLICY_UNAVAILABLE");
+    refresh(3, reservation);
+    expect((await app.inject(url)).rawPayload).toEqual(manual.bytes);
+  });
+});

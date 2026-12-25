@@ -2,7 +2,7 @@ import type { SecurityOptions, SecurityPolicy } from "./security-policy";
 import type { OsvStore } from "./osv-store";
 import type { LocalPackages } from "./local-packages";
 import type { GitHubReleaseRule } from "./github-release-policy";
-import type { ReleaseResolver } from "./release-on-demand";
+import type { SyncedReleases } from "./release-sync";
 import type { PackageSources } from "./package-sources";
 
 export type MiopaMode = "record" | "enforce" | "through";
@@ -113,10 +113,10 @@ export type RuntimeContext = {
   security?: SecurityPolicy;
   osv?: OsvStore;
   rules: import("./registry-rules").RegistryRules;
-  releaseCache?: { close(): Promise<void>; resolvers: ReadonlyMap<string, ReleaseResolver> };
+  releaseCache: SyncedReleases;
   localPackages: LocalPackages;
   packageSources: PackageSources;
-  reassign(sources: StartCommandOptions["packageSources"]): PackageSources;
+  reassign(sources: StartCommandOptions["packageSources"], releaseNames: Iterable<string>): PackageSources;
   logger: {
     log(event: AuditEvent): void;
     close(): Promise<void>;

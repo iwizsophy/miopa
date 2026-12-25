@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { githubToken, GitHubReleases, GitHubSession } from "./github-releases";
-import { retainedVersions, selectReleases, type ReleasePolicy } from "./github-release-policy";
+import { releaseSettings, retainedVersions, selectReleases, type ReleasePolicy } from "./github-release-policy";
 import { readRegularFile, type LocalPackages } from "./local-packages";
 import { cachedArchive } from "./release-archive";
 import { ReleaseResolver } from "./release-on-demand";
@@ -50,14 +51,59 @@ async function refresh(rule: ReleasePolicy, client: GitHubReleases, cache: Relea
   cache.commit(rule, verified, { guard: catalog.validation.assertCurrent });
 }
 
-export async function syncGitHubReleases(options: StartCommandOptions, rules: ReadonlyMap<string, ReleasePolicy>, local: LocalPackages) {
-  if (!rules.size) return;
+type Source = {
+  settings: ReturnType<typeof releaseSettings>;
+  resolver: ReleaseResolver;
+  owners: number;
+  retire(): Promise<void>;
+};
+
+export type SyncedReleases = {
+  session: GitHubSession;
+  sources: ReadonlyMap<string, Source>;
+  get(name: string): ReleaseResolver | undefined;
+  close(): Promise<void>;
+};
+
+// Share unchanged resolvers across immutable routing snapshots. In particular,
+// unrelated policy edits must not discover new startup-only releases or
+// reset the credential's Retry-After deadline, even across an empty mapping.
+export async function syncGitHubReleases(
+  options: StartCommandOptions, rules: ReadonlyMap<string, ReleasePolicy>, local: LocalPackages, previous?: SyncedReleases
+): Promise<SyncedReleases> {
+  const session = previous?.session ?? new GitHubSession();
+  const sources = new Map<string, Source>();
+  const changed: ReleasePolicy[] = [];
+  for (const [name, rule] of rules) {
+    const source = previous?.sources.get(name);
+    if (source && isDeepStrictEqual(source.settings, releaseSettings(rule))) sources.set(name, source);
+    else changed.push(rule);
+  }
+
+  // Do not take ownership of old resources until the new batch is ready.
+  if (changed.length) await loadBatch(options, changed, local, session, sources);
+  for (const source of sources.values()) source.owners++;
+  return {
+    session, sources,
+    get: name => sources.get(name)?.resolver,
+    async close() {
+      const retiring = [...sources.values()].filter(source => --source.owners === 0);
+      sources.clear();
+      await Promise.all(retiring.map(source => source.retire()));
+    }
+  };
+}
+
+// Sources opened together share a SQLite connection and a single sweep.
+async function loadBatch(
+  options: StartCommandOptions, rules: ReleasePolicy[], local: LocalPackages,
+  session: GitHubSession, sources: Map<string, Source>
+) {
   const cache = await ReleaseCache.open(options);
   try {
-    for (const rule of rules.values()) cache.activate(rule);
-    const session = new GitHubSession();
+    for (const rule of rules) cache.activate(rule);
     const client = new GitHubReleases(await githubToken(), session);
-    for (const rule of rules.values()) {
+    for (const rule of rules) {
       await checkLocalHistory(rule, cache, local);
       try {
         await refresh(rule, client, cache, local);
@@ -68,9 +114,9 @@ export async function syncGitHubReleases(options: StartCommandOptions, rules: Re
         cache.clearStaging();
       }
     }
-    cache.beginServing([...rules.values()]);
+    cache.beginServing(rules);
     const resolvers = new Map<string, ReleaseResolver>();
-    for (const rule of rules.values()) {
+    for (const rule of rules) {
       await checkLocalHistory(rule, cache, local);
       const resolver = new ReleaseResolver(rule, cache, local, session);
       resolvers.set(rule.name, resolver);
@@ -84,10 +130,12 @@ export async function syncGitHubReleases(options: StartCommandOptions, rules: Re
     // the exact deadline, including after sleep. Never overlap background runs.
     let background: Promise<void> | undefined;
     async function sweep() {
-      const pending = [...resolvers.values()].filter(resolver => resolver.due());
+      const pending = [...resolvers.entries()].filter(([, resolver]) => resolver.due());
       if (!pending.length) return;
       const client = new GitHubReleases(await githubToken(), session);
-      for (const resolver of pending) await resolver.revalidate(client);
+      for (const [name, resolver] of pending) {
+        if (resolvers.has(name)) await resolver.revalidate(client);
+      }
     }
     const timer = setInterval(() => {
       background ??= sweep().catch(error => {
@@ -95,9 +143,19 @@ export async function syncGitHubReleases(options: StartCommandOptions, rules: Re
       }).finally(() => { background = undefined; });
     }, 60_000);
     timer.unref();
-    return { resolvers, close: async () => {
-      clearInterval(timer);
-      try { await background; } finally { cache.close(); }
-    } };
+    for (const rule of rules) {
+      sources.set(rule.name, {
+        settings: releaseSettings(rule), resolver: resolvers.get(rule.name)!, owners: 0,
+        async retire() {
+          resolvers.delete(rule.name);
+          if (resolvers.size) {
+            cache.dropSnapshot(rule);
+            return;
+          }
+          clearInterval(timer);
+          try { await background; } finally { cache.close(); }
+        }
+      });
+    }
   } catch (error) { cache.close(); throw error; }
 }

@@ -2,6 +2,15 @@
 
 [日本語](#日本語)
 
+## 0.6.0
+
+Miopa can now share GitHub Releases settings across developer machines and CI. Policy owners can also check how a proposed change affects an application's locked dependencies before merging it.
+
+- Add `githubReleases` to `miopa.policy.json` to choose the repository, asset pattern and versions for each package. Miopa synchronizes only new or changed mappings on policy refresh. Set `sharedPolicy.keepLatest` locally to choose how many recent versions to keep per package (default 3). Shared `keepVersions` entries are retained separately.
+- Run `miopa policy validate` to check the candidate file and `miopa policy diff --base origin/main` to compare it with a local Git commit. Add `--lockfile` with an npm or pnpm lockfile to see which decisions would change. Both commands work offline. The comparison returns `0` for no findings, `1` for changes that need review and `2` if it cannot complete.
+
+**Before upgrading**, check that shared allowlist keys are valid lowercase registry package names. Resolve any name collisions and increase `revision` if you edit the policy. Upgrade all clients and CI runners before adding `githubReleases`. Older clients reject the new field. Remove conflicting local rules and manual archives before switching to shared delivery. Keep a `local` reservation in `packageSources` to prevent registry lookups after removing a mapping. See the [policy guide](./POLICY.md).
+
 ## 0.5.0
 
 Miopa can now verify registry archives against hashes you approve and share security rules across developer machines and CI. Both features are optional.
@@ -65,6 +74,15 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 0.6.0
+
+開発者の端末と CI で GitHub Releases の配布設定を共有できるようになりました。共有ポリシーを変更するときは、アプリケーションが使うパッケージへの影響をマージ前に確認できます。
+
+- `miopa.policy.json` の `githubReleases` で、パッケージごとにリポジトリ、ファイル名のパターン、取得するバージョンを指定します。Miopa は定期更新の際に、新しく追加したパッケージと配布設定を変更したパッケージだけを同期します。新しい順に何件残すかは各端末の `sharedPolicy.keepLatest` で指定します。既定値はパッケージごとに3件です。共有ポリシーの `keepVersions` に該当するバージョンは別に残します。
+- `miopa policy validate` で変更後のファイルを検査し、`miopa policy diff --base origin/main` でローカルの Git コミットと比較できます。`--lockfile` に npm または pnpm のロックファイルを指定すると、判定が変わる依存パッケージが分かります。どちらのコマンドもオフラインで使えます。比較結果に指摘がない場合の終了コードは `0`、確認が必要な変更がある場合は `1`、比較できない場合は `2` です。
+
+**更新前の確認**　共有の許可リストでは、レジストリで使える小文字のパッケージ名をキーにしてください。名前を修正するときは、ほかのキーと重複しないことを確認し、`revision` を増やしてください。旧版は `githubReleases` を含む共有ポリシーを拒否します。配布設定を共有する前に、すべての端末と CI で Miopa を更新してください。端末に同じパッケージの手動登録や配布設定がある場合は、先に重複を解消してください。配布終了後も外部のレジストリへの問い合わせを防ぐには、`packageSources` に `local` の指定を残してください。詳しくは[共有ポリシーの手引き（英語）](./POLICY.md)を参照してください。
 
 ### 0.5.0
 

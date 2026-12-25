@@ -49,10 +49,17 @@ export function releasePolicies(input: unknown): Map<string, ReleasePolicy> {
       throw new Error("offlineGraceHours must be an integer from 0 to 72 for " + key);
     }
     const matchesAsset = picomatch(assetPattern, { windows: false, nocase: false, nonegate: true });
-    rules.set(name, { name, repository: repository.toLowerCase(), assetPattern, versionRange, keepLatest, keepVersions, onDemand,
-      revalidateIntervalMinutes, offlineGraceHours, matchesAsset });
+    rules.set(name, { name, repository: repository.toLowerCase(), assetPattern, versionRange, keepLatest,
+      // Retention and policy comparisons must agree across processes.
+      keepVersions: [...new Set<string>(keepVersions)].sort(), onDemand, revalidateIntervalMinutes, offlineGraceHours, matchesAsset });
   }
   return rules;
+}
+
+// Ignore the freshly compiled matcher
+// when deciding whether to restart a source or report a configuration change.
+export function releaseSettings({ matchesAsset, ...rule }: ReleasePolicy) {
+  return rule;
 }
 
 export function protectedVersion(rule: ReleasePolicy, version: string): boolean {

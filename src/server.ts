@@ -1,6 +1,5 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { createHash, randomUUID } from "node:crypto";
-import path from "node:path";
 import semver from "semver";
 
 import { managedRuntime } from "./policy-runtime";
@@ -10,7 +9,7 @@ import { checkVersion, publicNpm, securityPolicy, type SecurityBlock } from "./s
 import { registryMetadata } from "./registry-metadata";
 import { openOsvStore } from "./osv-store";
 import { AuditLogger, NoopAuditLogger } from "./logger";
-import { loadLocalPackages, localTarballMarker, readRegularFile, type LocalArchive } from "./local-packages";
+import { localTarballMarker, readRegularFile, type LocalArchive } from "./local-packages";
 import { syncGitHubReleases } from "./release-sync";
 import {
   fetchFromAssignedRegistry, hasInvalidArchiveMarker, loadRegistryRouting, matchPackageSource, packageNameForRouting,
@@ -786,7 +785,7 @@ async function handleMetadataRequest(
 async function sendLocalMetadata(
   request: FastifyRequest, reply: FastifyReply, runtime: RuntimeContext, requestId: string, packageName: string
 ): Promise<void> {
-  const releases = runtime.releaseCache?.resolvers.get(packageName);
+  const releases = runtime.releaseCache.get(packageName);
   const archives = releases ? await releases.metadata() : runtime.localPackages.byName.get(packageName);
   const audit = {
     mode: runtime.mode, package: packageName, requestId, requestPath: getRequestPath(request),
@@ -816,7 +815,7 @@ async function sendLocalTarball(
 ): Promise<void> {
   const suffix = pathname.slice(pathname.indexOf("/-/"));
   const archive = runtime.localPackages.byPath.get(`/${packageName}${suffix}`) ??
-    await runtime.releaseCache?.resolvers.get(packageName)?.tarball(suffix);
+    await runtime.releaseCache.get(packageName)?.tarball(suffix);
   const audit = {
     mode: runtime.mode,
     package: packageName,
@@ -1125,15 +1124,14 @@ async function buildRuntime(options: EffectiveOptions): Promise<RuntimeContext> 
   const security = securityPolicy(options.security);
   const rules = await registryRules(options);
 
-  const { npmConfig, packageSources, reassign, imports, importDirectory, releases } = await loadRegistryRouting(options);
-  const localPackages = await loadLocalPackages(options.localDir && path.resolve(options.cwd, options.localDir),
-    { directory: importDirectory, archives: imports });
+  const { npmConfig, packageSources, reassign, loadArchives, releases } = await loadRegistryRouting(options);
+  const localPackages = await loadArchives();
   const releaseCache = await syncGitHubReleases(options, releases, localPackages);
   let osv;
   try {
     if (security?.malware) osv = await openOsvStore(security.malware);
   } catch (error) {
-    await releaseCache?.close();
+    await releaseCache.close();
     throw error;
   }
   return {

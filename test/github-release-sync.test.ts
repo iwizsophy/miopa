@@ -582,6 +582,23 @@ describe("startup GitHub release sync", () => {
     } finally { cache.close(); }
   });
 
+  it("still caches downloads when a second server reorders equivalent keep rules", async () => {
+    const settings = { ...rule, onDemand: true };
+    const original = releasePolicies({ [name]: settings }).get(name)!;
+    const reordered = releasePolicies({ [name]: { ...settings, keepVersions: ["0.4.2", "0.5.x", "0.4.2"] } }).get(name)!;
+    const options = await resolveStartCommandOptions([], gate);
+    const first = await ReleaseCache.open(options);
+    const second = await ReleaseCache.open(options);
+    const bytes = Buffer.from("one");
+    const digest = sha256(bytes);
+    try {
+      first.activate(original);
+      second.activate(reordered);
+      first.commitDownload(original, new Map([["1.0.0", digest]]), "1.0.0", digest, bytes, undefined, () => {});
+      expect(second.bytes(sourceKey(reordered), "1.0.0")).toEqual(bytes);
+    } finally { second.close(); first.close(); }
+  });
+
   it("rechecks the retained set under the write lock when another startup publishes a version", async () => {
     const policy = releasePolicies({ [name]: { ...rule, keepLatest: 2 } }).get(name)!;
     const options = await resolveStartCommandOptions([], gate);

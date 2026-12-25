@@ -269,5 +269,13 @@ export class ReleaseCache {
       this.frozen.add(key);
     }
   }
+
+  // A retired package may share its connection with other active sources.
+  // Release its temporary startup snapshot without touching persisted history.
+  dropSnapshot(rule: ReleasePolicy): void {
+    const key = sourceKey(rule);
+    if (this.frozen.delete(key)) this.db.prepare("DELETE FROM snapshot WHERE source = ?").run(key);
+  }
+
   close(): void { this.db.close(); }
 }

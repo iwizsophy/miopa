@@ -6,13 +6,14 @@ export type SharedPolicySource = {
   ref?: string;
   refreshMinutes?: number;
   maxAgeHours?: number;
+  keepLatest?: number;
 };
 
 export const maxPolicyBytes = 1024 * 1024;
 
 export function policySource(source: SharedPolicySource) {
   if (!source || typeof source !== "object" || Array.isArray(source) ||
-      Object.keys(source).some(key => !["repository", "path", "ref", "refreshMinutes", "maxAgeHours"].includes(key))) {
+      Object.keys(source).some(key => !["repository", "path", "ref", "refreshMinutes", "maxAgeHours", "keepLatest"].includes(key))) {
     throw new Error("Invalid sharedPolicy settings.");
   }
   const { repository, path = "miopa.policy.json", ref, refreshMinutes = 5, maxAgeHours = 24 } = source;
@@ -26,7 +27,11 @@ export function policySource(source: SharedPolicySource) {
       !Number.isInteger(maxAgeHours) || maxAgeHours < 1 || maxAgeHours > 72) {
     throw new Error("sharedPolicy requires refreshMinutes 1–60 and maxAgeHours 1–72.");
   }
-  return { repository: repository.toLowerCase(), path, ref, refreshMinutes, maxAgeHours };
+  const { keepLatest } = source;
+  if (keepLatest !== undefined && (!Number.isSafeInteger(keepLatest) || keepLatest < 1)) {
+    throw new Error("sharedPolicy.keepLatest must be a positive integer.");
+  }
+  return { repository: repository.toLowerCase(), path, ref, refreshMinutes, maxAgeHours, keepLatest };
 }
 
 export class PolicyOffline extends Error {

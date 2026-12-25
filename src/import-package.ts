@@ -23,6 +23,9 @@ export async function runImport(args: string[], cwd: string) {
   const bytes = await readRegularFile(file);
   const { manifest, integrity } = await inspectArchive(file, bytes);
   const { name, version } = manifest;
+  if (options.sharedReleaseNames?.has(name)) {
+    throw new Error("Cannot import a package managed by a shared GitHub release: " + name);
+  }
   const registration = { name, version, integrity };
   const { npmConfig, packageSources, importDirectory, imports, releases } = await loadRegistryRouting(options);
   assertLocalAssignment(packageSources, npmConfig, name);
