@@ -25,7 +25,7 @@ Validate a proposed file before merging it. Compare revisions against the base c
 
 ### Retiring internal names
 
-GitHub release mappings and `local` package sources reserve names. Keep a portable record of retired names in the policy so that a new workstation also knows about them. The workstation keeps its previous reservations when a later document omits them. Only an explicit `unreserve` entry may release a reservation. A scope and an exact name are separate reservations. An unavailable GitHub source never authorizes a registry fallback.
+GitHub release mappings and `local` package sources reserve names. Keep a portable record of retired names in the policy so that a new workstation also knows about them. The workstation keeps its previous reservations when a later document omits them. Only an explicit `unreserve` entry may release a reservation. A scope and an exact name are separate reservations. An unavailable GitHub source never authorizes a registry fallback. A successful startup also reserves exact names from `--local-dir` on that workstation. Removing the directory setting does not clear them. Remove the files before using `unreserve` locally. A shared policy cannot release a workstation reservation.
 
 Run `miopa policy retire @team/widget --file miopa.policy.json > next.policy.json` to prepare the next revision. The default input is `miopa.policy.json`. Use a different output file and write UTF-8 without a BOM. The command requires an existing mapping, increments the revision and adds an exact `local` reservation. It does not update GitHub, modify the input or remove manual copies. Validate the output, review the diff and merge the change through your usual process.
 
@@ -128,6 +128,21 @@ Use the same release settings as in the [local guide](./README.md#sync-npm-packa
 - Names are case-insensitive. A shared mapping selects GitHub even if the workstation's npm scope points elsewhere. A conflicting registry assignment in `packageSources`, a local release rule for the same name, a loose archive or a manual import of any version prevents activation. New imports for that name are rejected.
 - On policy refresh the server synchronizes only new or changed mappings, then switches the release catalog and rules together. Reordering or repeating `keepVersions` entries has no effect. An unchanged mapping with `onDemand` disabled picks up new versions on restart. GitHub retry deadlines survive changes to the mappings. Requests already in progress retain their original handles. If synchronization cannot reach GitHub, the existing release availability and offline limits still apply. No matching release means no fallback to a registry.
 - [Retire the mapping](#retiring-internal-names) with an exact `local` entry to protect both existing and new clients. Cached bytes alone never assign a package to GitHub.
+
+### Generate a mapping
+
+```sh
+miopa policy add github company/framework-core --version-range "2.x" --package @framework/core --asset-pattern "core-*.tgz" --file miopa.policy.json > next.policy.json
+miopa policy validate --file next.policy.json
+```
+
+Use a trusted repository with a published stable release. The command reads the latest matching tag and the asset list, then checks the metadata size and SHA-256 before reading its manifest. It compares the archive name, size, GitHub digest and version with the metadata. It does not download the archive. Use `release verify` to check the actual files. The package name comes from metadata. The optional `--package` asserts the expected name.
+
+One archive must match. Without `--asset-pattern`, a filename such as `core-2.1.0.tgz` becomes `core-*.tgz`. A simple fixed name such as `core.tgz` stays literal. For other filenames provide an explicit pattern. The generated rule uses `onDemand: true`. Existing mappings, conflicting registry assignments and explicit releases of that name are rejected. Inspect the resulting policy before adopting it, especially the selected repository and pattern. Use `doctor --check-github` after rollout to check workstation-specific conflicts.
+
+When another mapping uses the same repository, Miopa checks asset listings for the stable versions covered by both rules, including versions retained by `keepVersions`. Duplicate tags, multiple matches for one pattern or multiple mappings selecting the same archive stop generation. Older archives and metadata files are never downloaded during this check.
+
+Omit `--file` to read `miopa.policy.json` or start revision 1 if it is missing. An existing policy must be valid and remain unexpired through generation. The proposal increments its revision. Exit code 0 emits the complete candidate on standard output. Exit code 2 reports a failure on standard error and leaves standard output empty. Redirect to a different file. The command never edits or publishes the source policy. `--keep-latest 5` only prints a workstation hint on standard error. Merge the field into `sharedPolicy` on each workstation if the same retention count should apply to all shared mappings.
 
 ## Review a policy change
 

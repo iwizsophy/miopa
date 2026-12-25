@@ -67,7 +67,7 @@ export async function runDoctor(args: string[], cwd: string): Promise<{ lines: s
     else if (source instanceof URL) policy = source.href;
     else {
       const upstream = resolveRegistryForPackage(npmConfig, name);
-      policy = registryUrl(upstream.href).href + (options.localDir ? " (local archives may also apply)" : "");
+      policy = registryUrl(upstream.href).href;
     }
     const message = `${label}: client ${registry.href}; gate policy ${selector ?? "(unassigned)"} -> ${policy}`;
     if (!throughGate(registry)) findings.add(`${conditional ? "REVIEW" : "BYPASS"} ${message}`);

@@ -138,18 +138,21 @@ describe("miopa explain", () => {
     expect(openReader).not.toHaveBeenCalled();
   });
 
-  it("uses a loose archive only for its exact version and skips pending imports beneath --local-dir", async () => {
+  it("reserves every version of a loose name and skips pending imports beneath --local-dir", async () => {
     await configure({ security });
     const pending = path.join(cwd, "miopa.config.json.imports", ".pending-test");
     await mkdir(pending, { recursive: true });
     await mkdir(path.join(cwd, "package"));
     for (const [version, target] of [["1.0.0", cwd], ["2.0.0", pending]]) {
-      await save("package/package.json", { name: "pkg", version });
+      await save("package/package.json", { name: target === cwd ? "pkg" : "pending", version });
       await create({ cwd, file: path.join(target, "archive.tgz"), gzip: true }, ["package/package.json"]);
     }
     const present = await explain("pkg@1.0.0", 0, "--local-dir", ".");
     expect(present("Source")).toBe("local");
-    const hidden = await explain("pkg@2.0.0", 1, "--local-dir", ".");
+    const missing = await explain("pkg@2.0.0", 0, "--local-dir", ".");
+    expect(missing("Source")).toBe("local");
+    await configure({ security: { denylist: { pending: "*" } } });
+    const hidden = await explain("pending@2.0.0", 1, "--local-dir", ".");
     expect(hidden("Source")).toBe("https://registry.npmjs.org");
     expect(hidden("Denylist")).toContain("BLOCK");
     expect(openReader).not.toHaveBeenCalled();

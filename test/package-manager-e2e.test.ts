@@ -346,6 +346,7 @@ describe.sequential("package manager compatibility e2e", () => {
   const cleanupPaths: string[] = [];
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     while (cleanupPaths.length > 0) {
       const target = cleanupPaths.pop();
       if (!target) {
@@ -362,6 +363,7 @@ describe.sequential("package manager compatibility e2e", () => {
   it("installs a three-source dependency tree through one client registry", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "miopa-three-sources-"));
     cleanupPaths.push(root);
+    vi.stubEnv("MIOPA_POLICY_CACHE_DIR", path.join(root, "policies"));
     const local = "@team/bootstrap";
     const internal = "internal-widget";
     const scoped = "@team/helper";
@@ -370,8 +372,6 @@ describe.sequential("package manager compatibility e2e", () => {
     await mkdir(vendor);
     const tool = await createPackedPackage(root, local, "1.0.0", { [internal]: "^1", [external]: "1.0.0" });
     await writeFile(path.join(vendor, "bootstrap.tgz"), tool.tarballBuffer);
-    const overlapping = await createPackedPackage(root, internal, "2.0.0");
-    await writeFile(path.join(vendor, "other.tgz"), overlapping.tarballBuffer);
 
     const publicRepo = await createFixtureRegistry(root, [{ name: external, versions: ["1.0.0"] }]);
     const privateRepo = await createFixtureRegistry(root, [
@@ -500,6 +500,7 @@ describe.sequential("package manager compatibility e2e", () => {
   it("installs local and upstream packages together without a consumer lockfile", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "miopa-local-e2e-"));
     cleanupPaths.push(root);
+    vi.stubEnv("MIOPA_POLICY_CACHE_DIR", path.join(root, "policies"));
     const folder = path.join(root, "vendor", "nested");
     await mkdir(folder, { recursive: true });
     const leaf = "miopa-fixture-leaf";
@@ -507,7 +508,9 @@ describe.sequential("package manager compatibility e2e", () => {
       const packed = await createPackedPackage(root, "@team/sample", version, { [leaf]: "1.0.0" });
       await writeFile(path.join(folder, `renamed-${version}.tgz`), packed.tarballBuffer);
     }
-    const registry = await createFixtureRegistry(root, [{ name: leaf }]);
+    const registry = await createFixtureRegistry(root, [
+      { name: leaf }, { name: "@team/sample", versions: ["99.0.0"] }
+    ]);
     const allowlist = path.join(root, "miopa.allowlist.json");
     await writeFile(allowlist, JSON.stringify({
       packages: { [leaf]: { manual: [{ kind: "pin", value: "1.0.0" }], generated: [] } }
@@ -533,6 +536,10 @@ describe.sequential("package manager compatibility e2e", () => {
           expect(local.result.code, local.result.stderr).toBe(0);
           expect(await readInstalledVersion(local.cwd, "@team/sample")).toBe(mode === "enforce" ? "1.0.0" : "1.1.0");
           expect(await readInstalledVersion(local.cwd, leaf)).toBe("1.0.0");
+          const missing = await install("@team/sample@99.0.0");
+          expect(missing.result.code).not.toBe(0);
+          expect(missing.result.stderr).toContain("ETARGET");
+          expect(registry.requests.map(decodeURIComponent).some(url => url.includes("@team/sample"))).toBe(false);
           const other = await install(`${leaf}@2.0.0`);
           if (mode === "enforce") {
             expect(other.result.code).not.toBe(0);
@@ -642,18 +649,24 @@ describe.sequential("package manager compatibility e2e", () => {
     }
   }, 120000);
 
-  it("replays local and public versions with npm ci and pnpm and records only public pins", async () => {
+  it("replays two local versions with npm ci and pnpm and records only unrelated public pins", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "miopa-replay-"));
     cleanupPaths.push(root);
     const folder = path.join(root, "vendor");
     await mkdir(folder);
+    vi.stubEnv("MIOPA_POLICY_CACHE_DIR", path.join(root, "policies"));
     const localName = "@team/local-tool";
+    const publicName = "fixture-public";
     const sharedName = "fixture-shared";
-    const tool = await createPackedPackage(root, localName, "1.0.0", { [sharedName]: "2.0.0" });
+    const tool = await createPackedPackage(root, localName, "1.0.0", { [sharedName]: "2.0.0", [publicName]: "2.0.0" });
     const localShared = await createPackedPackage(root, sharedName, "1.0.0");
     await writeFile(path.join(folder, "tool.tgz"), tool.tarballBuffer);
     await writeFile(path.join(folder, "shared.tgz"), localShared.tarballBuffer);
-    const registry = await createFixtureRegistry(root, [{ name: sharedName, versions: ["2.0.0"] }]);
+    const transitive = await createPackedPackage(root, sharedName, "2.0.0");
+    await writeFile(path.join(folder, "transitive.tgz"), transitive.tarballBuffer);
+    const registry = await createFixtureRegistry(root, [
+      { name: sharedName, versions: ["2.0.0", "99.0.0"] }, { name: publicName, versions: ["2.0.0"] }
+    ]);
     const log = path.join(root, "record.jsonl");
 
     async function client(name: string) {
@@ -670,6 +683,7 @@ describe.sequential("package manager compatibility e2e", () => {
       expect(fromConsumer(sharedName)).toBe("1.0.0");
       const fromTool = createRequire(fromConsumer.resolve(localName));
       expect(fromTool(sharedName)).toBe("2.0.0");
+      expect(fromTool(publicName)).toBe("2.0.0");
     }
 
     try {
@@ -686,7 +700,11 @@ describe.sequential("package manager compatibility e2e", () => {
           integrity: tool.integrity, resolved: expect.stringContaining(`${server.baseUrl}/${localName}/-/miopa-local/`)
         });
         expect(Object.values(lock.packages)).toContainEqual(expect.objectContaining({
-          version: "2.0.0", resolved: `${server.baseUrl}/${sharedName}/-/${sharedName}-2.0.0.tgz`
+          version: "2.0.0", integrity: transitive.integrity,
+          resolved: expect.stringContaining(`${server.baseUrl}/${sharedName}/-/miopa-local/`)
+        }));
+        expect(Object.values(lock.packages)).toContainEqual(expect.objectContaining({
+          version: "2.0.0", resolved: `${server.baseUrl}/${publicName}/-/${publicName}-2.0.0.tgz`
         }));
 
         const replay = await client("clean-ci");
@@ -702,7 +720,8 @@ describe.sequential("package manager compatibility e2e", () => {
         await server.app.close();
       }
       const generated = await generateAllowlist({ cwd: root, logsPath: log, outPath: path.join(root, "pins.json") });
-      expect(generated.packages).toEqual({ [sharedName]: { generated: [{ kind: "pin", value: "2.0.0" }] } });
+      expect(generated.packages).toEqual({ [publicName]: { generated: [{ kind: "pin", value: "2.0.0" }] } });
+      expect(registry.requests.map(decodeURIComponent).some(url => url.includes(sharedName) || url.includes(localName))).toBe(false);
     } finally {
       await registry.close();
     }
@@ -730,7 +749,8 @@ describe.sequential("package manager compatibility e2e", () => {
       cwd: root, env: { ...env, NODE_PATH: path.join(project, "node_modules") }, timeout: 10000, windowsHide: true
     });
     const help = await cli(["--help"]);
-    for (const command of ["start", "generate-allowlist", "generate-metadata", "refresh", "import", "doctor", "check", "diff"]) {
+    for (const command of ["start", "generate-allowlist", "generate-metadata", "refresh", "import", "doctor", "check", "diff",
+      "release verify", "release impact", "policy add github"]) {
       expect(help.stderr).toContain("miopa " + command + " ");
     }
 
@@ -822,6 +842,7 @@ describe.sequential("package manager compatibility e2e", () => {
           const compare = ["diff", "--project", cwd, "--base", "HEAD", "--json"];
           expect(JSON.parse((await cli(compare)).stdout).changes).toEqual([]);
           const lockfile = path.join(cwd, "package-lock.json");
+          await copyFile(lockfile, path.join(root, "npm-consumer.json"));
           const lock = JSON.parse(await readFile(lockfile, "utf8"));
           lock.packages["node_modules/" + dependency].integrity = "sha512-mismatch";
           await writeFile(lockfile, JSON.stringify(lock));
@@ -852,6 +873,15 @@ describe.sequential("package manager compatibility e2e", () => {
       const pnpmReport = await cli(["check", "--lockfile", path.join(pnpmDir, "pnpm-lock.yaml"),
         "--config", "imports.json", "--gate-url", gateUrl, "--offline", "--json"]);
       expect(JSON.parse(pnpmReport.stdout).summary).toMatchObject({ total: 2, PASS: 2 });
+      // Inspect real locks with the packaged CLI, including the indirect dependency.
+      await writeFile(path.join(root, "projects.json"), JSON.stringify({ projects: [
+        { name: "npm", lockfile: "npm-consumer.json" },
+        { name: "pnpm", lockfile: path.relative(root, path.join(pnpmDir, "pnpm-lock.yaml")) }
+      ] }));
+      const impact = (version: string) => cli(["release", "impact", dependency + "@" + version,
+        "--projects", "projects.json", "--json"]);
+      await expect(impact("1.0.0")).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining('"affected":2') });
+      expect(JSON.parse((await impact("9.0.0")).stdout).summary).toEqual({ total: 2, affected: 0, unknown: 0 });
       // pnpm may look up its own version. Only that unrelated request is allowed through.
       expect(upstream.requests.filter(url => url !== "/pnpm")).toEqual([]);
     } finally {

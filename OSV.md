@@ -18,7 +18,7 @@ These rules cover public npm in all modes. They apply to both version listings a
 
 Run `miopa explain @example/core@2.0.0 --mode record` from the server directory with the same settings as `start`. Use an exact version. The command prints the route and the outcome of each check. A skipped check does not grant an exception. A policy decision cannot confirm that an archive exists, that it passes integrity checks or that a client routes through Miopa.
 
-In `enforce` mode the allowlist must be readable and valid, even if the requested archive is local. Its rules apply only to upstream downloads. If a local archive takes precedence, the decision describes that local copy. An old lockfile may still point to a public archive of the same version, which remains subject to the public policy.
+In `enforce` mode the allowlist must be readable and valid, even if the requested archive is local. Its rules apply only to upstream downloads. A package in `--local-dir` reserves its name for every version. Even when the requested version is missing, `explain` reports the local route. Use `miopa check` to check availability and `miopa doctor` to find lockfile URLs that bypass Miopa.
 
 The only registry request is a metadata lookup when a public release date is required. No archive is downloaded. OSV uses the current local snapshot without refreshing it. Run `miopa update-osv` first if necessary. Exit codes are 0 for an allowed version (including warnings), 1 for a block and 2 for an error such as unavailable OSV data.
 

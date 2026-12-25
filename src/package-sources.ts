@@ -120,10 +120,10 @@ export async function loadRegistryRouting(options: EffectiveOptions) {
   const releases = releasePolicies(options.githubReleases);
   // Freeze .npmrc and the manual index at startup. Only release names and
   // source assignments may change when a new shared revision takes effect.
-  const importedNames = new Set(imports.map(entry => entry.name));
+  const manualNames = new Set(imports.map(entry => entry.name));
   function bindLocal(sources: PackageSources, names: Iterable<string>) {
     const bound = new Map(sources);
-    for (const name of [...importedNames, ...names]) {
+    for (const name of [...manualNames, ...names]) {
       assertLocalAssignment(sources, npmConfig, name);
       bound.set(name, "local");
     }
@@ -135,6 +135,14 @@ export async function loadRegistryRouting(options: EffectiveOptions) {
   function loadArchives() {
     return archives ??= loadLocalPackages(options.localDir && path.resolve(options.cwd, options.localDir),
       { directory: importDirectory, archives: imports });
+  }
+  if (options.localDir) {
+    // Use the same snapshot for routing, policy reloads and durable reservations.
+    const { directoryNames } = await loadArchives();
+    for (const name of directoryNames) manualNames.add(name);
+    if (options.unreserve?.some(name => directoryNames.has(name))) {
+      throw new Error("Remove the archive from localDir before using unreserve for its name.");
+    }
   }
   if (options.sharedReleaseNames?.size && (options.localDir || imports.length)) {
     assertSharedArchives(options, await loadArchives());

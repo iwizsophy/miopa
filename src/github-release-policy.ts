@@ -90,7 +90,7 @@ export function retainedVersions(rule: ReleasePolicy, versions: string[]): Set<s
   return new Set([...protectedSet, ...tracking.sort(semver.rcompare).slice(0, rule.keepLatest)]);
 }
 
-export type ReleaseTag = { id: number; version: string; assets?: ReleaseAsset[] };
+export type ReleaseTag = { id: number; version: string; tagName?: string; assets?: ReleaseAsset[] };
 
 export function releaseCandidates(rule: ReleasePolicy, tags: ReleaseTag[]) {
   const candidates = new Map<string, ReleaseTag | null>();

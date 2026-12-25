@@ -20,6 +20,7 @@ export type LocalArchive = {
 };
 
 export type LocalPackages = {
+  directoryNames: ReadonlySet<string>;
   byName: Map<string, Map<string, LocalArchive>>;
   byPath: Map<string, LocalArchive>;
 };
@@ -33,7 +34,7 @@ export async function readRegularFile(file: string): Promise<Buffer> {
   return readFile(file);
 }
 
-type Inspection = "local" | "release" | "registry";
+type Inspection = "local" | "directory" | "release" | "registry";
 
 async function readManifest(bytes: Buffer, inspection: Inspection): Promise<Manifest> {
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
@@ -119,14 +120,19 @@ export function indexLocalArchive(packages: LocalPackages, archive: LocalArchive
 export async function loadLocalPackages(directory?: string, store?: { directory: string; archives?: readonly ImportedArchive[] }): Promise<LocalPackages> {
   const byName: LocalPackages["byName"] = new Map();
   const byPath: LocalPackages["byPath"] = new Map();
+  const directoryNames = new Set<string>();
+  const packages = { byName, byPath, directoryNames };
   async function index(file: string, expected?: ImportedArchive) {
     try {
-      const archive = await inspectArchive(file, await readRegularFile(file));
+      // Loose archives define a durable routing decision. Reject ambiguous
+      // manifests before trusting any name from the directory snapshot.
+      const archive = await inspectArchive(file, await readRegularFile(file), expected ? "local" : "directory");
       const { name, version } = archive.manifest;
       if (expected && (expected.name !== name || expected.version !== version || expected.integrity !== archive.integrity)) {
         throw new Error(`Archive does not match the registration for ${expected.name}@${expected.version}.`);
       }
-      indexLocalArchive({ byName, byPath }, archive);
+      indexLocalArchive(packages, archive);
+      if (!expected) directoryNames.add(name);
     } catch (error) {
       throw new Error(`Cannot index ${file}: ${error instanceof Error ? error.message : error}`, { cause: error });
     }
@@ -137,5 +143,5 @@ export async function loadLocalPackages(directory?: string, store?: { directory:
     for await (const file of archiveFiles(await realpath(directory), excluded)) await index(file);
   }
   for (const entry of store?.archives ?? []) await index(entry.file, entry);
-  return { byName, byPath };
+  return packages;
 }

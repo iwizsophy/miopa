@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { checkAsset, selectAsset, type CheckedAsset, type ReleaseAsset, type ReleasePolicy } from "./github-release-policy";
 import { describeArchive, inspectArchive, readRegularFile, type LocalArchive } from "./local-packages";
+import { isInstallablePackageName } from "./package-name";
 import { parsePolicyJson } from "./policy-json";
 import { sha256 } from "./release-cache";
 
@@ -48,7 +49,20 @@ export function encodeMetadata(archive: LocalArchive, file: { name: string; size
   return bytes;
 }
 
-export function decodeMetadata(bytes: Buffer, rule: ReleasePolicy, version: string, asset: Pick<CheckedAsset, "name" | "size" | "digest">,
+type MetadataAsset = Pick<CheckedAsset, "name" | "size" | "digest">;
+
+export function decodeMetadata(bytes: Buffer, rule: ReleasePolicy, version: string, asset: MetadataAsset,
+  source: MetadataSource): LocalArchive {
+  return readMetadata(bytes, rule.name, rule.repository, version, asset, source);
+}
+
+// Only policy generation can discover a name. Existing routes must always
+// require an exact match with the approved name.
+export function discoverMetadata(bytes: Buffer, repository: string, version: string, asset: MetadataAsset): LocalArchive {
+  return readMetadata(bytes, undefined, repository, version, asset, "published");
+}
+
+function readMetadata(bytes: Buffer, expected: string | undefined, repository: string, version: string, asset: MetadataAsset,
   source: MetadataSource): LocalArchive {
   let payload;
   try {
@@ -61,16 +75,17 @@ export function decodeMetadata(bytes: Buffer, rule: ReleasePolicy, version: stri
   const file = payload?.archive;
   const manifest = payload?.manifest;
   if (payload?.schemaVersion !== 1 || file?.name !== asset.name || file.size !== asset.size || file.sha256 !== asset.digest ||
-      manifest?.name !== rule.name || manifest.version !== version || typeof file.integrity !== "string" ||
+      (expected === undefined ? !isInstallablePackageName(manifest?.name) || manifest.name !== manifest.name.toLowerCase() :
+        manifest?.name !== expected) || manifest.version !== version || typeof file.integrity !== "string" ||
       !/^sha512-[A-Za-z0-9+/]{86}==$/.test(file.integrity)) {
-    throw new Error("Release metadata does not match " + rule.name + "@" + version);
+    throw new Error("Release metadata does not match " + (expected ?? "package") + "@" + version);
   }
   if (source === "published") checkManifest(manifest);
   const digest = Buffer.from(file.integrity.slice(7), "base64");
   if ("sha512-" + digest.toString("base64") !== file.integrity) throw new Error("Invalid SHA-512 in release metadata.");
   // Build the local path and dist information ourselves. No URL in the
   // publisher's document is ever used to locate the release archive.
-  return describeArchive("GitHub Releases " + rule.repository + "@" + version, manifest, digest);
+  return describeArchive("GitHub Releases " + repository + "@" + version, manifest, digest);
 }
 
 export function compareMetadata(metadata: LocalArchive, archive: LocalArchive): void {
