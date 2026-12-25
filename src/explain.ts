@@ -1,7 +1,7 @@
 import semver from "semver";
 import { cachedOptions } from "./policy-store";
+import { eligibleRelease } from "./github-release-policy";
 import { resolveStartCommandOptions } from "./config";
-import { loadLocalPackages } from "./local-packages";
 import { resolveRegistryForPackage } from "./npmrc";
 import { isInstallablePackageName } from "./package-name";
 import { loadRegistryRouting, matchPackageSource } from "./package-sources";
@@ -21,7 +21,7 @@ export async function runExplain(args: string[], cwd: string) {
   const routing = await loadRegistryRouting(options);
   const assigned = matchPackageSource(routing.packageSources, name);
   const local = assigned === "local" || (!assigned && options.localDir &&
-    (await loadLocalPackages(options.localDir, { directory: routing.importDirectory, archives: routing.imports })).byName.get(name)?.has(version));
+    (await routing.loadArchives()).byName.get(name)?.has(version));
   const source = local ? (routing.releases.has(name) ? "GitHub Releases" : "local")
     : (assigned instanceof URL ? assigned : resolveRegistryForPackage(routing.npmConfig, name));
 
@@ -29,7 +29,10 @@ export async function runExplain(args: string[], cwd: string) {
   const registryCheck = await openRegistryCheck(options, routing.npmConfig, false);
   try {
     const { status, checks } = await registryCheck.evaluate(name, version, source);
-    const result = status === "PASS" || status === "WARN" ? "ALLOW" : status;
+    const release = routing.releases.get(name);
+    const outside = release && options.sharedReleaseNames?.has(name) && !eligibleRelease(release, version);
+    if (outside) checks.GitHub = "BLOCK Version outside the shared GitHub release policy.";
+    const result = outside ? "BLOCK" : status === "PASS" || status === "WARN" ? "ALLOW" : status;
     const fields = {
       Package: name + "@" + version,
       Source: typeof source === "string" ? source : source.origin,

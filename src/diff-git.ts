@@ -5,7 +5,13 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
-const utf8 = new TextDecoder("utf-8", { fatal: true });
+type ReadOptions = { maxBytes?: number; preserveBOM?: boolean };
+
+function decode(bytes: Buffer, options: ReadOptions) {
+  // A shared policy identifies a revision by its exact bytes, including a
+  // leading BOM. Ordinary npm project files continue to tolerate one.
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: options.preserveBOM }).decode(bytes);
+}
 
 // Resolve Git before entering a project that may contain a git.exe of its own.
 async function findGit() {
@@ -31,7 +37,7 @@ function relativeFile(root: string, file: string) {
   return relative;
 }
 
-async function workingFile(root: string, relative: string) {
+async function workingFile(root: string, relative: string, options: ReadOptions) {
   const parts = relative.split(path.sep);
   let current = root;
   for (const [index, part] of parts.entries()) {
@@ -46,10 +52,11 @@ async function workingFile(root: string, relative: string) {
   }
   const handle = await open(current, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
-    if (!(await handle.stat()).isFile() || path.relative(current, await realpath(current))) {
+    const info = await handle.stat();
+    if (!info.isFile() || path.relative(current, await realpath(current)) || (options.maxBytes && info.size > options.maxBytes)) {
       throw new Error("Working tree path changed.");
     }
-    return utf8.decode(await handle.readFile());
+    return decode(await handle.readFile(), options);
   } finally { await handle.close(); }
 }
 
@@ -83,7 +90,13 @@ async function projectPaths(project: string) {
   return { directory, expand };
 }
 
-export async function openComparison(project: string, base: string) {
+// A policy or lockfile supplied explicitly need not belong to a Git checkout.
+export async function readReviewFile(file: string, options: ReadOptions = {}) {
+  const { directory, expand } = await projectPaths(path.dirname(file));
+  return workingFile(directory, relativeFile(directory, expand(file)), options);
+}
+
+export async function openComparison(project: string, base: string, options: ReadOptions = {}) {
   if (!path.isAbsolute(project) || !base.trim()) {
     throw new Error("Invalid Git project or revision.");
   }
@@ -100,8 +113,8 @@ export async function openComparison(project: string, base: string) {
   async function git(...args: string[]) {
     try {
       const { stdout } = await exec(executable, ["--no-pager", "-c", "core.fsmonitor=false", ...args],
-        { cwd: directory, env, encoding: "buffer", windowsHide: true, timeout: 30_000, maxBuffer: 128 * 1024 * 1024 });
-      return utf8.decode(stdout);
+        { cwd: directory, env, encoding: "buffer", windowsHide: true, timeout: 30_000, maxBuffer: options.maxBytes ?? 128 * 1024 * 1024 });
+      return decode(stdout, options);
     } catch {
       throw new Error("Cannot read the local Git revision or object.");
     }
@@ -133,7 +146,7 @@ export async function openComparison(project: string, base: string) {
     }
   }
   async function after(file: string) {
-    return workingFile(root, relativeFile(root, expand(file)));
+    return workingFile(root, relativeFile(root, expand(file)), options);
   }
   return { before, after };
 }

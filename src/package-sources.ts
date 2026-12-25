@@ -1,8 +1,10 @@
+import path from "node:path";
+import type { EffectiveOptions } from "./policy-document";
 import { loadNpmConfig, normalizeRegistryUrl, resolveAuthorizationHeader } from "./npmrc";
 import { isRegistryPackageName } from "./package-name";
 import { releasePolicies } from "./github-release-policy";
 import { importStoreDirectory, readImportedArchives } from "./import-store";
-import { localTarballMarker } from "./local-packages";
+import { loadLocalPackages, localTarballMarker, type LocalPackages } from "./local-packages";
 import type { NpmConfig, StartCommandOptions } from "./types";
 
 export type PackageSource = "local" | URL;
@@ -92,7 +94,13 @@ export function assertLocalAssignment(sources: PackageSources, npmConfig: NpmCon
   }
 }
 
-export async function loadRegistryRouting(options: StartCommandOptions) {
+export function assertSharedArchives(options: EffectiveOptions, local: LocalPackages): void {
+  for (const name of options.sharedReleaseNames ?? []) {
+    if (local.byName.has(name)) throw new Error("Local archive conflicts with a shared GitHub release: " + name);
+  }
+}
+
+export async function loadRegistryRouting(options: EffectiveOptions) {
   const hosts = new Set([options.host]);
   if (["0.0.0.0", "::", "127.0.0.1", "localhost", "::1", "[::1]"].includes(options.host)) {
     for (const host of ["127.0.0.1", "localhost", "::1"]) hosts.add(host);
@@ -110,17 +118,29 @@ export async function loadRegistryRouting(options: StartCommandOptions) {
   const importDirectory = importStoreDirectory(options.cwd, options.configPath);
   const imports = await readImportedArchives(importDirectory);
   const releases = releasePolicies(options.githubReleases);
-  // Keep the routing snapshot aligned with the archives actually loaded at
-  // startup. A policy refresh must not reload .npmrc or a different index.
-  const localNames = new Set([...releases.keys(), ...imports.map(entry => entry.name)]);
-  function bindLocal(sources: PackageSources) {
-    for (const name of localNames) assertLocalAssignment(sources, npmConfig, name);
+  // Freeze .npmrc and the manual index at startup. Only release names and
+  // source assignments may change when a new shared revision takes effect.
+  const importedNames = new Set(imports.map(entry => entry.name));
+  function bindLocal(sources: PackageSources, names: Iterable<string>) {
     const bound = new Map(sources);
-    for (const name of localNames) bound.set(name, "local");
+    for (const name of [...importedNames, ...names]) {
+      assertLocalAssignment(sources, npmConfig, name);
+      bound.set(name, "local");
+    }
     return bound;
   }
-  const reassign = (input: StartCommandOptions["packageSources"]) => bindLocal(loadPackageSources(input, selfRegistryUrls));
-  return { npmConfig, packageSources: bindLocal(configured), reassign, selfRegistryUrls, importDirectory, imports, releases };
+  const reassign = (input: StartCommandOptions["packageSources"], names: Iterable<string>) =>
+    bindLocal(loadPackageSources(input, selfRegistryUrls), names);
+  let archives: Promise<LocalPackages> | undefined;
+  function loadArchives() {
+    return archives ??= loadLocalPackages(options.localDir && path.resolve(options.cwd, options.localDir),
+      { directory: importDirectory, archives: imports });
+  }
+  if (options.sharedReleaseNames?.size && (options.localDir || imports.length)) {
+    assertSharedArchives(options, await loadArchives());
+  }
+  return { npmConfig, packageSources: bindLocal(configured, releases.keys()), reassign, selfRegistryUrls,
+    importDirectory, imports, releases, loadArchives };
 }
 
 // npm addresses scoped names with either an encoded or a literal slash.

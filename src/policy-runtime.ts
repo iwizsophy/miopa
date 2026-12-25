@@ -1,4 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
+import { releasePolicies } from "./github-release-policy";
+import { syncGitHubReleases } from "./release-sync";
+import { assertSharedArchives } from "./package-sources";
 import { openOsvStore } from "./osv-store";
 import { applyPolicy, type EffectiveOptions } from "./policy-document";
 import { policySource } from "./policy-source";
@@ -6,15 +9,24 @@ import { updatePolicy } from "./policy-store";
 import { securityPolicy } from "./security-policy";
 import type { RuntimeContext, StartCommandOptions } from "./types";
 
-// The archive index, release watchers and logger belong to the server, not
-// a policy revision. Only the policy-dependent parts change on a refresh.
+// Keep manual archives and credentials fixed. Build a complete replacement
+// before allowing any request to observe the new routing table.
 async function replacePolicy(current: RuntimeContext, options: EffectiveOptions): Promise<RuntimeContext> {
   const security = securityPolicy(options.security);
-  const packageSources = current.reassign(options.packageSources);
+  assertSharedArchives(options, current.localPackages);
+  const releases = releasePolicies(options.githubReleases);
+  const packageSources = current.reassign(options.packageSources, releases.keys());
   const rules = current.rules.withShared(options.policyAllowlist);
   const osv = isDeepStrictEqual(current.security?.malware, security?.malware)
     ? current.osv : security?.malware ? await openOsvStore(security.malware) : undefined;
-  return { ...current, security, options, packageSources, rules, osv };
+  try {
+    const releaseCache = isDeepStrictEqual(current.options.githubReleases, options.githubReleases)
+      ? current.releaseCache : await syncGitHubReleases(options, releases, current.localPackages, current.releaseCache);
+    return { ...current, security, options, packageSources, rules, osv, releaseCache };
+  } catch (error) {
+    if (osv !== current.osv) await osv?.close();
+    throw error;
+  }
 }
 
 export async function managedRuntime(options: StartCommandOptions, initialize: (o: EffectiveOptions) => Promise<RuntimeContext>) {
@@ -26,8 +38,23 @@ export async function managedRuntime(options: StartCommandOptions, initialize: (
   let pending: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
   let due = Infinity;
-  // A request retains its original OSV handle even across multiple updates.
-  const readers = new Map<NonNullable<RuntimeContext["osv"]>, number>();
+  // Consecutive revisions may share either handle independently. A request
+  // using an older revision must be able to finish even after another refresh.
+  type Resource = NonNullable<RuntimeContext["osv" | "releaseCache"]>;
+  const readers = new Map<Resource, number>();
+  async function retire(runtime: RuntimeContext, releaseReader: boolean) {
+    const closing: (Promise<void> | void)[] = [];
+    for (const resource of [runtime.osv, runtime.releaseCache]) {
+      if (!resource) continue;
+      const remaining = (readers.get(resource) ?? 0) - Number(releaseReader);
+      if (remaining > 0) readers.set(resource, remaining);
+      else {
+        readers.delete(resource);
+        if (resource !== current.osv && resource !== current.releaseCache) closing.push(resource.close());
+      }
+    }
+    await Promise.all(closing);
+  }
 
   function announce() {
     if (snapshot) console.error("Miopa shared policy revision " + snapshot.document.revision +
@@ -46,7 +73,7 @@ export async function managedRuntime(options: StartCommandOptions, initialize: (
       if (next.document.revision !== snapshot?.document.revision) {
         const previous = current;
         current = await replacePolicy(previous, applyPolicy(options, next.document));
-        if (previous.osv && previous.osv !== current.osv && !readers.has(previous.osv)) await previous.osv.close();
+        await retire(previous, false);
       }
       const changed = suspended || snapshot?.offline !== next.offline || snapshot.document.revision !== next.document.revision;
       snapshot = next;
@@ -75,25 +102,18 @@ export async function managedRuntime(options: StartCommandOptions, initialize: (
       if (pending || Date.now() >= due) await refresh();
       const now = Date.now();
       if (closed || suspended || (snapshot && (now < snapshot.checked || now >= snapshot.deadline))) return;
-      if (current.osv) readers.set(current.osv, (readers.get(current.osv) ?? 0) + 1);
+      for (const resource of [current.osv, current.releaseCache]) {
+        if (resource) readers.set(resource, (readers.get(resource) ?? 0) + 1);
+      }
       return current;
     },
-    async release(runtime: RuntimeContext) {
-      const reader = runtime.osv;
-      if (!reader) return;
-      const remaining = readers.get(reader)! - 1;
-      if (remaining) readers.set(reader, remaining);
-      else {
-        readers.delete(reader);
-        if (reader !== current.osv) await reader.close();
-      }
-    },
+    release: (runtime: RuntimeContext) => retire(runtime, true),
     async close() {
       closed = true;
       clearTimeout(timer);
       await pending;
       try { await current.logger.close(); } finally {
-        try { await current.releaseCache?.close(); } finally { await current.osv?.close(); }
+        try { await current.releaseCache.close(); } finally { await current.osv?.close(); }
       }
     }
   };

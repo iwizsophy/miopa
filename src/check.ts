@@ -5,7 +5,7 @@ import { inspectClient } from "./doctor-client";
 import { parseDependencySpec } from "./doctor-inputs";
 import { inspectionArgs, inspectionError, inspectionOptions, projectInput, readProjectLock } from "./inspection";
 import { parseInspectionLock, type LockedPackage } from "./inspection-lock";
-import { loadLocalPackages, localTarballMarker, readRegularFile } from "./local-packages";
+import { type LocalPackages, localTarballMarker, readRegularFile } from "./local-packages";
 import { matchesLockIntegrity } from "./lock-integrity";
 import { resolveRegistryForPackage } from "./npmrc";
 import { extractTarballPackageName } from "./package-name";
@@ -28,7 +28,7 @@ type Decision = {
 type Context = {
   client: Awaited<ReturnType<typeof inspectClient>>;
   routing: Awaited<ReturnType<typeof loadRegistryRouting>>;
-  local: Awaited<ReturnType<typeof loadLocalPackages>>;
+  local: LocalPackages;
   policy: Awaited<ReturnType<typeof openRegistryCheck>>;
   github: GitHubCheck;
   gates: URL[];
@@ -171,7 +171,7 @@ export async function runCheck(args: string[], cwd: string) {
     const gates = (values["gate-url"] ? [values["gate-url"]] : routing.selfRegistryUrls).map(registryUrl);
     if (!gates.length) throw new Error();
     error = "Could not verify local archives or imports.";
-    const local = await loadLocalPackages(options.localDir, { directory: routing.importDirectory, archives: routing.imports });
+    const local = await routing.loadArchives();
     error = "Could not load registry policy. Enforce mode requires a valid allowlist.";
     const policy = await openRegistryCheck(options, routing.npmConfig, !!values.offline);
     const github = new GitHubCheck(options, !!values["check-github"]);

@@ -561,7 +561,7 @@ miopa explain @types/node@24.12.2
 }
 ```
 
-`revision` には正の整数を指定し、内容を変更するたびに増やしてください。空白だけを変更する場合や以前の設定に戻す場合も同様です。`packageSources`、`security`、`allowlist` のうち少なくとも一つを指定します。`allowlist` を含める場合はローカルの許可リストと同じ形式で `packages` を記述します。`packages` が空のオブジェクトなら、レジストリからは何も取得できません。認証情報、ローカルのパス、`security.malware.historyDays` は各端末で管理します。
+`revision` には正の整数を指定し、内容を変更するたびに増やしてください。空白だけを変更する場合や以前の設定に戻す場合も同様です。`packageSources`、`githubReleases`、`security`、`allowlist` のうち少なくとも一つを指定します。`allowlist` を含める場合はローカルの許可リストと同じ形式で `packages` を記述し、パッケージ名には小文字を使ってください。`packages` が空のオブジェクトなら、レジストリからは何も取得できません。認証情報、ローカルのパス、`security.malware.historyDays` は各端末で管理します。
 
 各端末の `miopa.config.json` に次の `sharedPolicy` を追加し、`repository` を実際のリポジトリ名に置き換えます。非公開リポジトリでは [GitHub の認証](#非公開リポジトリへのアクセスを設定する)を設定し、**Contents** の読み取り権限を付けてください。
 
@@ -593,6 +593,52 @@ miopa start --config ./miopa.config.json
 - 起動中のサーバーはキャッシュが消えても、最後に受け入れた `revision` とファイルのハッシュ値を記憶しています。再起動後も古い内容への差し戻しを検出できるように、共有ポリシーのキャッシュを残してください。
 
 `doctor`、`check`、`explain`、`scan`、`import`、`refresh` は手元に保存した共有ポリシーを使います。`--check-github` がオンラインで確認するのは GitHub Releases の配布状況です。`diff` は共有ポリシーを取得せず、手元の設定で参照先や確認間隔の変更を調べます。詳細は [共有ポリシーの仕様（英語）](./POLICY.md)を参照してください。
+
+### GitHub Releases の配布設定を共有する
+
+共有ポリシーに `githubReleases` を追加すると、開発者が端末ごとに配布元を指定する必要がなくなります。次の例で GitHub Releases から取得するのは `@team/widget` の 1.x の安定版です。ほかの `@team` パッケージも外部のレジストリに問い合わせないように、スコープ全体に `local` を指定しています。
+
+```json
+{
+  "schemaVersion": 1,
+  "revision": 2,
+  "packageSources": { "@team/*": "local" },
+  "githubReleases": {
+    "@team/widget": {
+      "repository": "company/widgets",
+      "assetPattern": "widget-*.tgz",
+      "versionRange": "1.x",
+      "onDemand": true
+    }
+  }
+}
+```
+
+既存の共有ポリシーに追加するときは、ほかのルールを残して `revision` を増やしてください。配布設定を共有する前に、管理者と開発者は次の点を確認してください。
+
+- すべての端末と CI で、この設定に対応した Miopa を使います。古いバージョンは未知の項目を含む共有ポリシーを拒否します。共有ポリシーと配布用の両方のリポジトリに読み取り権限が必要です。
+- 同じパッケージ名で端末の `githubReleases` に設定がある場合や、`import` や `--local-dir` で手動登録している場合は、先に `packageSources` で名前かスコープに `local` を指定してから、重複を解消します。バージョンが違っても Miopa は競合と判定します。端末の設定を変えたら Miopa を再起動してください。
+- 保持件数は端末の `miopa.config.json` で `sharedPolicy.keepLatest` に指定します。既定値はパッケージごとに3件です。共有側の `keepVersions` に該当するバージョンは別に残します。共有ファイルに `keepLatest` は書けません。
+
+Miopa は次の定期更新で、共有ポリシーに追加したパッケージと配布設定を変更したパッケージだけを同期します。配布設定が変わらず `onDemand` が `false` のパッケージは、再起動するまで新しい版を取り込みません。端末で保持件数を変更した場合も再起動が必要です。
+
+配布を終了するときは、`githubReleases` から対象を削除した後も、`packageSources` に名前またはスコープの `local` 指定を残してください。指定をすべて削除すると、端末の設定に従って外部のレジストリに問い合わせる場合があります。
+
+### 共有ポリシーの変更をマージ前に確認する
+
+共有ポリシーのリポジトリで次のコマンドを実行します。既定のファイル名は `miopa.policy.json` です。別の場所にある場合は `--file <path>` で指定してください。
+
+```sh
+miopa policy validate
+miopa policy diff --base origin/main
+miopa policy diff --base origin/main --lockfile ../app/package-lock.json --json
+```
+
+`validate` の検査対象は、手元のファイルの書式と有効期限です。`diff` は、ローカルにある Git の基準コミットと比較して、`revision` の更新漏れや配布元の変更、許可済みのバージョンに対するハッシュ固定の追加・変更・解除、取得制限の緩和などを検出します。改行を変えただけでも `revision` を増やしてください。
+
+`--lockfile` に npm または pnpm のロックファイルを指定すると、同じ依存関係について変更前後で判定が変わるものを表示します。`ALLOW` は共有ルールで許可、`BLOCK` は拒否、`REVIEW` は配布元の変更や追加の確認が必要なことを示します。どちらのコマンドも通信せず、サーバーのキャッシュを変更しません。実際の配布状況や端末の設定は確認しないため、必要に応じて導入先でも `miopa check` を実行してください。
+
+終了コードは指摘がなければ `0`、変更の確認が必要なら `1`、入力が不正な場合や比較できない場合は `2` です。どちらも `--json` に対応しています。
 
 ## ログ
 
