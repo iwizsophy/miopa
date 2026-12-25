@@ -101,6 +101,21 @@ describe("persistent shared policy", () => {
   }
   const stored = () => withDatabase(db => db.prepare("SELECT * FROM policy WHERE id = 1").get());
 
+  it("never restores a pending release after another process revokes access", async () => {
+    respond();
+    await updatePolicy(options);
+    const release = JSON.stringify({ schemaVersion: 1, revision: 3, unreserve: ["@team/*"], security: {} });
+    respond(release);
+    await expect(updatePolicy(options, false, undefined, async () => {
+      expect(stored()).toMatchObject({ revision: 3, digest: hash(release), body: null });
+      fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
+      await expect(updatePolicy(options)).rejects.toThrow("HTTP 403");
+    })).rejects.toThrow(/changed during activation/);
+    await expect(cachedOptions(options)).rejects.toThrow(/No usable cached/);
+    respond(JSON.stringify({ schemaVersion: 1, revision: 4, security: {} }));
+    expect((await updatePolicy(options)).document.packageSources).toEqual(document.packageSources);
+  });
+
   it("compares live diagnostics with the accepted revision without activating or reviving a policy", async () => {
     await checkPolicyHistory(options, 1, body);
     await expect(lstat(path.dirname(policyFile(options)))).rejects.toMatchObject({ code: "ENOENT" });
@@ -175,6 +190,41 @@ describe("persistent shared policy", () => {
     expect(fetcher).toHaveBeenCalledOnce();
     await expect(cachedOptions({ ...options, sharedPolicy: { ...options.sharedPolicy!, ref: "unverified" } }))
       .rejects.toThrow(/No cached/);
+  });
+
+  it.each(["directly", "after access denial"])("retains omitted GitHub names when upgrading a pre-0.8 cache %s", async pathTaken => {
+    const name = "@team/widget";
+    const previous = JSON.stringify({
+      schemaVersion: 1, revision: 1, allowlist,
+      githubReleases: { [name]: { repository: "team/packages", assetPattern: "widget-*.tgz", versionRange: "1.x" } }
+    });
+    await mkdir(path.dirname(policyFile(options)), { recursive: true });
+    // Seed only the old table. No startup or diagnostic should be needed to migrate it.
+    withDatabase(db => {
+      db.exec(`CREATE TABLE policy(
+        id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, digest TEXT NOT NULL,
+        body TEXT, checked INTEGER NOT NULL)`);
+      db.prepare("INSERT INTO policy VALUES(1, 1, ?, ?, ?)").run(hash(previous), previous, now);
+    });
+    if (pathTaken === "after access denial") {
+      fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
+      await expect(updatePolicy(options, true)).rejects.toThrow("HTTP 403");
+      expect(stored()).toMatchObject({ revision: 1, digest: hash(previous), body: null });
+      await expect(cachedOptions(options)).rejects.toThrow(/No usable cached/);
+    }
+
+    const next = { schemaVersion: 1, revision: 2, security: {} };
+    respond(JSON.stringify(next));
+    expect((await updatePolicy(options)).document).toEqual({ ...next, packageSources: { [name]: "local" } });
+    expect(stored()?.body).toBe(JSON.stringify(next));
+    const reopened = await cachedOptions(options);
+    expect(reopened.packageSources).toEqual({ ...options.packageSources, [name]: "local" });
+    expect(reopened.githubReleases).toBeUndefined();
+    expect(reopened.policyAllowlist).toBeUndefined();
+
+    respond(JSON.stringify({ ...next, revision: 3, unreserve: [name] }));
+    await updatePolicy(options);
+    expect((await cachedOptions(options)).packageSources).toEqual(options.packageSources);
   });
 
   it("never extends validity during offline retries and never silently falls back on explicit updates", async () => {

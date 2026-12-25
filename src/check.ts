@@ -1,9 +1,11 @@
 import path from "node:path";
+import semver from "semver";
 import { GitHubCheck } from "./check-github";
 import { clientRegistry, httpUrl, lockedUrl, registryUrl } from "./client-routing";
 import { resolveInspectionBase, resolveInspectionOptions } from "./config";
 import { readReviewFile } from "./diff-git";
 import { applyPolicy, parsePolicy, policyReadOptions, type PolicyDocument } from "./policy-document";
+import { previewReservations, workstationNames } from "./policy-store";
 import { inspectClient } from "./doctor-client";
 import { parseDependencySpec } from "./doctor-inputs";
 import { inspectionArgs, inspectionError, inspectionOptions, projectInput, readProjectLock } from "./inspection";
@@ -14,12 +16,12 @@ import { resolveRegistryForPackage } from "./npmrc";
 import { extractTarballPackageName } from "./package-name";
 import {
   hasInvalidArchiveMarker, isWithinRegistry, loadRegistryRouting, matchPackageSource,
-  registryTarballMarker, registryTarballPath, standardTarballPath
+  registryTarballMarker, registryTarballPath, standardTarballPath, standardTarballVersion
 } from "./package-sources";
 import { openRegistryCheck } from "./registry-check";
 import { localArchiveHash, releasePath } from "./release-archive";
 
-export const checkUsage = "miopa check [--lockfile <path>] [--project <dir>] [--server-dir <dir>] [--config <path>] [--manager npm|pnpm] [--gate-url <url>] [--registry <url>] [--policy-file <path> [--check-npm]] [--check-github] [--offline] [--json]";
+export const checkUsage = "miopa check [--lockfile <path>] [--project <dir>] [--server-dir <dir>] [--config <path>] [--manager npm|pnpm] [--gate-url <url>] [--registry <url>] [--policy-file <path> [--check-npm]] [--check-github] [--verify-archives] [--offline] [--json]";
 
 type Decision = {
   status: "PASS" | "WARN" | "REMOTE" | "SKIP" | "BLOCK" | "MISSING" | "BYPASS" | "ERROR";
@@ -35,6 +37,7 @@ type Context = {
   policy: Awaited<ReturnType<typeof openRegistryCheck>>;
   github: GitHubCheck;
   gates: URL[];
+  verifyArchives: boolean;
 };
 
 const bypass = (reason: string): Decision => ({ status: "BYPASS", source: "external", reason });
@@ -116,11 +119,20 @@ async function inspectPackage(row: LockedPackage, context: Context): Promise<Dec
   if (suffix) {
     const assigned = suffix.startsWith(registryTarballMarker);
     const archivePath = "/" + name + suffix;
-    if (assigned ? !(source instanceof URL) || archivePath !== registryTarballPath(name, version)
-      : archivePath !== standardTarballPath(name, version)) return wrongPath;
+    if (assigned) {
+      if (!(source instanceof URL) || archivePath !== registryTarballPath(name, version)) return wrongPath;
+    } else if (archivePath !== standardTarballPath(name, version)) {
+      // Only a live comparison with the actual registry metadata can
+      // establish ownership of an unversioned custom filename.
+      if (!context.verifyArchives || source || localPath || semver.valid(standardTarballVersion(name, archivePath))) {
+        return wrongPath;
+      }
+    }
   }
   const registry = source instanceof URL ? source : resolveRegistryForPackage(routing.npmConfig, name);
-  return { source: source ? "assigned" : "registry", ...await policy.evaluate(name, version, registry, { integrity }) };
+  return { source: source ? "assigned" : "registry", ...await policy.evaluate(name, version, registry, {
+    integrity, assigned: source instanceof URL, pathname: suffix && "/" + name + suffix
+  }) };
 }
 
 async function batch(entries: LockedPackage[], context: Context) {
@@ -146,7 +158,7 @@ async function batch(entries: LockedPackage[], context: Context) {
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(6, rows.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(context.verifyArchives ? 2 : 6, rows.length) }, worker));
   return results;
 }
 
@@ -156,8 +168,10 @@ export async function runCheck(args: string[], cwd: string) {
     const values = inspectionArgs(args, {
       ...inspectionOptions, "gate-url": { type: "string" }, registry: { type: "string" },
       "policy-file": { type: "string" }, "check-npm": { type: "boolean" },
-      "check-github": { type: "boolean" }, offline: { type: "boolean" }
+      "check-github": { type: "boolean" }, "verify-archives": { type: "boolean" }, offline: { type: "boolean" }
     });
+    const verifyArchives = !!values["verify-archives"];
+    if (verifyArchives && (values.offline || values["policy-file"])) throw new Error();
     if (values.offline && (values["check-github"] || values["check-npm"])) throw new Error();
     if (values["check-npm"] && !values["policy-file"]) throw new Error();
     const input = projectInput(cwd, values);
@@ -182,11 +196,12 @@ export async function runCheck(args: string[], cwd: string) {
       for (const row of parseInspectionLock(lock.file, lock.content)) rows.push(row);
     }
     error = "Could not load Miopa configuration or package sources. Check --config, --gate-url and --server-dir. For shared policies run miopa update-policy.";
-    // Apply exactly one shared revision. A simulation must never read, refresh
-    // or replace the machine's accepted policy or change its revision floor.
+    // Apply exactly one shared revision. Retained names still apply. Do not
+    // activate the candidate or change the accepted revision.
     if (candidate) error = "Cannot simulate the policy. Check local sources, imports, archives and configuration conflicts.";
-    const options = candidate
-      ? applyPolicy(await resolveInspectionBase(cwd, values, client.root), candidate)
+    const base = candidate && await workstationNames(await resolveInspectionBase(cwd, values, client.root));
+    const options = candidate && base
+      ? applyPolicy(base, await previewReservations(base, candidate))
       : await resolveInspectionOptions(cwd, values, client.root);
     const routing = await loadRegistryRouting(options);
     const gates = (values["gate-url"] ? [values["gate-url"]] : routing.selfRegistryUrls).map(registryUrl);
@@ -198,10 +213,10 @@ export async function runCheck(args: string[], cwd: string) {
     // A proposed removal of a private mapping can make its name public.
     // Require a separate opt-in before sending any such name to npm.
     const offline = candidate && !values["check-npm"] && !values.offline ? "simulation" : !!values.offline;
-    const policy = await openRegistryCheck(options, routing.npmConfig, offline);
-    const github = new GitHubCheck(options, !!values["check-github"]);
+    const policy = await openRegistryCheck(options, routing.npmConfig, offline, verifyArchives);
+    const github = new GitHubCheck(options, verifyArchives || !!values["check-github"], verifyArchives);
     try {
-      const packages = await batch(rows, { client, routing, gates, local, policy, github });
+      const packages = await batch(rows, { client, routing, gates, local, policy, github, verifyArchives });
       const summary = { total: packages.length, PASS: 0, REMOTE: 0, WARN: 0, SKIP: 0, BLOCK: 0, BYPASS: 0, MISSING: 0, ERROR: 0 };
       for (const { status } of packages) summary[status]++;
       const exitCode = summary.ERROR ? 2 : summary.BLOCK || summary.BYPASS || summary.MISSING ? 1 : 0;

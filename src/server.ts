@@ -1,11 +1,12 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import semver from "semver";
 
 import { managedRuntime } from "./policy-runtime";
 import type { EffectiveOptions } from "./policy-document";
-import { comparePin, registryRules, type RegistryRules } from "./registry-rules";
+import { comparePin, registryRules } from "./registry-rules";
 import { checkVersion, publicNpm, securityPolicy, type SecurityBlock } from "./security-policy";
+import { resolveProxyTarballPathname, resolveTarballFromMetadata, validateTarballs, verifyIntegrity } from "./registry-archive";
 import { registryMetadata } from "./registry-metadata";
 import { openOsvStore } from "./osv-store";
 import { AuditLogger, NoopAuditLogger } from "./logger";
@@ -13,7 +14,7 @@ import { localTarballMarker, readRegularFile, type LocalArchive } from "./local-
 import { syncGitHubReleases } from "./release-sync";
 import {
   fetchFromAssignedRegistry, hasInvalidArchiveMarker, loadRegistryRouting, matchPackageSource, packageNameForRouting,
-  RegistrySourceError, registryTarballMarker, registryTarballPath, standardTarballPath, standardTarballVersion
+  RegistrySourceError, registryTarballMarker, registryTarballPath, standardTarballPath
 } from "./package-sources";
 import {
   resolveAuthorizationHeader,
@@ -33,13 +34,6 @@ import type {
 } from "./types";
 
 type JsonObject = Record<string, unknown>;
-
-type TarballResolution = {
-  integrity?: unknown;
-  packageName: string;
-  tarballUrl: string;
-  version: string;
-};
 
 function buildRequestId(): string {
   return `req_${randomUUID()}`;
@@ -323,27 +317,6 @@ function denyVersion(
   });
 }
 
-function resolveProxyTarballPathname(tarballUrl: string, registryUrl: URL): string {
-  const upstreamUrl = new URL(tarballUrl);
-  if (extractTarballPackageName(upstreamUrl.pathname)) {
-    return upstreamUrl.pathname;
-  }
-
-  if (upstreamUrl.origin !== registryUrl.origin || registryUrl.pathname === "/") {
-    return upstreamUrl.pathname;
-  }
-
-  const registryBasePath = registryUrl.pathname.endsWith("/")
-    ? registryUrl.pathname
-    : `${registryUrl.pathname}/`;
-  if (!upstreamUrl.pathname.startsWith(registryBasePath)) {
-    return upstreamUrl.pathname;
-  }
-
-  const strippedPathname = `/${upstreamUrl.pathname.slice(registryBasePath.length)}`;
-  return extractTarballPackageName(strippedPathname) ? strippedPathname : upstreamUrl.pathname;
-}
-
 function rewriteTarballUrl(request: FastifyRequest, registryUrl: URL, tarballUrl: string): string {
   const upstreamUrl = new URL(tarballUrl);
   const target = new URL(getRequestOrigin(request));
@@ -518,27 +491,10 @@ function mergeLocalVersions(
 async function readRegistryMetadata(
   response: Response, packageName: string, registry: URL, runtime: RuntimeContext, assigned?: URL
 ): Promise<JsonObject> {
-  const pinned = runtime.rules.hasPinnedVersions(packageName);
   const checked = assigned || runtime.rules.enforced || (runtime.security && publicNpm(registry));
   try {
     const metadata = registryMetadata(await response.json(), checked ? packageName : undefined, Boolean(assigned));
-    if (runtime.rules.enforced) {
-      for (const [version, entry] of Object.entries((metadata.versions ?? {}) as Record<string, JsonObject>)) {
-        // Loose SemVer spellings would match ranges while missing the exact digest.
-        if (pinned && (version.trim() !== version || semver.valid(version) !== version.split("+", 1)[0])) throw new Error();
-        if (assigned) continue;
-        const tarball = (entry.dist as JsonObject | undefined)?.tarball;
-        if (tarball === undefined && !runtime.rules.pin(packageName, version)) continue;
-        if (typeof tarball !== "string") throw new Error();
-        const path = resolveProxyTarballPathname(tarball, registry);
-        const target = extractTarballPackageName(path);
-        if (target && target !== packageName) throw new Error();
-        if (!pinned) continue;
-        const suffix = path.slice(path.indexOf("/-/"));
-        if (!target || path.startsWith("//") || suffix.startsWith(localTarballMarker) ||
-            suffix.startsWith(registryTarballMarker) || hasInvalidArchiveMarker(path, suffix)) throw new Error();
-      }
-    }
+    validateTarballs(metadata, packageName, registry, Boolean(assigned), runtime.rules);
     return metadata;
   } catch (error) {
     if (assigned) throw new RegistrySourceError("The assigned registry returned invalid metadata.");
@@ -560,69 +516,6 @@ async function sendUpstreamError(
   copyResponseHeaders(reply, response.headers, getDecodedBodyHeaderCopyOptions(response.headers));
   reply.code(response.status);
   await sendResponseBody(reply, response);
-}
-
-function verifyIntegrity(buffer: Buffer, integrity: unknown): boolean {
-  if (typeof integrity !== "string") return false;
-  const hashes = integrity.trim().split(/\s+/).map(token => token.split("?", 1)[0]);
-  for (const algorithm of ["sha512", "sha384", "sha256"]) {
-    if (!hashes.some(hash => hash.startsWith(algorithm + "-"))) continue;
-    const digest = createHash(algorithm).update(buffer).digest("base64");
-    return hashes.includes(`${algorithm}-${digest}`);
-  }
-  return false;
-}
-
-function resolveTarballFromMetadata(
-  packageName: string,
-  requestPathname: string,
-  upstreamMetadata: JsonObject,
-  registryUrl: URL,
-  assignedRegistry: boolean,
-  rules: RegistryRules
-): TarballResolution | null {
-  const canonicalPath = `/${packageName}${requestPathname.slice(requestPathname.indexOf("/-/"))}`;
-  const assignedPath = assignedRegistry && canonicalPath.startsWith(`/${packageName}${registryTarballMarker}`);
-  const versions = (upstreamMetadata.versions ?? {}) as Record<string, JsonObject>;
-  const bound = rules.hasPinnedVersions(packageName);
-  const owners = new Map<string, string | null>();
-  let selected: (TarballResolution & { path: string }) | undefined;
-
-  for (const [version, record] of Object.entries(versions)) {
-    const dist = record.dist as JsonObject | undefined;
-    if (typeof dist?.tarball !== "string") continue;
-    const versionPath = assignedPath ? registryTarballPath(packageName, version) : standardTarballPath(packageName, version);
-    if (!bound && assignedPath && versionPath !== canonicalPath) continue;
-    if (assignedRegistry && !URL.canParse(dist.tarball, registryUrl)) {
-      throw new RegistrySourceError("The assigned registry returned an invalid archive URL.");
-    }
-    const tarballUrl = new URL(dist.tarball, assignedRegistry ? registryUrl : undefined).href;
-    const archive = { integrity: dist.integrity, packageName, tarballUrl, version };
-    if (!bound && assignedPath) return archive;
-
-    const advertised = resolveProxyTarballPathname(tarballUrl, registryUrl);
-    const path = extractTarballPackageName(advertised) === packageName
-      ? "/" + packageName + advertised.slice(advertised.indexOf("/-/")) : advertised;
-    if (!bound) {
-      if (path === canonicalPath) return archive;
-      continue;
-    }
-
-    // Both the version-bound client path and the underlying registry path
-    // need a unique owner, including when an unlisted version claims them.
-    owners.set(path, owners.has(path) ? null : version);
-    if (versionPath !== canonicalPath) continue;
-    if (assignedRegistry && !assignedPath && path !== canonicalPath) return null;
-    selected = { ...archive, path };
-  }
-
-  if (!selected || owners.get(selected.path) !== selected.version) return null;
-  if (owners.has(canonicalPath) && owners.get(canonicalPath) !== selected.version) return null;
-  // An alias is permitted upstream, but never borrow another version's
-  // standard filename, even after that release disappears from metadata.
-  const claimedVersion = standardTarballVersion(packageName, selected.path);
-  if (claimedVersion !== selected.version && semver.valid(claimedVersion)) return null;
-  return selected;
 }
 
 function incompleteUpstreamResponse(): Response {

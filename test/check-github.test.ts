@@ -6,7 +6,9 @@ import { DatabaseSync } from "node:sqlite";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { runCheck } from "../src/check";
 import { GitHubCheck } from "../src/check-github";
+import * as client from "../src/doctor-client";
 import { resolveStartCommandOptions } from "../src/config";
 import { releasePolicies } from "../src/github-release-policy";
 import { GitHubReleases } from "../src/github-releases";
@@ -34,11 +36,13 @@ const request = vi.fn<typeof fetch>();
 const asset = () => ({ id: 9, name: "tool-1.0.0.tgz", state: "uploaded", size: bytes.length, digest: sha256(bytes) });
 const sri = (algorithm: string) => algorithm + "-" + createHash(algorithm).update(bytes).digest("base64");
 
-function listing(tags = [tag], assets = [asset()]) {
+function listing(tags = [tag], assets = [asset()], bodies?: Map<number, Buffer | number>) {
   request.mockImplementation(async url => {
     const pathname = new URL(String(url)).pathname;
     if (pathname === "/repos/acme/dist/releases") return Response.json(tags);
     if (pathname === "/repos/acme/dist/releases/1/assets") return Response.json(assets);
+    const body = bodies?.get(Number(pathname.split("/").at(-1)));
+    if (body !== undefined) return typeof body === "number" ? new Response(token, { status: body }) : new Response(body);
     return new Response(null, { status: 404 });
   });
 }
@@ -74,15 +78,19 @@ afterEach(async () => {
   online.close();
   db?.close();
   db = undefined;
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   await rm(root, { recursive: true, force: true });
-  for (const [, init] of request.mock.calls) {
-    expect(new Headers(init?.headers).get("accept")).toBe("application/vnd.github+json");
-  }
 });
 
 describe("GitHub preflight", () => {
+  afterEach(() => {
+    for (const [, init] of request.mock.calls) {
+      expect(new Headers(init?.headers).get("accept")).toBe("application/vnd.github+json");
+    }
+  });
+
   it("checks manual archives against digest history without requiring a live release or grant", async () => {
     expect(await online.inspectLocalHistory(policy, version, bytes)).toBeUndefined();
     await expect(stat(path.join(root, "cache"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -218,6 +226,146 @@ describe("GitHub preflight", () => {
     expect((await online.inspectLocalHistory(policy, version, bytes))?.status).toBe("ERROR");
     expect((await online.inspect(policy, version)).status).toBe("ERROR");
     expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe("GitHub archive verification", () => {
+  let verify: GitHubCheck;
+  beforeEach(() => { verify = new GitHubCheck(options, true, true); });
+  afterEach(() => {
+    verify.close();
+    for (const [url, init] of request.mock.calls) {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("authorization")).toBe("Bearer " + token);
+      expect(headers.get("accept")).toBe(new URL(String(url)).pathname.includes("/releases/assets/")
+        ? "application/octet-stream" : "application/vnd.github+json");
+    }
+  });
+
+  function sidecar() {
+    return {
+      schemaVersion: 1,
+      archive: { name: asset().name, size: bytes.length, sha256: sha256(bytes), integrity: sri("sha512") },
+      manifest: { name, version }
+    };
+  }
+
+  function published(metadata?: unknown, archive: Buffer | number = bytes) {
+    const assets = [asset()];
+    const bodies = new Map<number, Buffer | number>([[asset().id, archive]]);
+    if (metadata !== undefined) {
+      const body = Buffer.from(JSON.stringify(metadata));
+      assets.push({ ...asset(), id: 10, name: asset().name + ".metadata.json", digest: sha256(body), size: body.length });
+      bodies.set(10, body);
+    }
+    listing([tag], assets, bodies);
+  }
+
+  it("connects --verify-archives to the live release without enabling downloads for --check-github", async () => {
+    vi.spyOn(os, "homedir").mockReturnValue(path.join(root, "home"));
+    const settings = { registry: "http://127.0.0.1:4873/" };
+    vi.spyOn(client, "inspectClient").mockImplementation(async dir => ({
+      root: dir, manager: "npm", registries: client.clientRegistries(settings, "npm"),
+      settings, lockDirs: [dir], manifests: [], ignoredConfigs: []
+    }));
+    const { repository, assetPattern, versionRange } = policy;
+    await writeFile(path.join(root, "miopa.config.json"), JSON.stringify({
+      mode: "through", githubReleases: { [name]: { repository, assetPattern, versionRange, onDemand: true } }
+    }));
+    await writeFile(path.join(root, "package-lock.json"), JSON.stringify({
+      lockfileVersion: 3, packages: { ["node_modules/" + name]: { version, integrity: sri("sha512") } }
+    }));
+    published(sidecar());
+    const check = async (flag: string) => {
+      const report = await runCheck([flag, "--json"], root);
+      expect(report.exitCode, report.lines.join(" ")).toBe(0);
+      return JSON.parse(report.lines[0]).packages[0];
+    };
+    expect(await check("--check-github")).toMatchObject({ status: "REMOTE", source: "github" });
+    expect(request).toHaveBeenCalledTimes(2);
+    request.mockClear();
+    expect(await check("--verify-archives")).toMatchObject({ status: "PASS", source: "github" });
+    expect(request).toHaveBeenCalledTimes(4);
+    await expect(stat(path.join(root, "cache"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each([false, true])("verifies the published manifest and actual bytes without creating a cache (onDemand=%s)", async onDemand => {
+    published(sidecar());
+    const hash = createHash("sha512").update(bytes).digest("base64url");
+    const result = await verify.inspect({ ...policy, onDemand }, version, sri("sha512"), hash);
+    expect(result.status).toBe("PASS");
+    expect(request).toHaveBeenCalledTimes(4);
+    await expect(stat(path.join(root, "cache"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("verifies legacy archives without sidecars and checks both the URL and strongest lock hash", async () => {
+    published();
+    expect((await verify.inspect(policy, version, sri("sha256"))).status).toBe("PASS");
+    const wrong = createHash("sha512").update("wrong");
+    expect((await verify.inspect(policy, version, sri("sha1") + " sha512-" + wrong.copy().digest("base64"))).status).toBe("BLOCK");
+    expect((await verify.inspect(policy, version, undefined, wrong.digest("base64url"))).status).toBe("BLOCK");
+    expect((await verify.inspect({ ...policy, name: "@team/other" }, version)).status).toBe("BLOCK");
+  });
+
+  it.each(["manifest", "hash", "schema"])("blocks a sidecar with an incorrect %s even during startup-only verification", async kind => {
+    const metadata = sidecar();
+    if (kind === "manifest") Object.assign(metadata.manifest, { dependencies: { [token]: "*" } });
+    if (kind === "hash") metadata.archive.sha256 = sha256(Buffer.from("wrong"));
+    if (kind === "schema") metadata.schemaVersion = 2;
+    published(metadata);
+    const result = await verify.inspect({ ...policy, onDemand: false }, version);
+    expect(result.status).toBe("BLOCK");
+    expect(result.reason).not.toContain(token);
+  });
+
+  it("downloads a fresh copy even with cached bytes and never changes cache grants or history", async () => {
+    const cache = await seed();
+    const snapshot = () => [cache.prepare("SELECT * FROM archives").all(), cache.prepare("SELECT * FROM release_checks").all()];
+    const before = snapshot();
+    published(sidecar());
+    expect((await verify.inspect(policy, version)).status).toBe("PASS");
+    expect(request).toHaveBeenCalledTimes(4);
+    published(sidecar(), Buffer.alloc(bytes.length));
+    expect((await verify.inspect(policy, version)).status).toBe("BLOCK");
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("does not let a valid download mask a corrupt retained copy", async () => {
+    const cache = await seed();
+    cache.prepare("UPDATE archives SET bytes = ?").run(Buffer.from("bad"));
+    published();
+    expect((await verify.inspect(policy, version)).status).toBe("BLOCK");
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("rejects an invalid sidecar listing before starting a download", async () => {
+    listing([tag], [asset(), { ...asset(), id: 10, name: asset().name + ".metadata.json", size: 0 }]);
+    expect((await verify.inspect(policy, version)).status).toBe("BLOCK");
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps eviction history and does not fetch a replacement archive", async () => {
+    const cache = await seed();
+    cache.prepare("UPDATE archives SET digest = ?, bytes = NULL").run(sha256(Buffer.from("first")));
+    published();
+    expect((await verify.inspect(policy, version)).status).toBe("BLOCK");
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([[404, "MISSING"], [401, "BLOCK"], [503, "ERROR"]] as const)(
+    "propagates a failed archive GET (HTTP %i) without falling back to cache", async (status, expected) => {
+      await seed();
+      published(undefined, status);
+      const result = await verify.inspect(policy, version);
+      expect(result.status).toBe(expected);
+      expect(result.reason).not.toContain(token);
+    }
+  );
+
+  it("does not fetch a version unavailable under startup selection", async () => {
+    listing([tag, newer]);
+    expect((await verify.inspect({ ...policy, onDemand: false }, version)).status).toBe("MISSING");
+    expect(request).toHaveBeenCalledOnce();
   });
 });
 

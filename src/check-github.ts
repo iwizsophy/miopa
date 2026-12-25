@@ -8,19 +8,20 @@ import {
 import { inspectArchive } from "./local-packages";
 import { compatibleLockIntegrity, matchesLockIntegrity } from "./lock-integrity";
 import { releaseCacheFile, sha256, sourceKey } from "./release-cache";
-import { releaseFiles } from "./release-metadata";
+import { compareMetadata, decodeMetadata, releaseFiles, type ReleaseFiles } from "./release-metadata";
 import type { StartCommandOptions } from "./types";
 
 type Result = { status: "PASS" | "REMOTE" | "MISSING" | "BLOCK" | "ERROR"; reason: string };
 const mismatch: Result = { status: "BLOCK", reason: "GitHub archive integrity or identity mismatch" };
 
 // Never open the synchronization cache for writing, renew a grant or start a gate.
-// A positive remote result means the asset exists. Only a local body can be verified.
+// Only an explicit archive check downloads bodies. Listing-only checks may report REMOTE.
 export class GitHubCheck {
   private db?: DatabaseSync;
   private client?: Promise<GitHubReleases>;
 
-  constructor(private readonly options: StartCommandOptions, private readonly online: boolean) {}
+  constructor(private readonly options: StartCommandOptions, private readonly online: boolean,
+    private readonly verifyArchives = false) {}
 
   private async database() {
     if (this.db) return this.db;
@@ -66,6 +67,8 @@ export class GitHubCheck {
       }
       const client = await (this.client ??= githubToken().then(token => new GitHubReleases(token)));
       let asset: CheckedAsset | undefined;
+      let downloaded: Buffer | undefined;
+      let metadata: Buffer | undefined;
 
       if (this.online) {
         const tags = await client.tags(rule.repository);
@@ -87,7 +90,14 @@ export class GitHubCheck {
           }
         }
         const assets = await client.assets(rule.repository, tag);
-        const files = rule.onDemand ? releaseFiles(rule, version, assets) : { archive: selectAsset(rule, version, assets) };
+        let files: ReleaseFiles;
+        try {
+          files = rule.onDemand || this.verifyArchives
+            ? releaseFiles(rule, version, assets) : { archive: selectAsset(rule, version, assets) };
+        } catch (error) {
+          if (error instanceof MissingReleaseArchive || !this.verifyArchives) throw error;
+          return mismatch;
+        }
         asset = files.archive;
         if (cached && cached.digest !== asset.digest) return mismatch;
         if (files.metadata && db?.prepare(`SELECT 1 FROM metadata_mismatches
@@ -95,9 +105,14 @@ export class GitHubCheck {
           .get(key, version, asset.digest, files.metadata.digest)) return mismatch;
         const missing = db?.prepare("SELECT assetId FROM missing_archives WHERE source = ? AND version = ?").get(key, version);
         if (missing?.assetId === asset.id) await client.confirmArchive(rule.repository, asset);
-        if (!retained) {
+        if (!retained || this.verifyArchives) {
           if (integrity !== undefined && !compatibleLockIntegrity(integrity, asset.digest, hash)) return mismatch;
-          return { status: "REMOTE", reason: "GitHub archive listed, archive contents not verified" };
+          if (!this.verifyArchives) return { status: "REMOTE", reason: "GitHub archive listed, archive contents not verified" };
+          // Verify the current GET even if the cache holds a valid copy. A
+          // working release must not hide corrupt bytes in the retained copy.
+          downloaded = await client.download(rule.repository, asset);
+          if (retained && (!(cached?.bytes instanceof Uint8Array) || !downloaded.equals(cached.bytes))) return mismatch;
+          if (files.metadata) metadata = await client.download(rule.repository, files.metadata);
         }
       } else {
         const check = db?.prepare(`SELECT checked, expires, suspended, credential FROM release_checks
@@ -110,15 +125,20 @@ export class GitHubCheck {
         }
       }
 
-      if (!(cached?.bytes instanceof Uint8Array)) return mismatch;
-      const bytes = Buffer.from(cached.bytes);
-      if (sha256(bytes) !== cached.digest || (asset && bytes.length !== asset.size) ||
-          (integrity !== undefined && !matchesLockIntegrity(bytes, integrity))) return mismatch;
+      let bytes = downloaded;
+      if (!bytes) {
+        if (!(cached?.bytes instanceof Uint8Array)) return mismatch;
+        bytes = Buffer.from(cached.bytes);
+        if (sha256(bytes) !== cached.digest || (asset && bytes.length !== asset.size)) return mismatch;
+      }
+      if (integrity !== undefined && !matchesLockIntegrity(bytes, integrity)) return mismatch;
       try {
-        const archive = await inspectArchive("GitHub cache", bytes);
+        const archive = await inspectArchive("GitHub Releases", bytes, this.verifyArchives ? "release" : "local");
         if (archive.manifest.name !== rule.name || archive.manifest.version !== version ||
             (hash !== undefined && !archive.pathname.endsWith("/" + hash + ".tgz"))) return mismatch;
+        if (metadata && asset) compareMetadata(decodeMetadata(metadata, rule, version, asset, "published"), archive);
       } catch { return mismatch; }
+      if (downloaded) return { status: "PASS", reason: "Downloaded GitHub archive verified" };
       return { status: "PASS", reason: asset ? "GitHub release and cached archive verified" : "Cached archive verified locally" };
     } catch (error) {
       if (error instanceof MissingReleaseArchive) return { status: "MISSING", reason: "GitHub release archive missing" };

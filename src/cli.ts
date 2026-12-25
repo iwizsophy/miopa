@@ -3,6 +3,7 @@ import { resolveGenerateAllowlistCommandOptions, resolveStartCommandOptions } fr
 import { generateAllowlist } from "./generate-allowlist";
 import { startServer } from "./server";
 import { runUpdatePolicy, updatePolicyUsage } from "./update-policy";
+import { policyRetireUsage } from "./policy-retire";
 import { policyDiffUsage, policyValidateUsage, runPolicyReview } from "./policy-review";
 import { diffUsage, runDiff } from "./diff";
 import { checkUsage, runCheck } from "./check";
@@ -10,6 +11,7 @@ import { scanUsage, runScan } from "./scan";
 import { explainUsage, runExplain } from "./explain";
 import { doctorUsage, runDoctor } from "./doctor";
 import { importUsage, runImport } from "./import-package";
+import { releaseVerifyUsage, runReleaseVerify } from "./release-verify";
 import { generateMetadataUsage, runGenerateMetadata } from "./release-metadata";
 import { refreshUsage, runRefresh } from "./refresh-metadata";
 
@@ -18,6 +20,7 @@ function printUsage(): void {
   miopa start [--config <path>] [--mode <record|enforce|through>] [--host <host>] [--port <port>] [--local-dir <folder>] [--allowlist <path>] [--log-file <path>] [--upstream-registry <url>] [--expose-request-id-header]
   ${updatePolicyUsage}
   ${policyValidateUsage}
+  ${policyRetireUsage}
   ${policyDiffUsage}
   miopa update-osv [--full]
   ${explainUsage}
@@ -26,6 +29,7 @@ function printUsage(): void {
   ${diffUsage}
   miopa generate-allowlist [--logs <path>] [--lockfile <path>] [--out <path>]
   ${generateMetadataUsage}
+  ${releaseVerifyUsage}
   ${refreshUsage}
   ${importUsage}
   ${doctorUsage}`);
@@ -36,8 +40,9 @@ async function main(): Promise<void> {
   const cwd = process.cwd();
 
   if (!command || ["--help", "-h", "help"].includes(command) ||
-      (command === "policy" && rest.length === 2 && ["validate", "diff"].includes(rest[0]) && ["--help", "-h"].includes(rest[1])) ||
-      (["start", "policy", "generate-allowlist", "generate-metadata", "refresh", "import", "update-policy", "update-osv", "explain", "scan", "check", "diff"].includes(command) &&
+      (command === "release" && rest.length === 2 && rest[0] === "verify" && ["--help", "-h"].includes(rest[1])) ||
+      (command === "policy" && rest.length === 2 && ["validate", "diff", "retire"].includes(rest[0]) && ["--help", "-h"].includes(rest[1])) ||
+      (["start", "policy", "release", "generate-allowlist", "generate-metadata", "refresh", "import", "update-policy", "update-osv", "explain", "scan", "check", "diff"].includes(command) &&
         rest.length === 1 && ["--help", "-h"].includes(rest[0]))) {
     printUsage();
     process.exitCode = 0;
@@ -96,13 +101,13 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "explain" || command === "doctor" || command === "scan" || command === "check" || command === "diff" || command === "policy") {
+  if (command === "explain" || command === "doctor" || command === "scan" || command === "check" || command === "diff" || command === "policy" || command === "release") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
       console.log(doctorUsage);
       return;
     }
     try {
-      const run = { explain: runExplain, doctor: runDoctor, scan: runScan, check: runCheck, diff: runDiff, policy: runPolicyReview }[command];
+      const run = { explain: runExplain, doctor: runDoctor, scan: runScan, check: runCheck, diff: runDiff, policy: runPolicyReview, release: runReleaseVerify }[command];
       const report = await run(rest, cwd);
       console.log(report.lines.join("\n"));
       process.exitCode = report.exitCode;

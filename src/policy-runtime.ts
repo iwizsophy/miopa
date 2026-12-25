@@ -5,7 +5,7 @@ import { assertSharedArchives } from "./package-sources";
 import { openOsvStore } from "./osv-store";
 import { applyPolicy, type EffectiveOptions } from "./policy-document";
 import { policySource } from "./policy-source";
-import { updatePolicy } from "./policy-store";
+import { updatePolicy, workstationNames } from "./policy-store";
 import { securityPolicy } from "./security-policy";
 import type { RuntimeContext, StartCommandOptions } from "./types";
 
@@ -29,10 +29,30 @@ async function replacePolicy(current: RuntimeContext, options: EffectiveOptions)
   }
 }
 
-export async function managedRuntime(options: StartCommandOptions, initialize: (o: EffectiveOptions) => Promise<RuntimeContext>) {
+async function closeRuntime(runtime: RuntimeContext, keep?: RuntimeContext) {
+  try { if (runtime.logger !== keep?.logger) await runtime.logger.close(); } finally {
+    try { if (runtime.releaseCache !== keep?.releaseCache) await runtime.releaseCache.close(); } finally {
+      if (runtime.osv !== keep?.osv) await runtime.osv?.close();
+    }
+  }
+}
+
+export async function managedRuntime(raw: StartCommandOptions, initialize: (o: EffectiveOptions) => Promise<RuntimeContext>) {
+  const options = await workstationNames(raw);
   const interval = options.sharedPolicy && policySource(options.sharedPolicy).refreshMinutes * 60_000;
-  let snapshot = interval ? await updatePolicy(options, true) : undefined;
-  let current = await initialize(snapshot ? applyPolicy(options, snapshot.document) : options);
+  let snapshot: Awaited<ReturnType<typeof updatePolicy>> | undefined;
+  let current!: RuntimeContext;
+  try {
+    if (interval) {
+      snapshot = await updatePolicy(options, true, undefined, async state => {
+        current = await initialize(applyPolicy(options, state.document));
+      });
+    } else current = await initialize(options);
+    await workstationNames(raw, true, options);
+  } catch (error) {
+    if (current) await closeRuntime(current);
+    throw error;
+  }
   let suspended = false;
   let closed = false;
   let pending: Promise<void> | undefined;
@@ -68,11 +88,16 @@ export async function managedRuntime(options: StartCommandOptions, initialize: (
   }
 
   async function reload() {
+    let prepared: RuntimeContext | undefined;
     try {
-      const next = await updatePolicy(options, true, snapshot);
-      if (next.document.revision !== snapshot?.document.revision) {
+      const next = await updatePolicy(options, true, snapshot, async state => {
+        if (state.document.revision !== snapshot?.document.revision) {
+          prepared = await replacePolicy(current, applyPolicy(options, state.document));
+        }
+      });
+      if (prepared) {
         const previous = current;
-        current = await replacePolicy(previous, applyPolicy(options, next.document));
+        current = prepared;
         await retire(previous, false);
       }
       const changed = suspended || snapshot?.offline !== next.offline || snapshot.document.revision !== next.document.revision;
@@ -81,6 +106,7 @@ export async function managedRuntime(options: StartCommandOptions, initialize: (
       if (changed) announce();
     } catch {
       suspended = true;
+      if (prepared && prepared !== current) await closeRuntime(prepared, current);
       console.error("Shared policy update failed. Delivery suspended until a valid policy is available.");
     }
   }
@@ -112,9 +138,7 @@ export async function managedRuntime(options: StartCommandOptions, initialize: (
       closed = true;
       clearTimeout(timer);
       await pending;
-      try { await current.logger.close(); } finally {
-        try { await current.releaseCache.close(); } finally { await current.osv?.close(); }
-      }
+      await closeRuntime(current);
     }
   };
 }

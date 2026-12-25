@@ -27,11 +27,11 @@ async function call(...args: string[]) {
   await vi.dynamicImportSettled();
 }
 
-it("lists both commands from policy and subcommand help", async () => {
-  for (const args of [["--help"], ["validate", "--help"], ["diff", "-h"]]) {
+it("lists all policy commands from policy and subcommand help", async () => {
+  for (const args of [["--help"], ["validate", "--help"], ["diff", "-h"], ["retire", "--help"]]) {
     await call(...args);
     expect(process.exitCode).toBe(0);
-    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/miopa policy validate[\s\S]+miopa policy diff/));
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/miopa policy validate[\s\S]+miopa policy retire[\s\S]+miopa policy diff/));
     expect(run).not.toHaveBeenCalled();
     vi.clearAllMocks();
     vi.resetModules();

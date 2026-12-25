@@ -2,6 +2,12 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Keep internal names and local scopes reserved when a later configuration omits them. Use `miopa policy retire` to retain the reservation on new machines, and `unreserve` for deliberate releases. Policy reviews flag both lost and explicitly released reservations.
+- Run `miopa release verify` to check a release directory or a single archive and its metadata against the proposed tag and shared policy before upload.
+- Use `miopa check --verify-archives` to download and verify allowed registry and GitHub archives without installing packages or updating the release cache.
+
 ## 0.7.0
 
 You can now check GitHub access before the first sync and see how a proposed shared policy affects one workstation or several projects. Existing configurations need no changes.
@@ -82,6 +88,12 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- Miopa は配布設定を削除した後も、社内パッケージ名やスコープの予約を端末に残します。`miopa policy retire` で新しい端末にも予約を引き継げます。意図的に予約を解除する場合は `unreserve` に対象を指定します。予約が消える変更や明示的な解除は、設定の差分で確認できます。
+- `miopa release verify` で、公開前にアーカイブと添付用のメタデータをタグや共有ポリシーと照合できます。一つのアーカイブとリリース用フォルダーのどちらも指定できます。
+- `miopa check --verify-archives` で、レジストリや GitHub Releases から配信条件を満たすアーカイブを取得し、インストール前に検証できます。Miopa は配布用のキャッシュを更新しません。
 
 ### 0.7.0
 

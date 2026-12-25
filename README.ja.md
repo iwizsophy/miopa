@@ -275,12 +275,36 @@ Miopa はアーカイブをプロジェクトの外にあるユーザー別の�
 
 配布者は依存情報とハッシュ値を含む JSON ファイルをアーカイブごとに添付できます。たとえば、手元にない旧バージョンが2件あり、両方にメタデータが付いていれば、一覧の作成に必要な添付ファイルは2件の JSON だけです。Miopa は npm が選んだバージョンの `.tgz` を後から取得します。
 
-**新しく配布する場合**は、`npm pack` で作ったアーカイブのファイル名を決めてから、次の手順で JSON ファイルを生成します。ここでは、作成済みのリリース `v1.6.0` に両方のファイルを添付します。
+**新しく配布する場合**は、`npm pack` で作ったアーカイブの名前を決めてから、JSON ファイルを生成します。共有ポリシーを使う場合は、GitHub にアップロードする前に配布物を検証できます。
+
+この例では `@framework/core@1.6.0` のアーカイブを `dist/core-1.6.0.tgz` として保存します。次の共有ポリシーを `miopa.policy.json` に記載してください。保持件数を指定する `keepLatest` は端末側の設定にだけ含めます。アップロードする前に GitHub でリリースの下書きを作成し、タグに `v1.6.0` を指定してください。
+
+```json
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "githubReleases": {
+    "@framework/core": {
+      "repository": "company/framework-core",
+      "assetPattern": "core-*.tgz",
+      "versionRange": "1.x"
+    }
+  }
+}
+```
 
 ```bash
-miopa generate-metadata core-1.6.0.tgz
-gh release upload v1.6.0 core-1.6.0.tgz core-1.6.0.tgz.metadata.json --repo company/framework-core
+miopa generate-metadata dist/core-1.6.0.tgz || exit 1
+miopa release verify ./dist --tag v1.6.0 --repository company/framework-core --policy-file ./miopa.policy.json --json || exit 1
+# 検証が成功したら、下書きのリリースに両方のファイルを添付します。
+gh release upload v1.6.0 dist/core-1.6.0.tgz dist/core-1.6.0.tgz.metadata.json --repo company/framework-core
 ```
+
+`release verify` は手元のファイルだけを読み、安定版のタグ（`v1.6.0` または `1.6.0`）、パッケージ名、バージョン範囲、ファイル名、ハッシュ値を検査します。依存関係を含む `package.json` の全項目も添付用の JSON と照合します。どちらのファイルにも UTF-8 を使い、同じオブジェクト内でキーが重複しないようにしてください。
+
+フォルダーを指定すると、Miopa は直下のファイルを一つのリリースとして扱います。指定したリポジトリとタグで配布するすべてのパッケージについて、アーカイブと対応する JSON を用意してください。ファイル名のパターンに複数のアーカイブが一致する場合や、片方のファイルしかない場合は検証に失敗します。一組だけ調べるにはフォルダーの代わりに `.tgz` を指定します。
+
+CI では配布先の誤りを検出できるように `--repository` を指定してください。省略すると Miopa が配布設定からリポジトリを判定します。終了コードは成功時に `0`、配布物に不備があれば `1`、引数やポリシー、入力先に誤りがあれば `2` です。`--json` を指定すると、ファイルごとの結果を `packages`、入力エラーを `error` で確認できます。GitHub の権限やアップロードの成否は別途確認してください。
 
 **配布済みの場合**は元の `.tgz` をそのリリースからダウンロードし、`miopa generate-metadata` で JSON ファイルを生成します。リリースには JSON ファイルだけを追加してください。
 
@@ -482,15 +506,21 @@ miopa doctor @team/widget --server-dir ../gate --check-github
 miopa check --server-dir ../gate
 miopa check --lockfile ./pnpm-lock.yaml --server-dir ../gate --check-github --json
 miopa check --offline --server-dir ../gate
+miopa check --server-dir ../gate --verify-archives --json
 ```
 
 `--project`、`--server-dir`、`--config`、`--manager`、`--gate-url`、`--registry` は `doctor` と同じように指定します。`--lockfile` を指定したときの `--project` の既定値は、そのファイルがあるディレクトリです。既定の `enforce` モードでは有効な許可リストが必要です。
 
-- Miopa はレジストリからの取得に適用する配信条件を判定します。OSV の照合には手元のデータを使います。公開日時が必要な場合だけ公開 npm からメタデータを取得します。`--offline` を指定するとレジストリには接続しません。この場合、公開日時を確認する必要があると `ERROR` を返します。
+- Miopa はレジストリからの取得に適用する配信条件を判定します。OSV の照合には手元のデータを使います。既定では、公開日時が必要な場合だけ公開 npm からメタデータを取得します。`--offline` を指定するとレジストリには接続しません。この場合、公開日時を確認する必要があると `ERROR` を返します。
 - Miopa は手動で登録したアーカイブを手元で検証します。GitHub Releases の同じバージョンの記録とハッシュ値が異なれば `BLOCK` を返します。キャッシュから本体を削除した後も、記録が残っていれば照合の対象です。
 - 通常、Miopa は GitHub に接続せずに GitHub Releases のキャッシュを検証します。オンラインでの確認が必要な場合は `--check-github` を付けて再実行してください。リリースと添付ファイルの一覧を確認します。`--offline` とは併用できません。キャッシュやオフラインで使える期限は更新しません。
 
-Miopa はアーカイブをダウンロードせず、レジストリにそのバージョンがあるかどうかも確認しません。検査に通ってもインストールが成功するとは限りません。
+通常の検査ではアーカイブをダウンロードせず、レジストリにそのバージョンがあるかどうかも確認しません。配布中のファイルを調べるには `--verify-archives` を指定します。
+
+- Miopa は配信条件を満たすアーカイブを取得し、パッケージ名とバージョンを確認します。レジストリから取得する場合は `+cpu.1` などのビルド識別子も照合します。取得したファイルは、ロックファイルのハッシュ値、許可リストの固定値、配布元の検証値のうち、指定があるものすべてと照合します。ロックファイルと配布元の `integrity` がどちらもなく、固定値もない場合は取得を拒否します。リダイレクト先も含め、取得先は設定したレジストリと同じオリジンで、指定のパス配下に限ります。
+- GitHub Releases のアーカイブはキャッシュにあっても再取得します。Miopa は GitHub が示すサイズと SHA-256 を検証し、添付のメタデータがあればアーカイブと照合します。
+
+この検査ではダウンロードの通信量が増えます。Miopa はパッケージのインストールやスクリプトの実行、配布用キャッシュの更新、オフラインで使える期限の延長は行いません。`--offline` や `--policy-file` とは併用できません。検査に通ってもインストールが成功するとは限りません。
 
 `--json` を付けると、パッケージごとの結果を `packages`、件数を `summary`、終了コードを `exitCode` に出力します。共有ポリシーを適用したときの `policyRevision` は、その `revision` の値です。検査を開始できない場合は `error` と `exitCode` を返します。
 
@@ -512,7 +542,7 @@ miopa check --policy-file ../policies/miopa.policy.json --server-dir ../gate --j
 
 Miopa は今回の検査に限り、手元に保存した共有ポリシーの代わりに指定ファイルを使います。端末の配布元や取得制限、手動登録したパッケージ、`enforce` モードの許可リストは引き続き適用します。共有先の設定や初回の同期は不要です。検査結果の JSON には `"simulation": true` と候補の `policyRevision` が入ります。稼働中のサーバーやキャッシュには反映しません。Git の基準版から `revision` を増やしたかどうかは `miopa policy diff` で確認してください。
 
-候補を指定すると、既定では公開 npm にも GitHub にも問い合わせません。公開日時が必要な場合は `ERROR` になります。社内パッケージの配布設定を削除すると、公開 npm にその名前を送信する可能性があります。配布元を確認したうえで、公開日時を調べるには `--check-npm`、GitHub Releases の一覧を確認するには `--check-github` を追加してください。両方を指定できますが、`--offline` とは併用できません。
+候補を指定すると、既定では公開 npm にも GitHub にも問い合わせません。公開日時が必要な場合は `ERROR` になります。予約履歴がない端末で社内パッケージの指定を省くと、公開 npm にその名前を送信する可能性があります。配布元を確認したうえで、公開日時を調べるには `--check-npm`、GitHub Releases の一覧を確認するには `--check-github` を追加してください。両方を指定できますが、`--offline` とは併用できません。
 
 ## Git のコミットと比較して依存関係の変更を調べる
 
@@ -569,7 +599,7 @@ miopa explain @types/node@24.12.2
 - `pass` や `range` で取得できるバージョンでも固定値は有効です。レジストリが同じ方式で異なるハッシュ値を示すと、Miopa はそのバージョンを一覧から除きます。アーカイブへの直接の `GET` と `HEAD` には HTTP `403` を返します。
 - 一つでもハッシュ値を固定すると、Miopa はそのパッケージの全バージョンに `/@team/widget/-/widget-1.0.0.tgz` のようなバージョン入りの配信パスを使います。`packageSources` で指定したレジストリには引き続き `/-/miopa-registry/` を使います。古いロックファイルに `/@team/widget/-/latest.tgz` のようなパスが残っている場合は、Miopa を経由してロックファイルを更新し、差分を確認してください。
 - `HEAD` で確認するのはメタデータだけです。`GET` では配信前にアーカイブ全体を固定値と照合します。上流の `dist.integrity` があれば、その値とも照合します。どちらかと一致しなければ HTTP `502` を返します。
-- `miopa explain` で固定値を確認できます。`miopa check` はロックファイルの値が固定値と異なると `BLOCK`、同じ方式の値がないと `WARN` を返します。`miopa diff` は固定値の変更や、取得を許可したまま固定値だけを削除した場合に確認を促します。
+- `miopa explain` で固定値を確認できます。`miopa check` はロックファイルの値が固定値と異なると `BLOCK`、同じ方式の値がないと `WARN` を返します。`--verify-archives` を付けると、Miopa は取得したファイルを固定値と直接照合できます。`miopa diff` は固定値の変更や、取得を許可したまま固定値だけを削除した場合に確認を促します。
 
 固定値は Miopa を経由してレジストリから取得するときに適用します。ローカルのアーカイブと GitHub Releases にはそれぞれの検証手順があります。Miopa を経由しない取得やクライアントのキャッシュの再利用は対象外です。
 
@@ -647,7 +677,18 @@ miopa start --config ./miopa.config.json
 
 Miopa は次の定期更新で、共有ポリシーに追加したパッケージと配布設定を変更したパッケージだけを同期します。配布設定が変わらず `onDemand` が `false` のパッケージは、再起動するまで新しい版を取り込みません。端末で保持件数を変更した場合も再起動が必要です。
 
-配布を終了するときは、`githubReleases` から対象を削除した後も、`packageSources` に名前またはスコープの `local` 指定を残してください。指定をすべて削除すると、端末の設定に従って外部のレジストリに問い合わせる場合があります。
+### 配布を終了したパッケージの名前を保護する
+
+Miopa は `githubReleases` に登録した名前と、`packageSources` で `local` を指定した名前やスコープを端末に記録します。後から設定を削除しても、同じ設定を使う端末では予約を維持し、外部のレジストリには問い合わせません。設定の適用に失敗した場合も、それまでの予約は残ります。新しい端末や CI でも保護するために、共有ポリシーにも予約を残してください。
+
+```sh
+miopa policy retire @team/widget --file miopa.policy.json > next.policy.json
+miopa policy validate --file next.policy.json
+```
+
+`policy retire` は対象の配布設定を削除し、名前を `local` として予約した共有ポリシー案を出力します。`revision` は 1 増えます。元のファイルを誤って空にしないよう、出力先には別のファイルを指定してください。内容を確認してから差し替えます。
+
+意図的に予約を解除するときは、予約した設定ファイルから対象の指定を削除し、同じファイルに `"unreserve": ["@team/widget"]` を追加します。`@team/*` が予約されている間は、個別の名前を解除する際にその名前の取得先 URL も指定してください。設定ファイルの場所や共有ポリシーの参照先を変えた場合や、キャッシュを消した場合は、以前の履歴を引き継げません。詳しくは[名前の予約と例外の扱い（英語）](./POLICY.md#retiring-internal-names)を参照してください。
 
 ### 共有ポリシーの変更をマージ前に確認する
 
