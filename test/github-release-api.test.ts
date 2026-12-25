@@ -6,7 +6,7 @@ import { sha256 } from "../src/release-cache";
 const repository = "example/tools";
 const api = "https://api.github.com/repos/example/tools/releases";
 const row = { id: 10, tag_name: "v1.0.0", draft: false, prerelease: false };
-const tag = { id: row.id, version: "1.0.0" };
+const tag = { id: row.id, version: "1.0.0", tagName: row.tag_name };
 const bytes = Buffer.from("fixture");
 const tgz = { id: 9, name: "tool.tgz", state: "uploaded", digest: sha256(bytes), size: bytes.length };
 const metadata = { ...tgz, id: 11, name: "tool.tgz.metadata.json" };

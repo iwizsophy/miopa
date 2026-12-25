@@ -82,7 +82,9 @@ describe("GitHub Releases API", () => {
       return Response.json([row], { headers: { link: '<https://api.github.com/repositories/12/releases?after=cursor7>; rel="next"' } });
     });
     vi.stubGlobal("fetch", fetcher);
-    expect(await new GitHubReleases("fixture").tags(repo)).toEqual([{ id: 7, version: "1.0.1" }, { id: 8, version: "1.0.2" }]);
+    expect(await new GitHubReleases("fixture").tags(repo)).toEqual([
+      { id: 7, version: "1.0.1", tagName: "v1.0.1" }, { id: 8, version: "1.0.2", tagName: "v1.0.2" }
+    ]);
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 

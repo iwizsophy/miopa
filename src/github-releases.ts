@@ -294,7 +294,7 @@ export class GitHubReleases {
           typeof row.tag_name !== "string") throw new Error("Invalid GitHub release entry.");
       const tag = semver.parse(row.tag_name);
       if (!row.draft && !row.prerelease && tag && !tag.prerelease.length) {
-        tags.push({ id: row.id, version: tag.version, ...(Array.isArray(row.assets) &&
+        tags.push({ id: row.id, version: tag.version, tagName: row.tag_name, ...(Array.isArray(row.assets) &&
           row.assets.every(hasAssetIdentity) && { assets: row.assets }) });
       }
     }

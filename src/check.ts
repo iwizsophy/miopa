@@ -88,10 +88,9 @@ async function inspectPackage(row: LockedPackage, context: Context): Promise<Dec
     if (extractTarballPackageName(pathname) !== name || hasInvalidArchiveMarker(pathname, suffix)) return wrongPath;
   }
 
-  // A locked standard registry URL still goes upstream even when localDir has an unassigned copy.
   const archive = local.byName.get(name)?.get(version);
   const localPath = suffix?.startsWith(localTarballMarker);
-  if (source === "local" || (!source && (localPath || (!suffix && archive)))) {
+  if (source === "local" || (!source && localPath)) {
     const rule = routing.releases.get(name);
     if (rule && !archive) {
       const route = suffix && releasePath(rule, suffix);

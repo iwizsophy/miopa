@@ -1,4 +1,6 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { create } from "tar";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { Server } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,9 +9,11 @@ import { parsePolicy } from "../src/policy-document";
 import { runPolicyReview } from "../src/policy-review";
 import { declared, protectNames, validateUnreserve } from "../src/name-reservations";
 import { resolveStartCommandOptions } from "../src/config";
-import { createServer } from "../src/server";
-import { cachedOptions, workstationNames } from "../src/policy-store";
+import { createServer, startServer } from "../src/server";
+import * as policyStore from "../src/policy-store";
 
+const { cachedOptions, workstationNames } = policyStore;
+const localFetch = globalThis.fetch;
 const rule = { repository: "corp/core", versionRange: "1.x", assetPattern: "*.tgz" };
 const policy = { schemaVersion: 1, revision: 7, githubReleases: { "@Corp/Core": rule }, security: {} } as const;
 const external = "https://outside.example.org/";
@@ -27,6 +31,87 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   await rm(cwd, { recursive: true, force: true });
+});
+
+async function createArchive() {
+  const file = path.join(cwd, "unrelated-name.tgz");
+  await mkdir(path.join(cwd, "package"));
+  await writeFile(path.join(cwd, "package/package.json"), JSON.stringify({ name: "@Corp/Core", version: "1.0.0" }));
+  await create({ cwd, file, gzip: true }, ["package/package.json"]);
+  return file;
+}
+
+it("keeps the local archive reservation if the port is occupied and releases it on a successful restart", async () => {
+  const file = await createArchive();
+  const base = { ...await resolveStartCommandOptions(["--mode", "through"], cwd), host: "127.0.0.1", port: 0 };
+  const first = await startServer({ ...base, localDir: cwd });
+  const release = { ...base, unreserve: [pkg] };
+  try {
+    const address = first.server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a TCP listener.");
+    const metadata = await localFetch(`http://127.0.0.1:${address.port}/@corp%2Fcore`);
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toMatchObject({ name: pkg, "dist-tags": { latest: "1.0.0" } });
+    await rm(file);
+    expect((await cachedOptions(base)).packageSources).toEqual({ [pkg]: "local" });
+    await expect(startServer({ ...release, port: address.port })).rejects.toMatchObject({ code: "EADDRINUSE" });
+    expect((await cachedOptions(base)).packageSources).toEqual({ [pkg]: "local" });
+  } finally { await first.close(); }
+  await (await startServer(release)).close();
+  expect((await cachedOptions(base)).packageSources).toBeUndefined();
+});
+
+it("withholds reads and writes during activation and closes the listener on a reservation conflict", async () => {
+  const base = { ...await resolveStartCommandOptions(["--mode", "through"], cwd), host: "127.0.0.1", port: 0 };
+  const original = policyStore.workstationNames;
+  const listen = vi.spyOn(Server.prototype, "listen");
+  const observed: number[] = [];
+  const store = vi.spyOn(policyStore, "workstationNames").mockImplementation(async (...args) => {
+    if (args[1]) {
+      const address = listen.mock.contexts[0]?.address();
+      if (!address || typeof address === "string") throw new Error("Expected a TCP listener.");
+      for (const method of ["GET", "POST"]) {
+        const response = await localFetch(`http://127.0.0.1:${address.port}/@corp%2Fcore`, { method });
+        observed.push(response.status);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(await response.json()).toMatchObject({ code: "MIOPA_POLICY_UNAVAILABLE", error: "startup in progress" });
+      }
+      // Another startup changes the workstation history before we commit.
+      await original({ ...base, packageSources: scope }, true);
+    }
+    return original(...args);
+  });
+  try {
+    await expect(startServer(base)).rejects.toThrow("changed during startup");
+    expect(observed).toEqual([503, 503]);
+    expect(listen.mock.contexts[0].listening).toBe(false);
+    expect((await cachedOptions(base)).packageSources).toEqual(scope);
+  } finally {
+    store.mockRestore();
+    listen.mockRestore();
+  }
+});
+
+it("reserves loose manifest names only after startup, even after deletion or removing localDir", async () => {
+  const file = await createArchive();
+  const base = await resolveStartCommandOptions(["--mode", "through"], cwd);
+  const indexed = { ...base, localDir: cwd };
+  await expect(createServer({ ...indexed, unreserve: [pkg] })).rejects.toThrow(/unreserve/);
+  await expect(createServer({ ...indexed, packageSources: { [pkg]: external } })).rejects.toThrow(/conflict/);
+  expect((await cachedOptions(base)).packageSources).toBeUndefined();
+  const app = await createServer(indexed);
+  await app.close();
+  await rm(file);
+  for (const options of [indexed, base]) {
+    const next = await createServer(options);
+    try {
+      expect((await next.inject("/@corp%2Fcore")).statusCode).toBe(404);
+      expect((await next.inject("/@corp/core/-/core-99.0.0.tgz")).statusCode).toBe(404);
+    } finally { await next.close(); }
+  }
+  await expect(createServer({ ...base, packageSources: { [pkg]: external } })).rejects.toThrow(/unreserve/);
+  await (await createServer({ ...base, unreserve: [pkg] })).close();
+  expect((await cachedOptions(base)).packageSources).toBeUndefined();
 });
 
 it("proposes a portable reservation for a retired package without changing the file", async () => {

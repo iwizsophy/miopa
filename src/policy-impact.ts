@@ -67,20 +67,23 @@ function evaluator(doc?: PolicyDocument) {
   return { decision, route };
 }
 
+export async function readImpactLock(lockfile: string): Promise<LockedPackage[]> {
+  try {
+    if (![".json", ".yaml", ".yml"].includes(extname(lockfile).toLowerCase())) throw new Error();
+    const content = await readReviewFile(lockfile);
+    if (content === undefined) throw new Error();
+    return parseInspectionLock(lockfile, content);
+  } catch {
+    throw new Error(invalidLockfile);
+  }
+}
+
 export function impactComparison(previous: PolicyDocument | undefined, next: PolicyDocument) {
   // Compile the two policies once, then read one project at a time.
   const before = evaluator(previous);
   const after = evaluator(next);
   return async (lockfile: string): Promise<Impact[]> => {
-    let rows: LockedPackage[];
-    try {
-      if (![".json", ".yaml", ".yml"].includes(extname(lockfile).toLowerCase())) throw new Error();
-      const content = await readReviewFile(lockfile);
-      if (content === undefined) throw new Error();
-      rows = parseInspectionLock(lockfile, content);
-    } catch {
-      throw new Error(invalidLockfile);
-    }
+    const rows = await readImpactLock(lockfile);
     const changes = new Map<string, Impact>();
     for (const row of rows) {
       if (row.kind !== "registry" || !row.version) continue;

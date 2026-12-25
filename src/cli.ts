@@ -3,6 +3,7 @@ import { resolveGenerateAllowlistCommandOptions, resolveStartCommandOptions } fr
 import { generateAllowlist } from "./generate-allowlist";
 import { startServer } from "./server";
 import { runUpdatePolicy, updatePolicyUsage } from "./update-policy";
+import { policyAddUsage } from "./policy-add";
 import { policyRetireUsage } from "./policy-retire";
 import { policyDiffUsage, policyValidateUsage, runPolicyReview } from "./policy-review";
 import { diffUsage, runDiff } from "./diff";
@@ -11,6 +12,7 @@ import { scanUsage, runScan } from "./scan";
 import { explainUsage, runExplain } from "./explain";
 import { doctorUsage, runDoctor } from "./doctor";
 import { importUsage, runImport } from "./import-package";
+import { releaseImpactUsage, runReleaseImpact } from "./release-impact";
 import { releaseVerifyUsage, runReleaseVerify } from "./release-verify";
 import { generateMetadataUsage, runGenerateMetadata } from "./release-metadata";
 import { refreshUsage, runRefresh } from "./refresh-metadata";
@@ -20,6 +22,7 @@ function printUsage(): void {
   miopa start [--config <path>] [--mode <record|enforce|through>] [--host <host>] [--port <port>] [--local-dir <folder>] [--allowlist <path>] [--log-file <path>] [--upstream-registry <url>] [--expose-request-id-header]
   ${updatePolicyUsage}
   ${policyValidateUsage}
+  ${policyAddUsage}
   ${policyRetireUsage}
   ${policyDiffUsage}
   miopa update-osv [--full]
@@ -30,6 +33,7 @@ function printUsage(): void {
   miopa generate-allowlist [--logs <path>] [--lockfile <path>] [--out <path>]
   ${generateMetadataUsage}
   ${releaseVerifyUsage}
+  ${releaseImpactUsage}
   ${refreshUsage}
   ${importUsage}
   ${doctorUsage}`);
@@ -38,10 +42,12 @@ function printUsage(): void {
 async function main(): Promise<void> {
   const [command, ...rest] = process.argv.slice(2);
   const cwd = process.cwd();
+  const addPolicy = command === "policy" && rest[0] === "add";
 
   if (!command || ["--help", "-h", "help"].includes(command) ||
-      (command === "release" && rest.length === 2 && rest[0] === "verify" && ["--help", "-h"].includes(rest[1])) ||
-      (command === "policy" && rest.length === 2 && ["validate", "diff", "retire"].includes(rest[0]) && ["--help", "-h"].includes(rest[1])) ||
+      (addPolicy && rest.length === 3 && rest[1] === "github" && ["--help", "-h"].includes(rest[2])) ||
+      (command === "release" && rest.length === 2 && ["verify", "impact"].includes(rest[0]) && ["--help", "-h"].includes(rest[1])) ||
+      (command === "policy" && rest.length === 2 && ["validate", "diff", "retire", "add"].includes(rest[0]) && ["--help", "-h"].includes(rest[1])) ||
       (["start", "policy", "release", "generate-allowlist", "generate-metadata", "refresh", "import", "update-policy", "update-osv", "explain", "scan", "check", "diff"].includes(command) &&
         rest.length === 1 && ["--help", "-h"].includes(rest[0]))) {
     printUsage();
@@ -108,8 +114,15 @@ async function main(): Promise<void> {
     }
     try {
       const run = { explain: runExplain, doctor: runDoctor, scan: runScan, check: runCheck, diff: runDiff, policy: runPolicyReview, release: runReleaseVerify }[command];
-      const report = await run(rest, cwd);
-      console.log(report.lines.join("\n"));
+      const report = command === "release" && rest[0] === "impact"
+        ? await runReleaseImpact(rest.slice(1), cwd) : await run(rest, cwd);
+      if ("workstation" in report && report.workstation) {
+        console.error("Local configuration for all shared mappings (merge into miopa.config.json): " +
+          JSON.stringify(report.workstation));
+      }
+      const output = report.lines.join("\n");
+      if (addPolicy && report.exitCode !== 0) console.error(output);
+      else console.log(output);
       process.exitCode = report.exitCode;
     } catch (error) {
       console.error(error instanceof Error ? error.message : "Could not inspect package policy.");

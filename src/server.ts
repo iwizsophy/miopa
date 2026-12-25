@@ -467,10 +467,9 @@ function buildUpstreamUrl(baseUrl: URL, pathname: string, search: string): URL {
   return upstream;
 }
 
-function mergeLocalVersions(
+function addLocalVersions(
   metadata: JsonObject,
   localVersions: Map<string, LocalArchive>,
-  upstreamTags: Record<string, string>,
   origin: string
 ): void {
   const versions = metadata.versions as Record<string, JsonObject>;
@@ -480,10 +479,8 @@ function mergeLocalVersions(
       dist: { integrity: archive.integrity, tarball: new URL(archive.pathname, origin).href }
     };
   }
-  const visibleTags = Object.entries(upstreamTags).filter(([, version]) => Object.hasOwn(versions, version));
   const sorted = Object.keys(versions).filter((version) => semver.valid(version)).sort(semver.rcompare);
   metadata["dist-tags"] = {
-    ...Object.fromEntries(visibleTags),
     latest: sorted.find((version) => !semver.prerelease(version)) ?? sorted[0]
   };
 }
@@ -573,44 +570,8 @@ async function handleMetadataRequest(
   const registryUrl = assignedRegistry ?? resolveRegistryForPackage(runtime.npmConfig, packageName);
   const requestedSpec = getMetadataRequestedSpec(request, packageName);
   const upstreamUrl = buildUpstreamUrl(registryUrl, encodeMetadataRequestPath(packageName), url.search);
-  const localVersions = assignedRegistry ? undefined : runtime.localPackages.byName.get(packageName);
-  const hasUpstreamRule = runtime.rules.grantsAny(packageName);
-  const prepareMetadata = (metadata: JsonObject) => {
-    const result = buildMetadataPayload(
-      request, registryUrl, metadata, packageName, runtime,
-      Boolean(assignedRegistry)
-    );
-    if (localVersions) {
-      const tags = result.block?.status === 503 ? {} : (metadata["dist-tags"] ?? {}) as Record<string, string>;
-      mergeLocalVersions(result.payload, localVersions, tags, getRequestOrigin(request));
-    }
-    return result;
-  };
-  let response: Response | undefined;
-  let localFallback: string | undefined;
-  let upstreamPayload: ReturnType<typeof buildMetadataPayload> | undefined;
-  if (!localVersions || hasUpstreamRule) {
-    try {
-      response = await fetchUpstream(
-        request, upstreamUrl, runtime.npmConfig, "metadata", assignedRegistry
-      );
-      if (response.ok) {
-        upstreamPayload = prepareMetadata(await readRegistryMetadata(response, packageName, registryUrl, runtime, assignedRegistry));
-      } else if (localVersions) {
-        localFallback = `upstream returned ${response.status}`;
-        await response.body?.cancel();
-        response = undefined;
-      }
-    } catch (error) {
-      if (!localVersions) {
-        throw error;
-      }
-      localFallback = error instanceof Error ? error.message : "upstream unavailable";
-      response = undefined;
-    }
-  }
-
-  if (response && !response.ok) {
+  const response = await fetchUpstream(request, upstreamUrl, runtime.npmConfig, "metadata", assignedRegistry);
+  if (!response.ok) {
     logEvent(runtime, {
       event: "metadata_blocked",
       mode: runtime.mode,
@@ -628,8 +589,9 @@ async function handleMetadataRequest(
     return;
   }
 
-  const payload = upstreamPayload ?? prepareMetadata({ name: packageName, versions: {}, "dist-tags": {} });
-  if (!localVersions && payload.block && !payload.allowedCount) {
+  const metadata = await readRegistryMetadata(response, packageName, registryUrl, runtime, assignedRegistry);
+  const payload = buildMetadataPayload(request, registryUrl, metadata, packageName, runtime, Boolean(assignedRegistry));
+  if (payload.block && !payload.allowedCount) {
     denyVersion(request, reply, runtime, requestId, registryUrl, packageName, null, payload.block);
     return;
   }
@@ -638,18 +600,16 @@ async function handleMetadataRequest(
     reply.header("x-miopa-request-id", requestId);
   }
 
-  if (response) {
-    copyResponseHeaders(reply, response.headers, {
-      skipContentEncoding: true,
-      skipContentLength: true,
-      skipHeaders: ["content-md5", "content-type", "digest", "etag", "last-modified"]
-    });
-  }
+  copyResponseHeaders(reply, response.headers, {
+    skipContentEncoding: true,
+    skipContentLength: true,
+    skipHeaders: ["content-md5", "content-type", "digest", "etag", "last-modified"]
+  });
   // Upstream cache validators describe the original metadata. This response contains the gate's policy and URLs.
   reply.header("cache-control", "no-store");
   reply.code(200).send(payload.payload);
 
-  const event = !localVersions && payload.allowedCount === 0 && runtime.rules.enforced ? "metadata_blocked" : "metadata_allowed";
+  const event = payload.allowedCount === 0 && runtime.rules.enforced ? "metadata_blocked" : "metadata_allowed";
   const reason =
     event === "metadata_blocked"
       ? "no versions matched allowlist"
@@ -664,11 +624,11 @@ async function handleMetadataRequest(
     matchedRule: payload.matchedRule,
     mode: runtime.mode,
     package: packageName,
-    reason: payload.note ?? (localVersions ? `local archives included${localFallback ? ` (${localFallback})` : ""}` : reason),
+    reason: payload.note ?? reason,
     requestId,
     requestPath: url.pathname,
     statusCode: 200,
-    upstream: response ? registryUrl.toString() : "local",
+    upstream: registryUrl.toString(),
     userAgent: getRequestUserAgent(request),
     version: null,
     requestedSpec
@@ -692,7 +652,7 @@ async function sendLocalMetadata(
     return;
   }
   const payload = { name: packageName, versions: {}, "dist-tags": {} };
-  mergeLocalVersions(payload, archives, {}, getRequestOrigin(request));
+  addLocalVersions(payload, archives, getRequestOrigin(request));
   if (runtime.options.exposeRequestIdHeader) reply.header("x-miopa-request-id", requestId);
   reply.send(payload);
   logEvent(runtime, { ...audit, event: "metadata_allowed", reason: "assigned local archives", statusCode: 200 });
@@ -1042,16 +1002,21 @@ async function buildRuntime(options: EffectiveOptions): Promise<RuntimeContext> 
   };
 }
 
-export async function createServer(options: StartCommandOptions): Promise<FastifyInstance> {
-  const manager = await managedRuntime(options, buildRuntime);
+async function prepareServer(options: StartCommandOptions, listen: boolean): Promise<FastifyInstance> {
+  let manager: Awaited<ReturnType<typeof managedRuntime>> | undefined;
   const app = Fastify({
     logger: false
   });
 
-  app.addHook("onClose", async () => manager.close());
+  app.addHook("onClose", async () => manager?.close());
 
   const handler = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const requestId = buildRequestId();
+    if (!manager) {
+      sendMiopaError(reply.header("cache-control", "no-store"), requestId, options, 503, "MIOPA_POLICY_UNAVAILABLE",
+        "startup in progress", "Miopa is applying package source settings. Retry after startup.");
+      return;
+    }
     const runtime = await manager.acquire();
     if (!runtime) {
       sendMiopaError(reply.header("cache-control", "no-store"), requestId, options, 503, "MIOPA_POLICY_UNAVAILABLE",
@@ -1134,25 +1099,33 @@ export async function createServer(options: StartCommandOptions): Promise<Fastif
     }
   };
 
-  if (manager.restrictWrites) {
-    // Decide whether to forward a write or audit inventory before parsing its (possibly compressed) body.
-    app.addHook("onRequest", async (request, reply) => {
-      if (request.method === "GET" || request.method === "HEAD") return;
-      await handler(request, reply);
-      return reply;
-    });
-  }
+  // Reject all traffic until the reservation transaction has committed.
+  // After activation, check restricted writes before parsing the body.
+  app.addHook("onRequest", async (request, reply) => {
+    if (manager && (!manager.restrictWrites || request.method === "GET" || request.method === "HEAD")) return;
+    await handler(request, reply);
+    return reply;
+  });
   app.all("/", handler);
   app.all("/*", handler);
 
-  return app;
+  try {
+    manager = await managedRuntime(options, buildRuntime, listen ? async () => {
+      await app.listen({ host: options.host, port: options.port });
+    } : undefined);
+    return app;
+  } catch (error) {
+    await app.close();
+    throw error;
+  }
+}
+
+export function createServer(options: StartCommandOptions): Promise<FastifyInstance> {
+  return prepareServer(options, false);
 }
 
 export async function startServer(options: StartCommandOptions): Promise<FastifyInstance> {
-  const app = await createServer(options);
-  try {
-    await app.listen({ host: options.host, port: options.port });
-  } catch (error) { await app.close(); throw error; }
+  const app = await prepareServer(options, true);
   console.error(`miopa listening on http://${options.host}:${options.port}`);
   return app;
 }

@@ -82,7 +82,8 @@ export async function previewReservations(options: StartCommandOptions, doc: Pol
 
 // Workstation and shared reservations have independent owners. Removing a
 // shared constraint cannot clear a reservation in the server configuration.
-export async function workstationNames(options: StartCommandOptions, save = false, prepared?: StartCommandOptions) {
+export async function workstationNames(options: StartCommandOptions, save = false, prepared?: StartCommandOptions,
+  directoryNames?: ReadonlySet<string>) {
   validateUnreserve(options);
   // Invalid names cannot be removed with unreserve. Validate every release
   // and its assignment before changing the workstation's durable history.
@@ -94,7 +95,7 @@ export async function workstationNames(options: StartCommandOptions, save = fals
       }
     }
   }
-  const create = save && (Object.keys(options.githubReleases ?? {}).length > 0 ||
+  const create = save && (!!directoryNames?.size || Object.keys(options.githubReleases ?? {}).length > 0 ||
     Object.values(options.packageSources ?? {}).includes("local"));
   const db = await optionalHistory(options, true, save, create);
   try {
@@ -104,7 +105,9 @@ export async function workstationNames(options: StartCommandOptions, save = fals
       throw new Error("Workstation reservations changed during startup. Retry the operation.");
     }
     if (save && db) {
-      writeReservations(db, declared(effective));
+      const state = new Map(declared(effective));
+      for (const name of directoryNames ?? []) state.set(name, true);
+      writeReservations(db, state);
       db.exec("COMMIT");
     }
     return effective;
