@@ -2,12 +2,16 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.5.0
 
-- Pin a registry archive with `integrity` on an exact version. `generate-allowlist --lockfile` can import a digest for review. A broader rule cannot override it. Miopa checks the archive before serving it.
-- Set `sharedPolicy` to load package sources, public npm controls and an optional allowlist from GitHub. Shared rules apply in all three modes. Run `miopa update-policy` to refresh the cached copy before diagnostics.
-- `check` compares lockfile hashes with approved pins. `explain` shows the pin. `diff` flags changes to approved hashes and shared policy settings that need review.
-- Review older lockfiles before enabling a hash pin. Miopa now uses versioned archive URLs for the whole package and rejects ambiguous paths. Use unique JSON keys in configuration files, allowlists and npm lockfiles.
+Miopa can now verify registry archives against hashes you approve and share security rules across developer machines and CI. Both features are optional.
+
+- Add `integrity` to an exact `pin` or run `miopa generate-allowlist --lockfile` with an npm or pnpm lockfile and review the generated hashes. Miopa verifies the archive before delivery, even when a `pass` or `range` rule also permits that version.
+- Set `sharedPolicy` to load package sources, public npm controls and an optional allowlist from GitHub. Miopa checks for updates at startup and periodically. Shared rules apply in all modes. If you share an allowlist in `enforce` mode, the shared and local lists must both permit each version.
+- During a temporary outage, Miopa can use a verified policy until it expires. Miopa suspends delivery if GitHub denies access or the policy is invalid. It also rejects older revisions and changed content at the same revision. Run `miopa update-policy` to refresh the cache before diagnostics.
+- `miopa check` compares lockfile hashes with approved pins. `miopa explain` shows the pin. `miopa diff` flags changes to approved hashes and shared policy settings that need review.
+
+**Before upgrading**, remove duplicate JSON keys from configuration files, allowlists and npm lockfiles. Pinning one version gives every version of that package a version-specific archive URL. If an older lockfile uses an ambiguous URL such as `latest.tgz`, regenerate it through Miopa and review the changes. See the [policy guide](./POLICY.md).
 
 ## 0.4.0
 
@@ -62,12 +66,16 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.5.0
 
-- レジストリから取得するバージョンごとに `pin` の `integrity` でハッシュ値を固定できます。`generate-allowlist --lockfile` で候補を取り込み、内容を確認してください。許可範囲が広い場合も Miopa は配信前にアーカイブと固定値を照合します。
-- `sharedPolicy` を設定すると、配布元、公開 npm の取得制限、許可リストを GitHub で共有できます。共有ルールは全モードで有効です。診断前に手元の共有ポリシーを更新するには `miopa update-policy` を実行します。
-- `check` はロックファイルのハッシュ値を固定値と照合し、`explain` は固定値を表示します。`diff` は固定値や共有ポリシーの設定を変更したときに、確認が必要な項目を示します。
-- ハッシュ値を固定すると、そのパッケージの全バージョンで配信 URL にバージョンが入ります。バージョンを特定できないパスは拒否するので、古いロックファイルを事前に確認してください。設定ファイル、許可リスト、npm のロックファイルでは JSON のキーを重複させないでください。
+レジストリから取得するアーカイブのハッシュ値を固定できるようになりました。開発者の PC と CI でセキュリティポリシーを共有する機能も追加しました。どちらの機能も必要に応じて有効にできます。
+
+- ハッシュ値を固定するには、バージョンを指定した `pin` に `integrity` を追加します。npm や pnpm のロックファイルから `miopa generate-allowlist --lockfile` で候補を取り込む場合は、生成した値を確認してください。同じバージョンを `pass` や `range` で許可していても、Miopa は配信前にアーカイブのハッシュ値を固定値と照合します。
+- `sharedPolicy` を設定すると、パッケージの配布元、公開 npm の取得制限、許可リストを GitHub で共有できます。Miopa は起動時にポリシーを取得し、その後も定期的に更新を確認します。共有ルールはすべてのモードで有効です。`enforce` で許可リストを共有する場合は、共有のリストと手元のリストの両方で許可したバージョンだけを取得できます。
+- 一時的な通信障害の際は、有効期限内の検証済みポリシーを使えます。Miopa は、GitHub へのアクセス権を失った場合や不正なポリシーを受け取った場合に配信を停止します。以前のリビジョンに戻した場合や、リビジョン番号を変えずに内容を変更した場合も同様です。診断前に手元のポリシーを更新するには `miopa update-policy` を実行します。
+- `miopa check` はロックファイルのハッシュ値と固定値を照合し、`miopa explain` は固定値を表示します。`miopa diff` は、固定値や共有ポリシーの設定を変更したときに確認が必要な項目を示します。
+
+**更新前の確認**　設定ファイル、許可リスト、npm のロックファイルに重複する JSON キーがあれば解消してください。ハッシュ値を一つでも固定すると、そのパッケージの全バージョンで配信 URL にバージョン番号が入ります。古いロックファイルに `latest.tgz` などバージョンを特定できない URL があれば、Miopa を経由してロックファイルを作り直し、差分を確認してください。詳しくは[ポリシーの設定手順（英語）](./POLICY.md)を参照してください。
 
 ### 0.4.0
 
