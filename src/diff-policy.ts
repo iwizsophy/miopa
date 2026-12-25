@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import npa from "npm-package-arg";
 import semver from "semver";
 import { parseDocument } from "yaml";
-import { evaluatePackageVersion, getPackageEntry, hasPassRule, parseAllowlist } from "./allowlist";
+import { evaluatePackageVersion, getPackageEntry, hasPassRule, parseAllowlist, pinnedIntegrity } from "./allowlist";
 import { registryUrl } from "./client-routing";
 import { parseConfigFile } from "./config";
 import type { Review } from "./diff-dependencies";
@@ -12,6 +12,7 @@ import { releasePolicies } from "./github-release-policy";
 import { normalizeRegistryUrl } from "./npmrc";
 import { isRegistryPackageName } from "./package-name";
 import { loadPackageSources } from "./package-sources";
+import { policySource } from "./policy-source";
 import { securityPolicy, type SecurityPolicy } from "./security-policy";
 import type { Allowlist, AllowlistPackageEntry } from "./types";
 
@@ -33,6 +34,7 @@ async function snapshot(server: string, configFile: string, read: ReadSnapshot) 
   if (allowlist && !Object.keys(allowlist.packages).every(isRegistryPackageName)) throw new Error();
   return {
     mode, sources, releases, allowlist, allowlistPath, security: securityPolicy(config.security),
+    sharedPolicy: config.sharedPolicy && policySource(config.sharedPolicy),
     upstream: config.upstreamRegistry && normalizeRegistryUrl(config.upstreamRegistry),
     localDir: config.localDir && path.resolve(server, config.localDir)
   };
@@ -69,6 +71,26 @@ function expanded(old: Allowlist | undefined, name: string, entry: AllowlistPack
     if (rule.kind === "pin") return !evaluatePackageVersion(old, name, rule.value).allowed;
     return !ranges || !semver.subset(rule.value, ranges);
   });
+}
+
+function comparePinnedIntegrity(old: Allowlist | undefined, next: Allowlist, name: string, changes: Review[]) {
+  const previous = getPackageEntry(old, name);
+  if (!previous) return;
+  // A pass or range can still grant a version after its exact pin disappears.
+  // Compare pins independently of which rule grants the version on either side.
+  const checked = new Set<string>();
+  for (const rule of [...(previous.manual ?? []), ...previous.generated]) {
+    if (rule.kind !== "pin" || !rule.integrity || checked.has(rule.value)) continue;
+    checked.add(rule.value);
+    if (!evaluatePackageVersion(next, name, rule.value).allowed) continue;
+    const current = pinnedIntegrity(next, name, rule.value);
+    if (current !== rule.integrity) {
+      changes.push({
+        code: "ALLOWLIST_INTEGRITY", subject: name + "@" + rule.value,
+        reason: current ? "Approved archive digest changed." : "Archive digest no longer required."
+      });
+    }
+  }
 }
 
 function destination(value: unknown): string {
@@ -172,6 +194,15 @@ export async function comparePolicy(
     if (old.mode === "enforce" && next.mode !== "enforce") {
       changes.push({ code: "ENFORCE_DISABLED", subject: "mode", reason: "Allowlist enforcement was disabled." });
     }
+    const previousPolicy = old.sharedPolicy;
+    const currentPolicy = next.sharedPolicy;
+    if (previousPolicy?.repository !== currentPolicy?.repository || previousPolicy?.ref !== currentPolicy?.ref ||
+        previousPolicy?.path !== currentPolicy?.path) {
+      changes.push({ code: "SHARED_POLICY_CHANGED", subject: "sharedPolicy", reason: "Shared policy source added, changed or removed." });
+    } else if (previousPolicy && currentPolicy && (currentPolicy.refreshMinutes > previousPolicy.refreshMinutes ||
+        currentPolicy.maxAgeHours > previousPolicy.maxAgeHours)) {
+      changes.push({ code: "SHARED_POLICY_CHANGED", subject: "sharedPolicy", reason: "Shared policy refresh interval or maximum age increased." });
+    }
     if (old.upstream !== next.upstream) {
       changes.push({ code: "UPSTREAM_CHANGED", subject: "upstreamRegistry", reason: "Default upstream registry changed." });
     }
@@ -196,6 +227,7 @@ export async function comparePolicy(
       if (expanded(old.allowlist, name, entry)) {
         changes.push({ code: "ALLOWLIST_EXPANDED", subject: name, reason: "Allowlist may permit additional versions." });
       }
+      if (next.allowlist) comparePinnedIntegrity(old.allowlist, next.allowlist, name, changes);
     }
     for (const dir of new Set([project, serverDir])) {
       for (const file of [".npmrc", "pnpm-workspace.yaml"]) {

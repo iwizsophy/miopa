@@ -36,6 +36,7 @@ export async function runDoctor(args: string[], cwd: string): Promise<{ lines: s
     `Client: ${client.manager} (project root: ${client.root})`,
     `Gate: ${gates[0].href} (server directory: ${serverDir}; config: ${options.configPath})`,
     `Lockfile: ${lockFiles.join(", ") || "none"}`,
+    ...(options.policyRevision ? ["Shared policy revision " + options.policyRevision] : []),
     ...client.ignoredConfigs.map(file => `INFO npm ignores nested project configuration: ${file}`)
   ];
   const findings = new Set<string>();

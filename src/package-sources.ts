@@ -109,13 +109,18 @@ export async function loadRegistryRouting(options: StartCommandOptions) {
   const npmConfig = await loadNpmConfig(options.cwd, { ignoredRegistries: selfRegistryUrls, upstreamRegistry: options.upstreamRegistry });
   const importDirectory = importStoreDirectory(options.cwd, options.configPath);
   const imports = await readImportedArchives(importDirectory);
-  const packageSources = new Map(configured);
   const releases = releasePolicies(options.githubReleases);
-  for (const name of [...releases.keys(), ...imports.map(entry => entry.name)]) {
-    assertLocalAssignment(configured, npmConfig, name);
-    packageSources.set(name, "local");
+  // Keep the routing snapshot aligned with the archives actually loaded at
+  // startup. A policy refresh must not reload .npmrc or a different index.
+  const localNames = new Set([...releases.keys(), ...imports.map(entry => entry.name)]);
+  function bindLocal(sources: PackageSources) {
+    for (const name of localNames) assertLocalAssignment(sources, npmConfig, name);
+    const bound = new Map(sources);
+    for (const name of localNames) bound.set(name, "local");
+    return bound;
   }
-  return { npmConfig, packageSources, selfRegistryUrls, importDirectory, imports, releases };
+  const reassign = (input: StartCommandOptions["packageSources"]) => bindLocal(loadPackageSources(input, selfRegistryUrls));
+  return { npmConfig, packageSources: bindLocal(configured), reassign, selfRegistryUrls, importDirectory, imports, releases };
 }
 
 // npm addresses scoped names with either an encoded or a literal slash.
@@ -126,6 +131,21 @@ export function packageNameForRouting(pathname: string): string | null {
   if (!first || first === "-") return null;
   const name = first.startsWith("@") ? `${first}/${second ?? ""}` : first;
   return isRegistryPackageName(name) ? name : null;
+}
+
+function standardTarballPrefix(packageName: string): string {
+  return "/" + packageName + "/-/" + packageName.slice(packageName.lastIndexOf("/") + 1) + "-";
+}
+
+export function standardTarballPath(packageName: string, version: string): string {
+  return standardTarballPrefix(packageName) + version + ".tgz";
+}
+
+export function standardTarballVersion(packageName: string, pathname: string): string | undefined {
+  const prefix = standardTarballPrefix(packageName);
+  if (pathname.startsWith(prefix) && pathname.endsWith(".tgz")) {
+    return decodeURIComponent(pathname.slice(prefix.length, -4));
+  }
 }
 
 export function registryTarballPath(packageName: string, version: string): string {

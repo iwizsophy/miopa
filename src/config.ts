@@ -1,6 +1,10 @@
 import path from "node:path";
 import { lstat, readFile } from "node:fs/promises";
 
+import { parsePolicyJson } from "./policy-json";
+import { policySource } from "./policy-source";
+import { cachedOptions } from "./policy-store";
+import type { EffectiveOptions } from "./policy-document";
 import { securityPolicy } from "./security-policy";
 import type { MiopaMode, GenerateAllowlistCommandOptions, StartCommandOptions } from "./types";
 
@@ -19,6 +23,7 @@ async function present(file: string): Promise<boolean> {
 type ParsedArgs = Record<string, string | boolean | undefined>;
 
 type ConfigFile = Partial<{
+  sharedPolicy: StartCommandOptions["sharedPolicy"];
   security: StartCommandOptions["security"];
   githubReleases: StartCommandOptions["githubReleases"];
   allowlistPath: string;
@@ -33,6 +38,7 @@ type ConfigFile = Partial<{
 }>;
 
 const configTypes = {
+  sharedPolicy: "object",
   security: "object",
   githubReleases: "object",
   allowlistPath: "string", exposeRequestIdHeader: "boolean", host: "string", localDir: "string",
@@ -95,7 +101,7 @@ async function readConfigFile(configPath: string, required: boolean): Promise<Co
 
 export function parseConfigFile(text: string, configPath: string): ConfigFile {
   try {
-    const config: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
+    const config = parsePolicyJson(text.replace(/^\uFEFF/, ""));
     if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`Expected an object in ${configPath}.`);
     for (const [key, value] of Object.entries(config)) {
       if (!Object.hasOwn(configTypes, key)) throw new Error(`Unknown setting in ${configPath}: ${key}.`);
@@ -105,6 +111,8 @@ export function parseConfigFile(text: string, configPath: string): ConfigFile {
         throw new Error(`Invalid ${key} in ${configPath}.`);
       }
     }
+    const source = (config as ConfigFile).sharedPolicy;
+    if (source !== undefined) policySource(source);
     securityPolicy((config as ConfigFile).security);
     return config as ConfigFile;
   } catch (error) {
@@ -130,13 +138,13 @@ function getString(
 // from the directory that supplies the server's .npmrc and relative settings.
 export async function resolveInspectionOptions(
   cwd: string, values: { "server-dir"?: string; config?: string }, defaultRoot = cwd
-): Promise<StartCommandOptions> {
+): Promise<EffectiveOptions> {
   const explicit = values.config ?? process.env.MIOPA_CONFIG;
   if (explicit !== undefined && !explicit.trim()) throw new Error("--config requires a file path.");
   const directory = values["server-dir"] && path.resolve(cwd, values["server-dir"]);
   const config = explicit && path.resolve(directory || cwd, explicit);
   const server = directory || (config ? path.dirname(config) : defaultRoot);
-  return resolveStartCommandOptions(config ? ["--config", config] : [], server);
+  return cachedOptions(await resolveStartCommandOptions(config ? ["--config", config] : [], server));
 }
 
 export async function resolveStartCommandOptions(
@@ -204,6 +212,7 @@ export async function resolveStartCommandOptions(
       : undefined,
     mode,
     security: configFile.security,
+    sharedPolicy: configFile.sharedPolicy,
     githubReleases: configFile.githubReleases,
     packageSources: configFile.packageSources,
     port: parseNumber(

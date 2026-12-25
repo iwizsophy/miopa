@@ -1,10 +1,11 @@
-import { evaluatePackageVersion, loadAllowlist } from "./allowlist";
+import { comparePin, registryRules } from "./registry-rules";
 import { resolveAuthorizationHeader } from "./npmrc";
 import { openOsvReader } from "./osv-store";
 import { encodeMetadataRequestPath } from "./package-name";
 import { registryMetadata } from "./registry-metadata";
 import { checkMalware, checkReleaseAge, denylistBlock, publicNpm, securityPolicy } from "./security-policy";
-import type { NpmConfig, StartCommandOptions } from "./types";
+import type { NpmConfig } from "./types";
+import type { EffectiveOptions } from "./policy-document";
 
 async function publicationTimes(registry: URL, config: NpmConfig, name: string): Promise<unknown> {
   const url = new URL(registry);
@@ -27,34 +28,46 @@ type PolicyResult = {
 };
 
 // A single invocation shares a read-only OSV snapshot and one metadata lookup per package and registry.
-export async function openRegistryCheck(options: StartCommandOptions, npmConfig: NpmConfig, offline: boolean) {
-  if (options.mode === "enforce" && !options.allowlistPath) {
-    throw new Error("Enforce mode requires a readable allowlist file.");
-  }
-  // Start requires a valid file even when this particular version is local.
-  const allowlist = options.mode === "enforce" ? await loadAllowlist(options.allowlistPath!) : undefined;
+export async function openRegistryCheck(options: EffectiveOptions, npmConfig: NpmConfig, offline: boolean) {
+  const rules = await registryRules(options);
   const policy = securityPolicy(options.security);
   const times = new Map<string, Promise<unknown>>();
   type Reader = Awaited<ReturnType<typeof openOsvReader>>;
   let opening: Promise<Reader | undefined> | undefined;
   let reader: Reader | undefined;
 
-  async function evaluate(name: string, version: string, source: URL | "local" | "GitHub Releases"): Promise<PolicyResult> {
-    const checks = { Allowlist: "SKIP", Denylist: "SKIP", OSV: "SKIP", ReleaseAge: "SKIP" };
+  async function evaluate(name: string, version: string, source: URL | "local" | "GitHub Releases", lock?: { integrity?: string }): Promise<PolicyResult> {
+    const checks: Record<string, string> = { Allowlist: "SKIP", Denylist: "SKIP", OSV: "SKIP", ReleaseAge: "SKIP" };
     const pass: PolicyResult = { status: "PASS", reason: "Registry policy allows this version.", checks };
     if (typeof source === "string") return { ...pass, reason: "Registry policy does not apply." };
-    if (allowlist) {
-      const allow = evaluatePackageVersion(allowlist, name, version);
-      checks.Allowlist = allow.allowed ? "PASS " + allow.matchedRule : "BLOCK no matching rule";
-      if (!allow.allowed) return { status: "BLOCK", reason: "No matching allowlist rule.", checks };
+    let warning: string | undefined;
+    if (rules.enforced) {
+      const rule = rules.match(name, version);
+      checks.Allowlist = rule ? "PASS " + rule : "BLOCK no matching rule";
+      if (!rule) return { status: "BLOCK", reason: "No matching allowlist rule.", checks };
+      const pin = rules.pin(name, version);
+      if (pin) {
+        checks.Integrity = "PINNED " + pin + " (verified on download)";
+        if (lock) {
+          const match = comparePin(pin, lock.integrity);
+          if (match === "conflict") {
+            const reason = "Lockfile integrity conflicts with the approved pin.";
+            checks.Integrity = "BLOCK " + reason;
+            return { status: "BLOCK", reason, checks };
+          }
+          if (match === "unknown") {
+            warning = "No comparable integrity in the lockfile. Miopa will verify the archive on download.";
+            checks.Integrity = "WARN " + warning;
+          } else checks.Integrity = "PASS lockfile matches the approved pin";
+        }
+      }
     }
-    if (!publicNpm(source) || !policy) return pass;
+    if (!publicNpm(source) || !policy) return warning ? { status: "WARN", reason: warning, checks } : pass;
     if (policy.denylist.size) {
       const denied = denylistBlock(policy, name, version);
       checks.Denylist = denied ? "BLOCK " + denied.message : "PASS";
       if (denied) return { status: "BLOCK", reason: denied.message, checks };
     }
-    let warning: string | undefined;
     if (policy.malware) {
       opening ??= openOsvReader(policy.malware.maxAgeHours).catch(() => undefined);
       reader = await opening;
@@ -64,8 +77,8 @@ export async function openRegistryCheck(options: StartCommandOptions, npmConfig:
         checks.OSV = status + " " + malware.block.message;
         return { status, reason: malware.block.message, checks };
       }
-      warning = malware.warning;
-      checks.OSV = warning ? "WARN " + warning : "PASS";
+      checks.OSV = malware.warning ? "WARN " + malware.warning : "PASS";
+      if (malware.warning) warning = warning ? warning + " " + malware.warning : malware.warning;
     }
     if (policy.minimumMs && policy.exceptions.has(name + "@" + version)) {
       checks.ReleaseAge = "SKIP exact exception";

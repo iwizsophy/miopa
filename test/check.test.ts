@@ -5,6 +5,7 @@ import path from "node:path";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCheck } from "../src/check";
+import { runExplain } from "../src/explain";
 import { GitHubCheck } from "../src/check-github";
 import * as client from "../src/doctor-client";
 
@@ -62,6 +63,27 @@ describe("miopa check", () => {
     expect(summary).toMatchObject({ total: 5, PASS: 1, SKIP: 1, BLOCK: 1, BYPASS: 2 });
     expect(packages.map((r: { name: string }) => r.name)).toEqual(["a", "a", "b", "git", "z"]);
     expect(packages.at(-1)).toMatchObject({ source: "registry", checks: { Allowlist: expect.stringContaining("PASS") } });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("checks registry pins separately from broad grants and reports missing lock evidence", async () => {
+    const integrity = "sha512-" + createHash("sha512").update("approved").digest("base64");
+    const other = "sha512-" + createHash("sha512").update("changed").digest("base64");
+    const manual = [{ kind: "pass" }, { kind: "pin", value: version, integrity }];
+    await save("miopa.allowlist.json", { packages: { lib: { generated: [], manual } } });
+    await config({ mode: "enforce", packageSources: { lib: "https://private.invalid/" } });
+    await lock({
+      "node_modules/lib": { version, integrity },
+      "node_modules/parent/node_modules/lib": { version, integrity: other },
+      "node_modules/child/node_modules/lib": { version },
+      "node_modules/alias/node_modules/lib": { version, integrity: integrity + " " + other }
+    });
+    const report = await json(1, "--offline");
+    expect(report.summary).toMatchObject({ PASS: 1, BLOCK: 2, WARN: 1 });
+    expect(report.packages.find((p: {status:string}) => p.status === "BLOCK").checks.Integrity).toContain("BLOCK");
+    const explanation = await runExplain(["lib@" + version], root);
+    expect(explanation.exitCode).toBe(0);
+    expect(explanation.lines.join(" ")).toContain("PINNED " + integrity);
     expect(fetcher).not.toHaveBeenCalled();
   });
 

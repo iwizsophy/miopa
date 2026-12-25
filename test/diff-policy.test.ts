@@ -52,6 +52,39 @@ describe("configuration changes requiring review", () => {
     })).toEqual([]);
   });
 
+  it("reviews shared policy source changes without loading the remote document or exposing its location", async () => {
+    const source = { repository: "privateorg/secret", ref: "private/branch", path: "hidden/policy.json" };
+    const start = { sharedPolicy: source };
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected network request"));
+    try {
+      for (const [before, after] of [
+        [{}, start], [start, {}], [start, { sharedPolicy: { ...source, repository: "other/project" } }],
+        [start, { sharedPolicy: { ...source, ref: "Private/branch" } }],
+        [start, { sharedPolicy: { ...source, path: "Hidden/policy.json" } }],
+        [start, { sharedPolicy: { ...source, ref: undefined } }]
+      ]) {
+        const changes = await compare(before, after);
+        expect(changes).toMatchObject([{ code: "SHARED_POLICY_CHANGED", subject: "sharedPolicy" }]);
+        expect(JSON.stringify(changes)).not.toMatch(/private|secret|hidden|other|branch/i);
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    } finally { fetch.mockRestore(); }
+  });
+
+  it("normalizes shared policy defaults and flags only longer intervals or expiry", async () => {
+    const defaults = { sharedPolicy: { repository: "Team/Policy" } };
+    const explicit = { repository: "team/policy", path: "miopa.policy.json", refreshMinutes: 5, maxAgeHours: 24 };
+    expect(await compare(defaults, { sharedPolicy: explicit })).toEqual([]);
+    expect(await compare(defaults, { sharedPolicy: { ...explicit, refreshMinutes: 2, maxAgeHours: 12 } })).toEqual([]);
+    for (const patch of [{ refreshMinutes: 6 }, { maxAgeHours: 25 }, { refreshMinutes: 1, maxAgeHours: 30 }]) {
+      const changes = await compare(defaults, { sharedPolicy: { ...explicit, ...patch } });
+      expect(codes(changes)).toEqual(["SHARED_POLICY_CHANGED"]);
+      expect(changes[0].reason).toContain("increased");
+    }
+    await expect(compare(defaults, { sharedPolicy: { repository: "https://secret.invalid/team/repo" } }))
+      .rejects.toThrow(/^Could not compare registry or policy settings\.$/);
+  });
+
   it("detects policy removal, including deletion of the entire config", async () => {
     const security = { denylist: { bad: "*" }, releaseAge: { minimumDays: 1 }, malware: { enabled: true } };
     const changes = await comparePolicy(project, server, config, read({ [config]: JSON.stringify({ security }) }), read({}));
@@ -106,6 +139,42 @@ describe("configuration changes requiring review", () => {
     };
     expect(await comparePolicy(project, server, config, read({ [allowlist]: lists(old) }), read({ [allowlist]: lists(next) })))
       .toEqual([]);
+  });
+
+  it.each([{ kind: "pass" }, range("1.x")])("reviews changed or removed archive pins behind %j", async broader => {
+    const pinned = { ...pin("1.0.0"), integrity: "sha512-" + Buffer.alloc(64, 1).toString("base64") };
+    const changed = { ...pin("1.0.0"), integrity: "sha512-" + Buffer.alloc(64, 2).toString("base64") };
+    const before = read({ [allowlist]: lists({ [pkg]: { manual: [broader], generated: [pinned] } }) });
+    for (const generated of [[changed], [pin("1.0.0")], []]) {
+      const after = read({ [allowlist]: lists({ [pkg]: { manual: [broader], generated } }) });
+      const changes = await comparePolicy(project, server, config, before, after);
+      expect(changes).toMatchObject([{ code: "ALLOWLIST_INTEGRITY", subject: pkg + "@1.0.0" }]);
+      expect(changes[0].reason).toMatch(generated[0] === changed ? /changed/ : /no longer required/);
+      expect(JSON.stringify(changes)).not.toContain("sha512-");
+    }
+  });
+
+  it("checks manual and generated digest pins by exact version while ignoring stricter policies", async () => {
+    const integrity = "sha256-" + Buffer.alloc(32, 3).toString("base64");
+    const a = { ...pin("1.0.0+first"), integrity };
+    const b = { ...pin("1.0.0+second"), integrity };
+    const before = read({ [allowlist]: lists({ [pkg]: { manual: [a], generated: [b] } }) });
+    const moved = read({ [allowlist]: lists({ [pkg]: { manual: [b], generated: [a] } }) });
+    const narrower = read({ [allowlist]: lists({ [pkg]: { generated: [a] } }) });
+    const unpinned = read({ [allowlist]: lists({ [pkg]: { manual: [b], generated: [pin(a.value)] } }) });
+    expect(await comparePolicy(project, server, config, before, moved)).toEqual([]);
+    expect(await comparePolicy(project, server, config, before, narrower)).toEqual([]);
+    expect(await comparePolicy(project, server, config, unpinned, before)).toEqual([]);
+    expect(await comparePolicy(project, server, config, before, unpinned))
+      .toMatchObject([{ code: "ALLOWLIST_INTEGRITY", subject: pkg + "@" + a.value }]);
+  });
+
+  it("reports both a widened grant and loss of its digest when a pin becomes a range", async () => {
+    const integrity = "sha384-" + Buffer.alloc(48, 4).toString("base64");
+    const before = read({ [allowlist]: lists({ [pkg]: { generated: [{ ...pin("1.0.0"), integrity }] } }) });
+    const after = read({ [allowlist]: lists({ [pkg]: { manual: [range("1.x")], generated: [] } }) });
+    expect(codes(await comparePolicy(project, server, config, before, after)))
+      .toEqual(["ALLOWLIST_EXPANDED", "ALLOWLIST_INTEGRITY"]);
   });
 
   it("ignores auth-only and unrelated changes and handles both pnpm routing formats", async () => {
