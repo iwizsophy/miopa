@@ -2,7 +2,7 @@
 
 ## Design decisions
 
-Miopa runs on a developer workstation or a CI runner. Its operator chooses a trusted configuration file and a GitHub repository. A single versioned JSON file contains package source assignments, public npm security rules and an optional registry allowlist. Fetching one file avoids applying a mix of revisions. No shared server, writable Git checkout, remote commands or credentials in the document are required.
+Miopa runs on a developer workstation or a CI runner. Its operator chooses a trusted configuration file and a GitHub repository. A single versioned JSON file can contain package source assignments, GitHub Releases mappings, public npm security rules and a registry allowlist. Fetching one file avoids applying a mix of revisions. No shared server, writable Git checkout, remote commands or credentials in the document are required.
 
 1. Treat the shared policy as a floor. Local settings can restrict additional versions. Apply the shared allowlist even in record and through modes. Require both lists when a local allowlist is enforced. Reject conflicting route assignments, including a local package override of a shared scope.
 2. Bind a registry archive to an approved SHA-512, SHA-384 or SHA-256 SRI digest on an exact pin. Broader rules must never hide a conflicting hash. Check metadata for contradictions and verify the compressed archive before sending bytes. The lockfile supplies candidates for review, never an automatic replacement for a previously approved digest.
@@ -10,6 +10,12 @@ Miopa runs on a developer workstation or a CI runner. Its operator chooses a tru
 4. Keep registry credentials, GitHub credentials, filesystem paths, local archive imports and service settings under local control. Continue using the existing GitHub Releases verification and local archive checks. Keep public npm security rules scoped to public npm. Test online, offline and failure behavior, including direct archive requests, read-only diagnostics and upgrades.
 
 The trust boundary is the configured Miopa instance. Anyone who can change its startup configuration, replace local state or bypass it can also bypass this policy. Protect the policy repository and the configuration on CI runners. Review the policy and the project lockfile separately.
+
+### Shared release sources and change review
+
+A policy owner can now map package names directly to GitHub Releases. A mapping reserves the exact name, even when the requested version is unavailable. A machine cannot override it with an import, a loose archive, a registry or a second release rule. Keep credentials, cache directories and the number of recent versions on each machine. For permanent name protection, reserve the package or scope as `local` in `packageSources` even after deleting a release mapping.
+
+Validate a proposed file before merging it. Compare revisions against the base commit and optionally check how the two documents affect a project's locked dependencies. Review uses local files only and never installs a policy, updates a cache, runs package scripts or contacts a registry.
 
 ## Set up a shared policy
 
@@ -40,7 +46,7 @@ Start with a protected GitHub repository. Limit who can approve changes, particu
 }
 ```
 
-The allowlist in this example excludes every other registry version, including transitive dependencies. Omit the entire `allowlist` field if you only want to share routing and public npm security controls. A `local` assignment requires a local archive, import or GitHub Releases configuration on each machine. A missing local package never falls back to a public registry.
+The allowlist in this example excludes every other registry version, including transitive dependencies. Omit the entire `allowlist` field if you only want to share routing and public npm security controls. A `local` assignment requires a local archive, an import or a GitHub Releases mapping in either the local or shared configuration. A missing local package never falls back to a public registry.
 
 Use a trusted server directory separate from unreviewed project checkouts. Replace `company/npm-policy` below and save the file as `miopa.config.json` in that directory. This example uses `record` to illustrate enforcement with only the shared list. The default `enforce` mode also requires a local allowlist.
 
@@ -73,8 +79,65 @@ For a private repository, give the account or token read access to repository co
 | `ref` | Optional branch, tag or commit. Defaults to the repository's default branch. A fixed commit prevents automatic adoption of new revisions. |
 | `refreshMinutes` | Whole minutes between checks, 1–60. Defaults to 5. |
 | `maxAgeHours` | Maximum age since a successful online check, 1–72 whole hours. Defaults to 24. Offline use never resets this clock. |
+| `keepLatest` | Positive integer on the workstation, default 3. Retain this many recent versions per shared GitHub Releases package, plus those in `keepVersions`. |
 
-Use letters, digits, dots, underscores, hyphens and slash-separated components in paths and refs. Avoid empty components, `.` and `..`. Use UTF-8 JSON without a BOM, at most 1 MiB. Use unique JSON keys. Set `schemaVersion` to 1 and `revision` to a positive safe integer. Increment the revision for **every** change, even whitespace changes and reversions. Supply at least one of `packageSources`, `security` or `allowlist`. To impose an absolute deadline, add a top-level `expiresAt` timestamp such as `2030-01-01T00:00:00Z`. Renew it in a higher revision before that date.
+Use letters, digits, dots, underscores, hyphens and slash-separated components in paths and refs. Avoid empty components, `.` and `..`. Use UTF-8 JSON without a BOM, at most 1 MiB. Use unique JSON keys. Set `schemaVersion` to 1 and `revision` to a positive safe integer. Increment the revision for **every** change, even whitespace changes and reversions. Supply at least one of `packageSources`, `githubReleases`, `security` or `allowlist`. To impose an absolute deadline, add a top-level `expiresAt` timestamp such as `2030-01-01T00:00:00Z`. Renew it in a higher revision before that date.
+
+## Assign a GitHub release source
+
+Use the following example in the shared document. Keep other controls from your existing policy and choose a higher revision.
+
+```json
+{
+  "schemaVersion": 1,
+  "revision": 2,
+  "packageSources": { "@team/*": "local" },
+  "githubReleases": {
+    "@team/widget": {
+      "repository": "company/widgets",
+      "assetPattern": "widget-*.tgz",
+      "versionRange": "1.x",
+      "onDemand": true
+    }
+  }
+}
+```
+
+Use the same release settings as in the [local guide](./README.md#sync-npm-packages-from-github-releases-at-startup). `keepLatest` is the only release field reserved for the workstation. Set it under `sharedPolicy` in the local configuration. Each shared rule needs a repository, asset pattern and version range. `keepVersions` also admits matching stable versions outside the main range. `onDemand` defaults to false. A shared policy grants no GitHub credentials. Give each runner or developer read access to both the policy repository and the release repositories.
+
+- Upgrade all clients before adding the field. Older clients reject unknown keys. Reserve the name or scope as `local` during migration, remove any matching local release rule or manual copy and restart after changing local settings.
+- To migrate a manual import, stop Miopa and back up the directory named after the config file with `.imports` appended. Identify each matching entry by the name in `registration.json`. Move its entire directory outside the imports directory, including the archive. Keeping backups inside the imports directory can prevent startup.
+- Names are case-insensitive. A shared mapping selects GitHub even if the workstation's npm scope points elsewhere. A conflicting registry assignment in `packageSources`, a local release rule for the same name, a loose archive or a manual import of any version prevents activation. New imports for that name are rejected.
+- On policy refresh the server synchronizes only new or changed mappings, then switches the release catalog and rules together. Reordering or repeating `keepVersions` entries has no effect. An unchanged mapping with `onDemand` disabled picks up new versions on restart. GitHub retry deadlines survive changes to the mappings. Requests already in progress retain their original handles. If synchronization cannot reach GitHub, the existing release availability and offline limits still apply. No matching release means no fallback to a registry.
+- Removing a mapping restores the remaining source settings. Keep a `local` reservation to prevent registry lookup after retirement. Cached bytes alone never assign a package to GitHub.
+
+## Review a policy change
+
+Run these commands from the policy checkout before publishing a revision.
+
+```sh
+miopa policy validate
+miopa policy diff --base origin/main
+miopa policy diff --base origin/main --lockfile ../app/package-lock.json --json
+```
+
+Use `--file <path>` to change the working file (default `./miopa.policy.json`). Each command accepts `--json`. The checks read local regular files. They do not fetch Git refs, read credentials, contact GitHub, consult OSV or change the server's caches. Validation alone needs no Git repository.
+
+`policy diff` compares the working file with the same path at a local commit. In CI, check out the base commit's history and use a trusted Miopa installation. Keep the policy in the checkout and use consistent line endings, for example `miopa.policy.json text eol=lf` in `.gitattributes`. Even whitespace changes require a higher revision. A new file needs review. A missing candidate, an expired candidate or an invalid document is an error. An expired base can be renewed.
+
+If the base uses mixed-case allowlist keys, `policy diff` rejects it. Review the migration in Git, normalize the keys, increase the revision and run `miopa policy validate` on the candidate before rollout.
+
+The review flags source changes, changes to allowlist permissions, extended or removed expiry and weaker emergency blocks, waiting periods or OSV controls. It also reports a new digest requirement on an already allowed version, as well as changes to or removal of an existing digest. Use the Git diff to review the exact values. The command omits registry URLs and hashes from its output.
+
+For `--lockfile`, supply a local npm or pnpm lockfile, even from a separate checkout. Both revisions are evaluated against the same locked versions. Only changed decisions for registry dependencies appear. `ALLOW` means the shared rules permit a version, `BLOCK` means they reject it and `REVIEW` marks a conditional result or a changed source, including changes to `onDemand` that can affect locked archive URLs. Public npm controls may depend on local routing, publication times or OSV data. The comparison excludes local allowlists, client settings, direct dependencies outside registry resolution, workspace links and bundled dependencies. It cannot establish that an archive exists. Run `miopa check` with the target configuration to inspect a project after deployment.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Valid file or comparison with no findings. |
+| 1 | Review the changes or their lockfile impact before merging. |
+| 2 | Invalid arguments, unreadable input, validation error or failed comparison. |
+
+JSON includes `revision`, `expiresAt` and `exitCode`. Comparisons add `baseRevision`, `reviews` (code, subject, reason) and `impact` (name, version, before, after). Errors include `error` and `exitCode`. Treat output containing internal package names as private.
 
 ## Review and publish pins
 
@@ -84,7 +147,7 @@ From a trusted lockfile, prepare a candidate list and review its diff before com
 miopa generate-allowlist --lockfile ./package-lock.json --out ./miopa.allowlist.json
 ```
 
-Use `pnpm-lock.yaml` for pnpm. Copy the reviewed list, including its `packages` field, into the shared document's `allowlist`. The [allowlist schema](./miopa.allowlist.schema.json) applies to both lists. Pins cover the compressed registry archive. Use one canonical, padded SRI digest for each exact version. The generator selects SHA-512, SHA-384 or SHA-256 in that order. Legacy SHA-1 alone and audit logs alone supply version information only. Review digest-free pins separately. Miopa rejects duplicate JSON keys and inconsistent digests for the same name, version and hash algorithm across multiple lockfile entries, even if the strongest digest agrees. A digest identifies bytes and gives no assurance about the publisher or the safety of their code.
+Use `pnpm-lock.yaml` for pnpm. Copy the reviewed list, including its `packages` field, into the shared document's `allowlist`. The [allowlist schema](./miopa.allowlist.schema.json) applies to both lists. Use lowercase registry package names in the shared list. Invalid names and mixed-case keys fail validation. Pins cover the compressed registry archive. Use one canonical, padded SRI digest for each exact version. The generator selects SHA-512, SHA-384 or SHA-256 in that order. Legacy SHA-1 alone and audit logs alone supply version information only. Review digest-free pins separately. Miopa rejects duplicate JSON keys and inconsistent digests for the same name, version and hash algorithm across multiple lockfile entries, even if the strongest digest agrees. A digest identifies bytes and gives no assurance about the publisher or the safety of their code.
 
 If the lockfile disagrees with an existing pin, investigate the original release before changing any approval. A different hash at the same version can indicate a replaced artifact. Prefer publishing a new package version. A shared policy increasing its revision can intentionally change a pin. A conflicting local pin in enforce mode still prevents activation.
 
@@ -98,7 +161,7 @@ If the lockfile disagrees with an existing pin, investigate the original release
 
 ## Updates and recovery
 
-Each request uses the policy active when the request starts. An update replaces the shared controls together. The local allowlist, registry credentials and archive index remain as loaded at startup. Restart after changing local files. The server polls independently of `miopa update-policy`. This command validates the document against local settings and updates the cache for diagnostics. It does not signal running processes. For an immediate change, restart the server.
+Each request uses the policy active when the request starts. An update replaces the shared controls together. The local allowlist, registry credentials and manual archive index remain as loaded at startup. Restart after changing local files. The server polls independently of `miopa update-policy`. This command validates the document against local settings and updates the cache for diagnostics. It does not signal running processes. For an immediate change, restart the server.
 
 The on-disk SQLite cache is separate for each configuration path, repository, file and ref. Miopa uses the user cache directory under `miopa/policies`. Set `MIOPA_POLICY_CACHE_DIR` to an absolute directory to override it. Keep the directory private and persistent. The digest and highest accepted revision detect accidental corruption and rollback relative to that cache. The running server retains the revision and digest even if the cache disappears. A new process with an empty cache has no prior revision to compare against. If two updates overlap, Miopa discards a late response and retries once when another process has already changed the cache. Repeated concurrent changes stop the update.
 

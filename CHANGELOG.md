@@ -2,6 +2,11 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Share GitHub Releases mappings through `miopa.policy.json`. Upgrade clients before rollout and remove conflicting local copies or rules. Keep `sharedPolicy.keepLatest` on each workstation and reserve retired names with `packageSources`.
+- Run `miopa policy validate` and `miopa policy diff --base origin/main` before merging. Add `--lockfile` to compare decisions for locked npm or pnpm dependencies. Shared allowlists require valid, lowercase registry names.
+
 ## 0.5.0
 
 Miopa can now verify registry archives against hashes you approve and share security rules across developer machines and CI. Both features are optional.
@@ -65,6 +70,11 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- GitHub Releases の配布設定を `miopa.policy.json` で共有できます。導入前に各端末の Miopa を更新し、同名の手動登録や端末の配布設定との重複を解消してください。保持件数は端末の `sharedPolicy.keepLatest` で指定します。配布終了後も社内名を保護するには、`packageSources` に `local` の指定を残してください。
+- マージ前に `miopa policy validate` と `miopa policy diff --base origin/main` で共有ポリシーを検査できます。`--lockfile` を指定すると、npm や pnpm の依存関係に対する判定の変化も確認できます。共有の許可リストでは、レジストリのパッケージ名として使えないキーや大文字を含むキーを拒否します。
 
 ### 0.5.0
 
