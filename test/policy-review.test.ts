@@ -106,6 +106,87 @@ describe("miopa policy validate", () => {
   });
 });
 
+describe("miopa policy diff --projects", () => {
+  const list = "../lists/projects.json";
+  const args = [...diff, "--projects", list];
+  const app = { name: "Web app", lockfile: "../package-lock.json" };
+  const shared = { name: "Command line", lockfile: "pnpm-lock.yaml" };
+  const broken = { name: "Broken", lockfile: "../SECRET-lock.json" };
+  const save = (data: unknown) => writeFile(path.resolve(cwd, list), JSON.stringify(data));
+
+  beforeAll(async () => {
+    const dir = path.dirname(path.resolve(cwd, list));
+    await mkdir(dir);
+    await writeFile(path.join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\npackages:\n  'b@2.0.0': {}\n");
+  });
+
+  it("fails an invalid list without exposing its contents or location", async () => {
+    await writeFile(file, validText);
+    await save({ projects: [{ name: "SECRET", lockfile: "https://example.invalid/SECRET" }] });
+    const report = await json(2, ...args);
+    expect(report.error).toContain("--projects");
+    expect(report.error).not.toContain("projects.json");
+    expect(report).not.toHaveProperty("projects");
+  }, 30_000);
+
+  it("resolves paths relative to the list, reports newly blocked projects and separates unchanged decisions", async () => {
+    await writeFile(file, JSON.stringify({
+      schemaVersion: 1, revision: 6, packageSources: { a: "https://registry.npmjs.org/" },
+      security: { denylist: { a: "1.x" } }
+    }));
+    await save({ projects: [app, shared] });
+    const report = await json(1, ...args);
+    expect(report.projects).toEqual([
+      { name: app.name, status: "CHANGED", impact: [
+        { name: "a", version: "1.0.0", before: "ALLOW", after: "BLOCK denylist" }
+      ] },
+      { name: shared.name, status: "UNCHANGED", impact: [] }
+    ]);
+    expect(report.summary).toEqual({ total: 2, affected: 1, newlyBlocked: 1, errors: 0 });
+    expect(report.reviews).toHaveLength(1);
+    expect(report.projects[0].impact).toEqual((await json(1, ...diff, "--lockfile", "../package-lock.json")).impact);
+    const text = (await runPolicyReview(args, cwd)).lines.join("\n");
+    expect(text).toContain("CHANGED Web app\n  IMPACT a@1.0.0 ALLOW -> BLOCK denylist");
+    expect(text).toContain("UNCHANGED Command line");
+    expect(text).toContain("Projects affected: 1/2 (newly blocked: 1, errors: 0)");
+    expect(text).not.toContain("package-lock.json");
+  }, 30_000);
+
+  it("returns 2 for unreadable or unsupported lockfiles without skipping subsequent projects", async () => {
+    await writeFile(file, JSON.stringify({ schemaVersion: 1, revision: 6, githubReleases: { b: { ...release, versionRange: "2.x" } } }));
+    await save({ projects: [broken, shared, app] });
+    const report = await json(2, ...args);
+    expect(report.projects).toMatchObject([
+      { name: broken.name, status: "ERROR", error: expect.any(String) },
+      { name: shared.name, status: "CHANGED", impact: [{ name: "b", after: "ALLOW GitHub" }] },
+      { name: app.name, status: "UNCHANGED" }
+    ]);
+    expect(report.summary).toEqual({ total: 3, affected: 1, newlyBlocked: 0, errors: 1 });
+    await writeFile(path.resolve(temp, "SECRET-lock.json"), "bad SECRET data");
+    const plain = await runPolicyReview(args, cwd);
+    expect(plain.exitCode).toBe(2);
+    expect(plain.lines.join("\n")).toMatch(/ERROR Broken .*\nCHANGED Command line/);
+    expect(plain.lines.join("\n")).not.toContain("SECRET");
+  }, 30_000);
+
+  it("distinguishes a clean run from policy-only changes", async () => {
+    await save({ projects: [shared] });
+    await writeFile(file, original);
+    expect((await json(0, ...args)).summary).toEqual({ total: 1, affected: 0, newlyBlocked: 0, errors: 0 });
+    await writeFile(file, validText);
+    expect((await json(1, ...args)).summary.affected).toBe(0);
+    await writeFile(file, original + " ");
+    expect((await json(2, ...args)).error).toMatch(/Increase revision/);
+  }, 30_000);
+
+  it("rejects conflicting flags before reading the list", async () => {
+    for (const invalid of [
+      ["validate", "--projects", list], [...args, "--lockfile", "package-lock.json"],
+      [...args, "--projects", list], [...diff, "--projects="]
+    ]) expect((await json(2, ...invalid)).error).toMatch(/miopa policy/);
+  });
+});
+
 describe("miopa policy diff", () => {
   it("compares raw working bytes with local Git, requiring a higher revision for any change", async () => {
     const index = path.join(cwd, ".git/index");

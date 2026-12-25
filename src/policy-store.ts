@@ -24,6 +24,8 @@ export function policyFile(options: StartCommandOptions) {
   return path.join(cache, hash(key) + ".sqlite");
 }
 
+class MissingPolicyCache extends Error {}
+
 async function database(options: StartCommandOptions, readOnly: boolean) {
   const file = policyFile(options);
   if (!readOnly) await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -31,7 +33,7 @@ async function database(options: StartCommandOptions, readOnly: boolean) {
     if (error.code !== "ENOENT") throw error;
   });
   if (info && !info.isFile()) throw new Error("Expected a regular shared policy cache file.");
-  if (readOnly && !info) throw new Error("No cached shared policy. Run miopa update-policy.");
+  if (readOnly && !info) throw new MissingPolicyCache("No cached shared policy. Run miopa update-policy.");
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(file, { readOnly });
   try {
@@ -49,6 +51,22 @@ function snapshot(options: StartCommandOptions, document: PolicyDocument, digest
   const now = Date.now();
   if (!Number.isSafeInteger(checked) || checked > now || now >= deadline) throw new Error("Shared policy expired. Run miopa update-policy.");
   return { document, digest, checked, deadline, offline };
+}
+
+// A live diagnosis must respect the revision floor, including a row with
+// revoked offline access. Do not initialize a database on a new workstation.
+export async function checkPolicyHistory(options: StartCommandOptions, revision: number, body: string) {
+  const db = await database(options, true).catch(error => {
+    if (!(error instanceof MissingPolicyCache)) throw error;
+  });
+  if (!db) return;
+  try {
+    const row = db.prepare("SELECT revision, digest FROM policy WHERE id=1").get();
+    if (row && (!Number.isSafeInteger(row.revision) || revision < Number(row.revision) ||
+        (revision === row.revision && hash(body) !== row.digest))) {
+      throw new Error("Shared policy revision decreased or changed without a revision increase.");
+    }
+  } finally { db.close(); }
 }
 
 async function readSnapshot(options: StartCommandOptions): Promise<Snapshot> {

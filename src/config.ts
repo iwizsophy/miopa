@@ -136,15 +136,19 @@ function getString(
 
 // Diagnostics can be run in a client project. Keep its input paths separate
 // from the directory that supplies the server's .npmrc and relative settings.
-export async function resolveInspectionOptions(
-  cwd: string, values: { "server-dir"?: string; config?: string }, defaultRoot = cwd
-): Promise<EffectiveOptions> {
+type InspectionPaths = { "server-dir"?: string; config?: string };
+
+export async function resolveInspectionOptions(cwd: string, values: InspectionPaths, defaultRoot = cwd): Promise<EffectiveOptions> {
+  return cachedOptions(await resolveInspectionBase(cwd, values, defaultRoot));
+}
+
+export async function resolveInspectionBase(cwd: string, values: InspectionPaths, defaultRoot = cwd) {
   const explicit = values.config ?? process.env.MIOPA_CONFIG;
   if (explicit !== undefined && !explicit.trim()) throw new Error("--config requires a file path.");
   const directory = values["server-dir"] && path.resolve(cwd, values["server-dir"]);
   const config = explicit && path.resolve(directory || cwd, explicit);
   const server = directory || (config ? path.dirname(config) : defaultRoot);
-  return cachedOptions(await resolveStartCommandOptions(config ? ["--config", config] : [], server));
+  return resolveStartCommandOptions(config ? ["--config", config] : [], server);
 }
 
 export async function resolveStartCommandOptions(

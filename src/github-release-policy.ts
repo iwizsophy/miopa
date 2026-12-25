@@ -96,9 +96,13 @@ export function releaseCandidates(rule: ReleasePolicy, tags: ReleaseTag[]) {
   return candidates;
 }
 
-export function selectReleases(rule: ReleasePolicy, tags: ReleaseTag[]): ReleaseTag[] {
+export function startupTags(rule: ReleasePolicy, tags: ReleaseTag[]): ReleaseTag[] {
   const latest = semver.maxSatisfying(tags.map(tag => tag.version), rule.versionRange);
-  const selected = tags.filter(tag => tag.version === latest || protectedVersion(rule, tag.version));
+  return tags.filter(tag => tag.version === latest || protectedVersion(rule, tag.version));
+}
+
+export function selectReleases(rule: ReleasePolicy, tags: ReleaseTag[]): ReleaseTag[] {
+  const selected = startupTags(rule, tags);
   if (new Set(selected.map(tag => tag.version)).size !== selected.length) throw new Error("Multiple release tags identify the same version.");
   if (!selected.length) throw new Error("No published stable release matches the configured versions.");
   return selected;

@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parsePolicy } from "../src/policy-document";
 import { maxPolicyBytes, PolicyOffline } from "../src/policy-source";
-import { cachedOptions, policyFile, updatePolicy } from "../src/policy-store";
+import { cachedOptions, checkPolicyHistory, policyFile, updatePolicy } from "../src/policy-store";
 import type { StartCommandOptions } from "../src/types";
 
 vi.mock("node:fs/promises", async importOriginal => {
@@ -100,6 +100,29 @@ describe("persistent shared policy", () => {
     try { return operation(db); } finally { db.close(); }
   }
   const stored = () => withDatabase(db => db.prepare("SELECT * FROM policy WHERE id = 1").get());
+
+  it("compares live diagnostics with the accepted revision without activating or reviving a policy", async () => {
+    await checkPolicyHistory(options, 1, body);
+    await expect(lstat(path.dirname(policyFile(options)))).rejects.toMatchObject({ code: "ENOENT" });
+    respond();
+    await updatePolicy(options);
+    const before = stored();
+    clock += hour;
+    await checkPolicyHistory(options, 2, body);
+    await checkPolicyHistory(options, 3, "candidate");
+    await expect(checkPolicyHistory(options, 2, body.trim())).rejects.toThrow(/revision/);
+    await expect(checkPolicyHistory(options, 1, body)).rejects.toThrow(/revision/);
+    expect(stored()).toEqual(before);
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await expect(updatePolicy(options)).rejects.toThrow();
+    const revoked = stored();
+    expect(revoked?.body).toBeNull();
+    await expect(checkPolicyHistory(options, 1, body)).rejects.toThrow(/revision/);
+    await checkPolicyHistory(options, 2, body);
+    expect(stored()).toEqual(revoked);
+    vi.stubEnv("MIOPA_POLICY_CACHE_DIR", "relative");
+    await expect(checkPolicyHistory(options, 2, body)).rejects.toThrow(/absolute/);
+  });
 
   it("scopes caches by configuration, repository, path and ref, independent of refresh frequency", () => {
     const file = policyFile(options);

@@ -1,6 +1,9 @@
+import path from "node:path";
 import { GitHubCheck } from "./check-github";
 import { clientRegistry, httpUrl, lockedUrl, registryUrl } from "./client-routing";
-import { resolveInspectionOptions } from "./config";
+import { resolveInspectionBase, resolveInspectionOptions } from "./config";
+import { readReviewFile } from "./diff-git";
+import { applyPolicy, parsePolicy, policyReadOptions, type PolicyDocument } from "./policy-document";
 import { inspectClient } from "./doctor-client";
 import { parseDependencySpec } from "./doctor-inputs";
 import { inspectionArgs, inspectionError, inspectionOptions, projectInput, readProjectLock } from "./inspection";
@@ -16,7 +19,7 @@ import {
 import { openRegistryCheck } from "./registry-check";
 import { localArchiveHash, releasePath } from "./release-archive";
 
-export const checkUsage = "miopa check [--lockfile <path>] [--project <dir>] [--server-dir <dir>] [--config <path>] [--manager npm|pnpm] [--gate-url <url>] [--registry <url>] [--check-github] [--offline] [--json]";
+export const checkUsage = "miopa check [--lockfile <path>] [--project <dir>] [--server-dir <dir>] [--config <path>] [--manager npm|pnpm] [--gate-url <url>] [--registry <url>] [--policy-file <path> [--check-npm]] [--check-github] [--offline] [--json]";
 
 type Decision = {
   status: "PASS" | "WARN" | "REMOTE" | "SKIP" | "BLOCK" | "MISSING" | "BYPASS" | "ERROR";
@@ -152,10 +155,23 @@ export async function runCheck(args: string[], cwd: string) {
   try {
     const values = inspectionArgs(args, {
       ...inspectionOptions, "gate-url": { type: "string" }, registry: { type: "string" },
+      "policy-file": { type: "string" }, "check-npm": { type: "boolean" },
       "check-github": { type: "boolean" }, offline: { type: "boolean" }
     });
-    if (values.offline && values["check-github"]) throw new Error();
+    if (values.offline && (values["check-github"] || values["check-npm"])) throw new Error();
+    if (values["check-npm"] && !values["policy-file"]) throw new Error();
     const input = projectInput(cwd, values);
+    let candidate: PolicyDocument | undefined;
+    if (values["policy-file"]) {
+      error = "Cannot read --policy-file. Check the path, UTF-8 encoding and 1 MiB limit.";
+      const text = await readReviewFile(path.resolve(cwd, values["policy-file"]), policyReadOptions);
+      if (text === undefined) throw new Error();
+      error = "Invalid candidate shared policy. Run miopa policy validate --file <path>.";
+      candidate = await parsePolicy(text);
+      if (candidate.expiresAt && Date.parse(candidate.expiresAt) <= Date.now()) {
+        return inspectionError(args, "Candidate shared policy has expired.");
+      }
+    }
     error = "Could not inspect the project or installed package manager. Check --project and --manager.";
     const client = await inspectClient(input.project, input.manager);
     if (values.registry) client.registries.registry = registryUrl(values.registry).href;
@@ -166,14 +182,23 @@ export async function runCheck(args: string[], cwd: string) {
       for (const row of parseInspectionLock(lock.file, lock.content)) rows.push(row);
     }
     error = "Could not load Miopa configuration or package sources. Check --config, --gate-url and --server-dir. For shared policies run miopa update-policy.";
-    const options = await resolveInspectionOptions(cwd, values, client.root);
+    // Apply exactly one shared revision. A simulation must never read, refresh
+    // or replace the machine's accepted policy or change its revision floor.
+    if (candidate) error = "Cannot simulate the policy. Check local sources, imports, archives and configuration conflicts.";
+    const options = candidate
+      ? applyPolicy(await resolveInspectionBase(cwd, values, client.root), candidate)
+      : await resolveInspectionOptions(cwd, values, client.root);
     const routing = await loadRegistryRouting(options);
     const gates = (values["gate-url"] ? [values["gate-url"]] : routing.selfRegistryUrls).map(registryUrl);
     if (!gates.length) throw new Error();
     error = "Could not verify local archives or imports.";
     const local = await routing.loadArchives();
-    error = "Could not load registry policy. Enforce mode requires a valid allowlist.";
-    const policy = await openRegistryCheck(options, routing.npmConfig, !!values.offline);
+    error = candidate ? "Check the local allowlist and conflicting integrity pins in the candidate policy."
+      : "Could not load registry policy. Enforce mode requires a valid allowlist.";
+    // A proposed removal of a private mapping can make its name public.
+    // Require a separate opt-in before sending any such name to npm.
+    const offline = candidate && !values["check-npm"] && !values.offline ? "simulation" : !!values.offline;
+    const policy = await openRegistryCheck(options, routing.npmConfig, offline);
     const github = new GitHubCheck(options, !!values["check-github"]);
     try {
       const packages = await batch(rows, { client, routing, gates, local, policy, github });
@@ -181,8 +206,8 @@ export async function runCheck(args: string[], cwd: string) {
       for (const { status } of packages) summary[status]++;
       const exitCode = summary.ERROR ? 2 : summary.BLOCK || summary.BYPASS || summary.MISSING ? 1 : 0;
       const policyRevision = options.policyRevision;
-      const lines = values.json ? [JSON.stringify({ packages, summary, exitCode, policyRevision })] : [
-        ...(policyRevision ? ["Shared policy revision " + policyRevision] : []),
+      const lines = values.json ? [JSON.stringify({ packages, summary, exitCode, policyRevision, simulation: candidate ? true : undefined })] : [
+        ...(policyRevision ? [(candidate ? "Simulation: " : "") + "Shared policy revision " + policyRevision] : []),
         ...packages.map(pkg => pkg.status + " " + pkg.name + (pkg.version ? "@" + pkg.version : "") +
           (pkg.alias ? " (alias " + pkg.alias + ")" : "") + " [" + pkg.source + "] " + pkg.reason),
         Object.entries(summary).map(([key, count]) => key + "=" + count).join(" ")

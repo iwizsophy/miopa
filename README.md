@@ -297,7 +297,7 @@ printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
     'https://api.github.com/repos/company/tool/releases?per_page=1'
 ```
 
-Then run `miopa start` in that environment. Miopa uses the first available credential from `GH_TOKEN`, `GITHUB_TOKEN` and finally the GitHub CLI login for github.com. If a token has expired, update or unset it before retrying, as it takes precedence over the CLI login. Keep the token out of project files and the consumer's `.npmrc`. A 401 calls for checking the token. For a 403 or 404, check the repository name, the account's access, token permissions, and any pending organization approval. `miopa doctor` checks routing locally. Use the commands above to test GitHub access. [GitHub REST API troubleshooting](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api)
+Then run `miopa start` in that environment. Miopa uses the first available credential from `GH_TOKEN`, `GITHUB_TOKEN` and finally the GitHub CLI login for github.com. If a token has expired, update or unset it before retrying, as it takes precedence over the CLI login. Keep the token out of project files and the consumer's `.npmrc`. A 401 calls for checking the token. For a 403 or 404, check the repository name, the account's access, token permissions, and any pending organization approval. Run `miopa doctor --check-github` to test the configured sources with the same credentials as Miopa. [GitHub REST API troubleshooting](https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api)
 
 ## Serve local packages with the public registry
 
@@ -381,6 +381,17 @@ Doctor follows npm aliases to the target package and checks root `overrides` bef
 
 Doctor reads local declarations. Lifecycle scripts, pnpm hook code, existing client caches and upstream behavior are outside its inspection. When a reverse proxy exposes a path prefix, verify that clients can fetch the archive URLs advertised by that proxy.
 
+### Diagnose GitHub access on a new machine
+
+```sh
+miopa doctor --check-github
+miopa doctor @team/widget --server-dir ../gate --check-github
+```
+
+By default, `doctor` checks local routes. Add `--check-github` to see the credential source without the token, check the live shared policy and inspect the release repositories. This works before the first sync, even without a lockfile. In `enforce` mode provide the local allowlist. A package name limits release checks to that name and its alias targets.
+
+Miopa checks the latest matching stable release and versions covered by `keepVersions`. With `onDemand`, it checks all eligible versions. It reads asset listings, including sizes and SHA-256 declarations, without downloading the archives or their metadata files. It does not update caches. A private repository may look missing when access is denied. Check the repository name and read permissions. A GitHub finding (`FAIL`) returns 1. An incomplete diagnosis (`ERROR`), including a temporary outage or invalid configuration, returns 2 and takes precedence.
+
 ## Check locked versions before installing
 
 Run `miopa check` in the consuming project before `npm ci` or `pnpm install --frozen-lockfile`. Miopa reads the installed client's settings and checks the route and download policy for each locked version, including transitive dependencies. You can run it with the server stopped.
@@ -406,6 +417,16 @@ Miopa does not download archives or confirm that a registry has a version. The c
 | 2 | `ERROR` (incomplete check) or invalid input. This takes precedence over exit 1. |
 
 If npm's `replace-registry-host` is a full URL matching the locked archive's host and path prefix, Miopa reports `ERROR`. Check that setting for your installed npm version because rewrite behavior varies by version.
+
+### Simulate a shared policy before rollout
+
+```sh
+miopa check --policy-file ../policies/miopa.policy.json --server-dir ../gate --json
+```
+
+The candidate replaces the cached shared policy for this check only. It works without a configured policy source or an initial sync. Miopa still applies the workstation's routing, local archives, security settings and any enforced local allowlist. Relative policy paths start at the command's working directory. Look for `simulation: true` and `policyRevision` in a JSON report. The server and caches stay unchanged. Use `policy diff` separately to check the revision against Git.
+
+By default the simulation makes no registry or GitHub requests. If a release date is required, the result is `ERROR`. Review source assignments before using `--check-npm` to look up publication dates, since removing a private mapping could send its name to public npm. Use `--check-github` for live release listings. You can combine these two flags with a trusted candidate. Neither can be used with `--offline`.
 
 ## Review dependency changes against Git
 
@@ -525,7 +546,7 @@ miopa start --config ./miopa.config.json
 - If access is revoked, the policy expires, content is invalid or a revision is rolled back or edited in place, Miopa refuses to start or suspends delivery on the running server (HTTP 503). Restore access or publish a corrected higher revision and run `miopa update-policy`.
 - A running server remembers the last accepted revision and file hash even if the cache disappears. Keep the policy cache across restarts so Miopa can still detect rollbacks.
 
-`doctor`, `check`, `explain`, `scan`, `import` and `refresh` use the cached policy. `--check-github` only checks GitHub Releases. `diff` compares local references and intervals without fetching policy content. See [shared policy details](./POLICY.md).
+`doctor`, `check`, `explain`, `scan`, `import` and `refresh` normally use the cached policy. `doctor --check-github` reads the live policy. `check --policy-file` uses a candidate. On `check`, `--check-github` queries only GitHub Releases. `diff` compares local references and intervals without fetching policy content. See [shared policy details](./POLICY.md).
 
 ### Share GitHub Releases mappings
 
@@ -562,6 +583,25 @@ miopa policy diff --base origin/main --lockfile ../app/package-lock.json --json
 ```
 
 `validate` checks the candidate alone. `diff` checks the revision against Git and flags routing, allowlist and security changes that need review. An optional npm or pnpm lockfile shows changes in decisions for locked registry versions. Neither command uses the server cache or the network. Exit codes are 0 for no findings, 1 for changes requiring review and 2 for invalid input or a failed comparison. See the [review guide](./POLICY.md#review-a-policy-change) for limitations and CI output.
+
+#### Review several projects together
+
+Save a list such as `miopa.projects.json` in the policy repository. Each lockfile path is relative to the list. Check out the applications first.
+
+```json
+{
+  "projects": [
+    { "name": "Web", "lockfile": "../web/package-lock.json" },
+    { "name": "Tools", "lockfile": "../tools/pnpm-lock.yaml" }
+  ]
+}
+```
+
+```sh
+miopa policy diff --base origin/main --projects ./miopa.projects.json --json
+```
+
+Use `--projects` in place of `--lockfile`. The report lists each project with changed decisions, counts projects with new blocks and preserves the other results if a lockfile fails. An unchanged result means no decision changed. It does not establish that the project can install. See [project reports and exit codes](./POLICY.md#compare-projects).
 
 ## Logging
 
