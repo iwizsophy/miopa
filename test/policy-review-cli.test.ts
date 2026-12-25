@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const run = vi.hoisted(() => vi.fn());
 vi.mock("../src/policy-review", () => ({
   policyValidateUsage: "miopa policy validate [--file <path>] [--json]",
-  policyDiffUsage: "miopa policy diff --base <ref> [--file <path>] [--lockfile <path>] [--json]",
+  policyDiffUsage: "miopa policy diff --base <ref> [--file <path>] [--lockfile <path> | --projects <path>] [--json]",
   runPolicyReview: run
 }));
 

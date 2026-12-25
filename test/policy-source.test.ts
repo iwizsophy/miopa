@@ -100,6 +100,13 @@ describe("GitHub shared policy transport", () => {
     if (response.body) expect(response.bodyUsed).toBe(true);
   });
 
+  it("does not grant offline policy access from a 403 response message alone", async () => {
+    fetcher.mockResolvedValueOnce(Response.json({ message: "You have exceeded a secondary rate limit." }, { status: 403 }));
+    const result = fetchPolicy(defaults);
+    await expect(result).rejects.not.toBeInstanceOf(PolicyOffline);
+    await expect(result).rejects.toThrow("HTTP 403");
+  });
+
   it("treats explicit rate limiting and service failures as temporary", async () => {
     for (const response of [
       new Response(null, { status: 403, headers: { "retry-after": "60" } }),

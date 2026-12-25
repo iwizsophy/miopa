@@ -1,4 +1,4 @@
-import { githubToken } from "./github-releases";
+import { githubToken, hasRateLimitMessage } from "./github-releases";
 
 export type SharedPolicySource = {
   repository: string;
@@ -44,11 +44,17 @@ const offline = new Set(["ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "ENETDOWN", "E
   "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT",
   "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET"]);
 
-export async function fetchPolicy(source: ReturnType<typeof policySource>): Promise<string> {
+export class PolicyResponseError extends Error {
+  constructor(readonly status: number, readonly rateLimited = false) {
+    super("GitHub did not return a complete shared policy (HTTP " + status + "). Check Contents read access.");
+  }
+}
+
+export async function fetchPolicy(source: ReturnType<typeof policySource>, diagnosis?: { token: string | undefined }): Promise<string> {
   const url = new URL("https://api.github.com/repos/" + source.repository + "/contents/" + source.path);
   if (source.ref) url.searchParams.set("ref", source.ref);
   const headers = new Headers({ accept: "application/vnd.github.raw+json", "user-agent": "miopa", "cache-control": "no-cache" });
-  const token = await githubToken();
+  const token = diagnosis ? diagnosis.token : await githubToken();
   if (token) {
     if (/[^\x21-\x7e]/.test(token)) throw new Error("Invalid GitHub credential.");
     headers.set("authorization", "Bearer " + token);
@@ -65,13 +71,24 @@ export async function fetchPolicy(source: ReturnType<typeof policySource>): Prom
   }
   const { status, body } = response;
   const declared = response.headers.get("content-length");
-  if (status !== 200 || !body || response.headers.has("content-range") ||
-      (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > maxPolicyBytes))) {
-    await body?.cancel().catch(() => undefined);
-    if (status === 429 || status >= 500 || (status === 403 &&
-        (response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0"))) throw new PolicyOffline();
-    throw new Error("GitHub did not return a complete shared policy (HTTP " + status + "). Check Contents read access.");
+  const readable = !!body && !response.headers.has("content-range") &&
+    (declared === null || (/^\d+$/.test(declared) && Number(declared) <= maxPolicyBytes));
+  if (status === 200 && readable) return readPolicyBody(response, body, declared);
+
+  const temporary = status === 429 || status >= 500 || (status === 403 &&
+    (response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0"));
+  // A message alone can explain a secondary limit to doctor. Only explicit
+  // headers may turn HTTP 403 into PolicyOffline and permit cached access.
+  if (status === 403 && diagnosis && !temporary && readable) {
+    const error = await readPolicyBody(response, body, declared).then(JSON.parse).catch(() => null);
+    throw new PolicyResponseError(status, hasRateLimitMessage(error));
   }
+  await body?.cancel().catch(() => undefined);
+  if (temporary) throw new PolicyOffline();
+  throw new PolicyResponseError(status);
+}
+
+async function readPolicyBody(response: Response, body: ReadableStream<Uint8Array>, declared: string | null) {
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;

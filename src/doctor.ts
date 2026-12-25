@@ -1,6 +1,7 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { resolveInspectionOptions } from "./config";
+import { resolveInspectionBase, resolveInspectionOptions } from "./config";
+import { prepareGitHubDiagnosis, diagnoseReleases } from "./doctor-github";
 import { inspectClient, object, requireObject, type Manager } from "./doctor-client";
 import { clientRegistry, httpUrl, lockedUrl, registryUrl } from "./client-routing";
 import { manifestInputs, overrideInputs, parseDependencySpec, readDoctorLock, type DependencyInput } from "./doctor-inputs";
@@ -10,24 +11,28 @@ import { extractTarballPackageName, isRegistryPackageName } from "./package-name
 import { localTarballMarker } from "./local-packages";
 import { hasInvalidArchiveMarker, isWithinRegistry, loadRegistryRouting, matchPackageSelector, matchPackageSource, registryTarballMarker } from "./package-sources";
 
-export const doctorUsage = "miopa doctor [package] [--project <dir>] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--manager npm|pnpm] [--registry <url>]";
+export const doctorUsage = "miopa doctor [package] [--project <dir>] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--manager npm|pnpm] [--registry <url>] [--check-github]";
 
 export async function runDoctor(args: string[], cwd: string): Promise<{ lines: string[]; exitCode: number }> {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
     project: { type: "string" }, "server-dir": { type: "string" }, config: { type: "string" },
-    "gate-url": { type: "string" }, manager: { type: "string" }, registry: { type: "string" }
+    "gate-url": { type: "string" }, manager: { type: "string" }, registry: { type: "string" },
+    "check-github": { type: "boolean" }
   } });
   const focus = positionals[0];
   const canonicalFocus = focus?.toLowerCase();
   if (positionals.length > 1 || (focus !== undefined && !isRegistryPackageName(focus))) throw new Error(doctorUsage);
   if (values.manager && values.manager !== "npm" && values.manager !== "pnpm") throw new Error("--manager must be npm or pnpm.");
-  if (Object.values(values).some(value => !value?.trim())) throw new Error("Doctor options require a nonempty value.");
+  if (Object.values(values).some(value => typeof value === "string" && !value.trim())) throw new Error("Doctor options require a nonempty value.");
   const project = path.resolve(cwd, values.project ?? ".");
   const client = await inspectClient(project, values.manager as Manager | undefined);
   if (values.registry) client.registries.registry = registryUrl(values.registry).href;
-  const options = await resolveInspectionOptions(cwd, values, client.root);
+  const online = values["check-github"]
+    ? await prepareGitHubDiagnosis(await resolveInspectionBase(cwd, values, client.root)) : undefined;
+  if (online && !online.setup) return online;
+  const options = online?.setup?.options ?? await resolveInspectionOptions(cwd, values, client.root);
   const serverDir = options.cwd;
-  const { selfRegistryUrls, packageSources, npmConfig, imports, importDirectory, releases } = await loadRegistryRouting(options);
+  const { selfRegistryUrls, packageSources, npmConfig, imports, importDirectory, releases } = online?.setup?.routing ?? await loadRegistryRouting(options);
   const importedNames = new Set(imports.map(entry => entry.name));
   const gates = (values["gate-url"] ? [values["gate-url"]] : selfRegistryUrls).map(registryUrl);
   const locks = await Promise.all(client.lockDirs.map(dir => readDoctorLock(dir, client.manager)));
@@ -36,12 +41,13 @@ export async function runDoctor(args: string[], cwd: string): Promise<{ lines: s
     `Client: ${client.manager} (project root: ${client.root})`,
     `Gate: ${gates[0].href} (server directory: ${serverDir}; config: ${options.configPath})`,
     `Lockfile: ${lockFiles.join(", ") || "none"}`,
-    ...(options.policyRevision ? ["Shared policy revision " + options.policyRevision] : []),
+    ...(online ? online.lines : options.policyRevision ? ["Shared policy revision " + options.policyRevision] : []),
     ...client.ignoredConfigs.map(file => `INFO npm ignores nested project configuration: ${file}`)
   ];
   const findings = new Set<string>();
   const notes = new Set<string>();
   const checked = new Set<string>();
+  const selection = canonicalFocus ? new Set([canonicalFocus]) : undefined;
   let foundFocus = false;
   const throughGate = (url: URL) => gates.some(gate => gate.href === url.href);
 
@@ -79,6 +85,7 @@ export async function runDoctor(args: string[], cwd: string): Promise<{ lines: s
     if (focus) {
       const spellings = [clientName, input.name, input.alias];
       if (!spellings.some(spelling => spelling?.toLowerCase() === canonicalFocus)) return;
+      selection?.add(name);
       if (spellings.includes(focus)) foundFocus = true;
     }
     if (!isRegistryPackageName(name)) throw new Error(`Invalid dependency name in ${input.from}.`);
@@ -164,8 +171,10 @@ export async function runDoctor(args: string[], cwd: string): Promise<{ lines: s
   }
   for (const lock of locks) for (const entry of lock.inputs) inspect(entry);
   if (focus && !foundFocus) checkRegistry(focus);
+  const diagnostics = online?.setup && await diagnoseReleases(online.setup, selection);
+  if (diagnostics) lines.push(...diagnostics.lines);
   return {
     lines: [...lines, ...[...notes].sort(), ...[...findings].sort(), `Routing findings: ${findings.size}`],
-    exitCode: findings.size ? 1 : 0
+    exitCode: Math.max(diagnostics?.exitCode ?? 0, findings.size ? 1 : 0)
   };
 }

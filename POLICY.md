@@ -17,6 +17,12 @@ A policy owner can now map package names directly to GitHub Releases. A mapping 
 
 Validate a proposed file before merging it. Compare revisions against the base commit and optionally check how the two documents affect a project's locked dependencies. Review uses local files only and never installs a policy, updates a cache, runs package scripts or contacts a registry.
 
+### Diagnostic and review boundaries
+
+- `miopa doctor --check-github` checks live access, published releases and asset listings without downloading package bodies. No lockfile or previous sync is required. It reads existing revision history to detect rollbacks. It never changes the accepted revision, offline deadlines or release caches. A missing or invalid asset does not stop checks for other selected versions. If a later check cannot finish, the command retains earlier findings and returns 2. A secondary rate limit reported in a GitHub error message also returns 2. The message alone cannot authorize offline use of a cached policy.
+- `miopa check --policy-file <path>` evaluates a candidate in place of the cached shared document. It uses the same workstation settings, routing, local archives and registry checks as a normal check. The simulation stays offline by default. After reviewing the proposed sources, add `--check-github` to inspect release listings, `--check-npm` to look up public npm release dates, or both. Use `policy diff` to check the revision against Git.
+- `miopa policy diff --base <ref> --projects <path>` compares both policy revisions against each named lockfile independently. A project that cannot be read is an error even if other projects have no findings. Project labels appear in the report. Lockfile paths and registry credentials do not.
+
 ## Set up a shared policy
 
 Start with a protected GitHub repository. Limit who can approve changes, particularly registry destinations and hashes. Save this example as `miopa.policy.json` at the root of its default branch. It reserves a local scope, rejects an example public release and permits a single registry version. Adapt all three controls to your project before use.
@@ -137,7 +143,33 @@ For `--lockfile`, supply a local npm or pnpm lockfile, even from a separate chec
 | 1 | Review the changes or their lockfile impact before merging. |
 | 2 | Invalid arguments, unreadable input, validation error or failed comparison. |
 
-JSON includes `revision`, `expiresAt` and `exitCode`. Comparisons add `baseRevision`, `reviews` (code, subject, reason) and `impact` (name, version, before, after). Errors include `error` and `exitCode`. Treat output containing internal package names as private.
+JSON includes `revision`, `expiresAt` and `exitCode`. Single-file comparisons add `baseRevision`, `reviews` (code, subject, reason) and `impact` (name, version, before, after). Errors include `error` and `exitCode`. Treat output containing internal package names as private.
+
+### Compare projects
+
+Use `miopa policy diff --base origin/main --projects ./miopa.projects.json` for a set of local checkouts. The list is a UTF-8 JSON file up to 1 MiB. Provide one nonempty `projects` array. Each object has exactly two fields.
+
+- `name` is a display label. Use letters, combining marks, digits, internal spaces or `._@-`. Names must be unique after Unicode normalization and lowercasing.
+- `lockfile` is a relative path to an npm or pnpm lockfile. Resolve it from the directory containing the list. Use a trusted list in CI because relative paths can reach sibling checkouts. Absolute paths, drive names, URLs and duplicate JSON keys are invalid.
+
+```json
+{
+  "projects": [
+    { "name": "Web", "lockfile": "../web/package-lock.json" },
+    { "name": "Tools", "lockfile": "../tools/pnpm-lock.yaml" }
+  ]
+}
+```
+
+```sh
+miopa policy diff --base origin/main --projects ./miopa.projects.json --json
+```
+
+The two revisions are the same for every project. Both are evaluated against each current lockfile in list order. This offline comparison covers shared constraints. To include workstation settings, run `miopa check --policy-file <file>` in each application. Use `--check-npm` only after reviewing the candidate for changes to internal package routing.
+
+With `--projects`, JSON replaces the top-level `impact` with `projects` and `summary`. Each project has a name and one of three statuses. `CHANGED` includes the changed decisions in `impact`. `UNCHANGED` has an empty `impact`, even when both revisions block a version. `ERROR` carries an error message. The summary counts projects in `total`, `affected`, `newlyBlocked` and `errors`. A project counts once toward `newlyBlocked` if at least one decision changed from a non-blocking result to `BLOCK`.
+
+One unreadable or invalid lockfile sets exit code 2 without suppressing the other reports. Otherwise a shared review finding or any changed decision sets exit code 1. A clean comparison returns 0. Keep reports private if project or dependency names are sensitive.
 
 ## Review and publish pins
 

@@ -1,3 +1,4 @@
+import { extname } from "node:path";
 import { readReviewFile } from "./diff-git";
 import { eligibleRelease, releasePolicies } from "./github-release-policy";
 import { invalidLockfile, parseInspectionLock, type LockedPackage } from "./inspection-lock";
@@ -7,7 +8,7 @@ import { sourceKey } from "./release-cache";
 import { comparePin, RegistryRules } from "./registry-rules";
 import { denylistBlock, publicNpm, securityPolicy } from "./security-policy";
 
-type Impact = { name: string; version: string; before: string; after: string };
+export type Impact = { name: string; version: string; before: string; after: string };
 
 // Compare only the shared constraints on a registry request. An ALLOW here
 // says nothing about availability, client routing or stricter local settings.
@@ -66,32 +67,38 @@ function evaluator(doc?: PolicyDocument) {
   return { decision, route };
 }
 
-export async function policyImpact(
-  lockfile: string, previous: PolicyDocument | undefined, next: PolicyDocument
-): Promise<Impact[]> {
-  let rows: LockedPackage[];
-  try {
-    const content = await readReviewFile(lockfile);
-    if (content === undefined) throw new Error();
-    rows = parseInspectionLock(lockfile, content);
-  } catch {
-    throw new Error(invalidLockfile);
-  }
+export function impactComparison(previous: PolicyDocument | undefined, next: PolicyDocument) {
+  // Compile the two policies once, then read one project at a time.
   const before = evaluator(previous);
   const after = evaluator(next);
-  const changes = new Map<string, Impact>();
-  for (const row of rows) {
-    if (row.kind !== "registry" || !row.version) continue;
-    const { name, version } = row;
-    const impact = { name, version, before: before.decision(row, version), after: after.decision(row, version) };
-    // A repository, asset selector or registry URL may change even if the
-    // same version remains eligible. Compare identities without printing them.
-    if (impact.before === impact.after && !impact.after.startsWith("BLOCK") && before.route(name) !== after.route(name)) {
-      impact.after = "REVIEW source";
+  return async (lockfile: string): Promise<Impact[]> => {
+    let rows: LockedPackage[];
+    try {
+      if (![".json", ".yaml", ".yml"].includes(extname(lockfile).toLowerCase())) throw new Error();
+      const content = await readReviewFile(lockfile);
+      if (content === undefined) throw new Error();
+      rows = parseInspectionLock(lockfile, content);
+    } catch {
+      throw new Error(invalidLockfile);
     }
-    // Keep differing outcomes for the same version, e.g. conflicting hashes
-    // in two installation paths. Never emit lock URLs, digests or paths.
-    if (impact.before !== impact.after) changes.set(JSON.stringify(impact), impact);
-  }
-  return [...changes.keys()].sort().map(key => changes.get(key)!);
+    const changes = new Map<string, Impact>();
+    for (const row of rows) {
+      if (row.kind !== "registry" || !row.version) continue;
+      const { name, version } = row;
+      const impact = { name, version, before: before.decision(row, version), after: after.decision(row, version) };
+      // A repository, asset selector or registry URL may change even if the
+      // same version remains eligible. Compare identities without printing them.
+      if (impact.before === impact.after && !impact.after.startsWith("BLOCK") && before.route(name) !== after.route(name)) {
+        impact.after = "REVIEW source";
+      }
+      // Keep differing outcomes for the same version, e.g. conflicting hashes
+      // in two installation paths. Never emit lock URLs, digests or paths.
+      if (impact.before !== impact.after) changes.set(JSON.stringify(impact), impact);
+    }
+    return [...changes.keys()].sort().map(key => changes.get(key)!);
+  };
+}
+
+export function policyImpact(lockfile: string, previous: PolicyDocument | undefined, next: PolicyDocument) {
+  return impactComparison(previous, next)(lockfile);
 }
