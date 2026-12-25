@@ -28,7 +28,7 @@ type PolicyResult = {
 };
 
 // A single invocation shares a read-only OSV snapshot and one metadata lookup per package and registry.
-export async function openRegistryCheck(options: EffectiveOptions, npmConfig: NpmConfig, offline: boolean) {
+export async function openRegistryCheck(options: EffectiveOptions, npmConfig: NpmConfig, offline: boolean | "simulation") {
   const rules = await registryRules(options);
   const policy = securityPolicy(options.security);
   const times = new Map<string, Promise<unknown>>();
@@ -84,7 +84,9 @@ export async function openRegistryCheck(options: EffectiveOptions, npmConfig: Np
       checks.ReleaseAge = "SKIP exact exception";
     } else if (policy.minimumMs) {
       if (offline) {
-        const reason = "Cannot verify release age offline.";
+        const reason = offline === "simulation"
+          ? "Verify public npm release age with --check-npm after reviewing sources."
+          : "Cannot verify release age offline.";
         checks.ReleaseAge = "ERROR " + reason;
         return { status: "ERROR", reason, checks };
       }

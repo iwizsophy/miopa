@@ -8,16 +8,21 @@ const api = "https://api.github.com";
 const timeoutMs = 30_000;
 
 export async function githubToken(): Promise<string | undefined> {
-  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
-  if (token) return token;
+  return (await githubAuthentication()).token;
+}
+
+export async function githubAuthentication() {
+  if (process.env.GH_TOKEN) return { source: "GH_TOKEN", token: process.env.GH_TOKEN };
+  if (process.env.GITHUB_TOKEN) return { source: "GITHUB_TOKEN", token: process.env.GITHUB_TOKEN };
   try {
     const result = await promisify(execFile)("gh", ["auth", "token", "--hostname", "github.com"],
       { timeout: 5_000, windowsHide: true, encoding: "utf8" });
-    return result.stdout.trim() || undefined;
+    const token = result.stdout.trim();
+    if (token) return { source: "GitHub CLI", token };
   } catch {
     // GitHub allows anonymous reads of public releases.
-    return undefined;
   }
+  return { source: "anonymous", token: undefined };
 }
 
 type AccessFailure = "offline" | "denied" | "uncertain";
@@ -91,12 +96,16 @@ async function discard(response: Response) {
 
 // A 403 can be a rate limit even if the primary quota is still positive.
 // Never put GitHub's error body, credentials, or signed URLs in diagnostics.
+export function hasRateLimitMessage(error: unknown): boolean {
+  return !!error && typeof error === "object" && "message" in error &&
+    typeof error.message === "string" && /rate limit|abuse detection/i.test(error.message);
+}
+
 async function failureKind(response: Response): Promise<AccessFailure> {
   const { status, headers } = response;
   if (status === 403) {
-    const error = await response.json().catch(() => null) as { message?: unknown } | null;
-    if (headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0" ||
-        (typeof error?.message === "string" && /rate limit|abuse detection/i.test(error.message))) return "offline";
+    const limited = hasRateLimitMessage(await response.json().catch(() => null));
+    if (headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0" || limited) return "offline";
     return "denied";
   }
   await discard(response);

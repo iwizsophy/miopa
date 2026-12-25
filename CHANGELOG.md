@@ -2,6 +2,12 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Diagnose live GitHub access, shared policy conflicts and release listings with `miopa doctor --check-github` before the first sync.
+- Simulate a shared policy with `miopa check --policy-file <path>`. The simulation uses local settings and leaves caches unchanged. Use `--check-npm` for publication dates and `--check-github` for release listings after reviewing the candidate.
+- Review one policy change across multiple npm and pnpm projects with `miopa policy diff --base origin/main --projects <path>`. Reports identify newly blocked projects and retain partial results on error.
+
 ## 0.6.0
 
 Miopa can now share GitHub Releases settings across developer machines and CI. Policy owners can also check how a proposed change affects an application's locked dependencies before merging it.
@@ -74,6 +80,12 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- `miopa doctor --check-github` で、初回同期の前に GitHub へのアクセス、共有設定の競合、配布ファイルの一覧を確認できます。
+- `miopa check --policy-file <path>` で、端末の設定と共有ポリシーの候補を組み合わせて検査できます。キャッシュは更新しません。候補を確認したうえで、公開日時を調べるには `--check-npm`、配布状況を調べるには `--check-github` を指定してください。
+- `miopa policy diff --base origin/main --projects <path>` で、複数の npm・pnpm プロジェクトへの影響を比較できます。新たに拒否される依存先があるプロジェクトの数を表示し、一部の検査に失敗してもほかの結果を返します。
 
 ### 0.6.0
 

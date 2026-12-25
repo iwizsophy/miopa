@@ -8,6 +8,8 @@ import { maxPolicyBytes } from "./policy-source";
 import { validTimestamp } from "./timestamp";
 import type { Allowlist, StartCommandOptions } from "./types";
 
+export const policyReadOptions = { maxBytes: maxPolicyBytes, preserveBOM: true } as const;
+
 export type PolicyDocument = {
   schemaVersion: 1;
   revision: number;
