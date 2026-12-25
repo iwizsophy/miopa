@@ -2,11 +2,13 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.7.0
 
-- Diagnose live GitHub access, shared policy conflicts and release listings with `miopa doctor --check-github` before the first sync.
-- Simulate a shared policy with `miopa check --policy-file <path>`. The simulation uses local settings and leaves caches unchanged. Use `--check-npm` for publication dates and `--check-github` for release listings after reviewing the candidate.
-- Review one policy change across multiple npm and pnpm projects with `miopa policy diff --base origin/main --projects <path>`. Reports identify newly blocked projects and retain partial results on error.
+You can now check GitHub access before the first sync and see how a proposed shared policy affects one workstation or several projects. Existing configurations need no changes.
+
+- Run `miopa doctor --check-github` to check shared policy access, detect conflicts with local settings and inspect release listings without a lockfile. Miopa checks the selected versions and reports missing or invalid assets without downloading archives or updating caches.
+- Run `miopa check --policy-file <path>` to evaluate a candidate against local settings and locked dependencies. The simulation leaves the active policy and caches unchanged. It runs offline by default. Review package sources before adding `--check-npm` for publication dates or `--check-github` for release listings.
+- Run `miopa policy diff --base origin/main --projects <path>` with a [project list](./POLICY.md#compare-projects) to compare decisions across npm and pnpm lockfiles. Miopa counts projects with newly blocked dependencies. If a lockfile cannot be checked, Miopa returns exit code `2` and keeps the other results.
 
 ## 0.6.0
 
@@ -81,11 +83,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.7.0
 
-- `miopa doctor --check-github` で、初回同期の前に GitHub へのアクセス、共有設定の競合、配布ファイルの一覧を確認できます。
-- `miopa check --policy-file <path>` で、端末の設定と共有ポリシーの候補を組み合わせて検査できます。キャッシュは更新しません。候補を確認したうえで、公開日時を調べるには `--check-npm`、配布状況を調べるには `--check-github` を指定してください。
-- `miopa policy diff --base origin/main --projects <path>` で、複数の npm・pnpm プロジェクトへの影響を比較できます。新たに拒否される依存先があるプロジェクトの数を表示し、一部の検査に失敗してもほかの結果を返します。
+初回の同期前に GitHub へのアクセスを確認できるようになりました。共有ポリシーを変更する前に、端末の設定と組み合わせて動作を試したり、複数のプロジェクトへの影響をまとめて確認したりできます。既存の設定はそのまま使えます。
+
+- `miopa doctor --check-github` で、共有ポリシーを読み取れるか、GitHub Releases に必要な配布ファイルがそろっているかを確認できます。Miopa は端末の設定との競合も調べ、添付ファイルの不足や不備をバージョンごとに報告します。ロックファイルは不要です。アーカイブのダウンロードやキャッシュの更新は行いません。
+- `miopa check --policy-file <path>` で、共有ポリシーの候補と端末の設定を組み合わせて、ロックファイルに記録された依存パッケージを検査できます。Miopa は適用中のポリシーやキャッシュを変更しません。既定ではオフラインで検査します。外部に問い合わせる前に、候補のポリシーで指定した配布元を確認してください。公開日時を調べるには `--check-npm`、配布状況を調べるには `--check-github` を指定してください。
+- `miopa policy diff --base origin/main --projects <path>` に[プロジェクトの一覧](./POLICY.md#compare-projects)を渡すと、判定が変わる依存パッケージを npm・pnpm のプロジェクトごとに確認できます。Miopa は新たに拒否される依存パッケージがあるプロジェクトの数も表示します。検査できないロックファイルがある場合も、Miopa はほかの結果を表示し、終了コード `2` を返します。
 
 ### 0.6.0
 
