@@ -9,6 +9,7 @@ import { parseConfigFile } from "./config";
 import type { Review } from "./diff-dependencies";
 import { requireObject, type Settings } from "./doctor-client";
 import { releasePolicies, releaseSettings } from "./github-release-policy";
+import { reservations, reservationReviews } from "./name-reservations";
 import { normalizeRegistryUrl } from "./npmrc";
 import { isRegistryPackageName } from "./package-name";
 import { loadPackageSources } from "./package-sources";
@@ -19,11 +20,11 @@ import type { Allowlist, AllowlistPackageEntry, StartCommandOptions } from "./ty
 
 type ReadSnapshot = (file: string) => Promise<string | undefined>;
 
-function controls(config: Pick<StartCommandOptions, "packageSources" | "githubReleases" | "security">) {
+function controls(config: Pick<StartCommandOptions, "packageSources" | "githubReleases" | "security" | "unreserve">) {
   const sources = loadPackageSources(config.packageSources, []);
   const releases = new Map([...releasePolicies(config.githubReleases)].map(([key, rule]) =>
     [key, releaseSettings(rule)] as const));
-  return { sources, releases, security: securityPolicy(config.security) };
+  return { sources, releases, security: securityPolicy(config.security), unreserve: config.unreserve };
 }
 
 // Compare only versioned settings. Do not expand environment variables or read user-level defaults.
@@ -128,6 +129,8 @@ function compareControls(old: ReturnType<typeof controls>, next: ReturnType<type
       changes.push({ code: "GITHUB_RELEASES_CHANGED", subject: name, reason: "GitHub Releases policy changed." });
     }
   }
+  changes.push(...reservationReviews(reservations(old.sources, old.releases.keys()),
+    reservations(next.sources, next.releases.keys()), next.sources, next.unreserve, old.unreserve));
   compareSecurity(old.security, next.security, changes);
 }
 

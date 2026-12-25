@@ -217,6 +217,108 @@ describe("GitHub Releases from a shared policy", () => {
     expect((await app.inject(url)).rawPayload).toEqual(kept.bytes);
   });
 
+  it("retains a removed GitHub name across refreshes and offline restarts without contacting a scope registry", async () => {
+    await writeFile(path.join(root, ".npmrc"), "@team:registry=https://registry.example.org/\n");
+    await publish("1.0.0");
+    const app = await start();
+    const old = (await listed(app, ["1.0.0"]))("1.0.0");
+    const before = calls.length;
+    refresh(2, { security: {} });
+    for (const url of [metadata, "/@TEAM/Widget", standard("1.0.0"), old]) {
+      for (const method of ["GET", "HEAD"] as const) {
+        expect((await app.inject({ method, url })).statusCode).toBe(404);
+      }
+    }
+    now += 60_000;
+    expect((await app.inject(metadata)).json().code).toBe("MIOPA_LOCAL_PACKAGE_NOT_FOUND");
+    await app.close();
+    apps.delete(app);
+    offline = true;
+    const restarted = await start();
+    expect((await restarted.inject(standard("99.0.0"))).statusCode).toBe(404);
+    expect((await runExplain([name + "@99.0.0"], root)).lines.join("\n")).toMatch(/Source\s+local/);
+    expect(calls.slice(before).every(url => url.pathname === "/repos/team/policy/contents/miopa.policy.json")).toBe(true);
+  });
+
+  it("preserves reservations when a policy denial revokes offline access before a later revision", async () => {
+    const app = await start();
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 403 }));
+    now += 60_000;
+    expect((await app.inject(metadata)).json().code).toBe("MIOPA_POLICY_UNAVAILABLE");
+    await app.close();
+    apps.delete(app);
+    refresh(4, { security: {} });
+    const restored = await start();
+    expect((await restored.inject(metadata)).json().code).toBe("MIOPA_LOCAL_PACKAGE_NOT_FOUND");
+    expect((await restored.inject(standard("1.0.0"))).statusCode).toBe(404);
+  });
+
+  it.each(["refresh", "startup", "update-policy"])("keeps the reservation when %s rejects an unreserve", async pathTaken => {
+    const app = await start();
+    const invalid = { unreserve: [name], packageSources: { [name]: "http://127.0.0.1:4873/" } };
+    refresh(2, invalid);
+    if (pathTaken === "refresh") {
+      expect((await app.inject(metadata)).json().code).toBe("MIOPA_POLICY_UNAVAILABLE");
+    } else {
+      await app.close();
+      apps.delete(app);
+      await expect(pathTaken === "startup" ? start() : runUpdatePolicy([], root)).rejects.toThrow(/Miopa itself/);
+    }
+    refresh(3, { security: {} });
+    const next = pathTaken === "refresh" ? app : await start();
+    expect((await next.inject(metadata)).json().code).toBe("MIOPA_LOCAL_PACKAGE_NOT_FOUND");
+  });
+
+  it("keeps a removed local scope reserved for packages that never had a release mapping", async () => {
+    document = { schemaVersion: 1, revision: 1, ...reservation, ...mapping() };
+    const app = await start();
+    refresh(2, { security: {} });
+    expect((await app.inject("/@Team%2Fsibling")).json().code).toBe("MIOPA_LOCAL_PACKAGE_NOT_FOUND");
+    expect((await app.inject("/@team/sibling/-/sibling-99.0.0.tgz")).statusCode).toBe(404);
+    expect((await app.inject(metadata)).statusCode).toBe(404);
+  });
+
+  it.each(["configured", "retained"])("requires workstation consent for a shared exception under a %s local scope", async state => {
+    await configure(reservation);
+    const packageSources = { ...reservation.packageSources, [name]: "https://assigned.example.org/" };
+    if (state === "retained") {
+      document = { schemaVersion: 1, revision: 1, ...reservation };
+      const app = await start();
+      await app.close();
+      apps.delete(app);
+      await configure();
+      refresh(2, { packageSources, unreserve: [name] });
+    } else {
+      document = { schemaVersion: 1, revision: 1, packageSources };
+    }
+    await expect(start()).rejects.toThrow(/Conflicting package source/);
+    await configure({ packageSources, unreserve: [name] });
+    const accepted = await start();
+    expect((await accepted.inject("/@team/sibling")).json().code).toBe("MIOPA_LOCAL_PACKAGE_NOT_FOUND");
+  });
+
+  it.each(["default", "assigned"])("requires explicit release before using the %s registry", async destination => {
+    await configure({ upstreamRegistry: "https://default.example.org/" });
+    const app = await start();
+    const assigned = destination === "assigned";
+    const next = assigned ? { packageSources: { [name]: "https://assigned.example.org/" } } : { security: {} };
+    refresh(2, next);
+    expect((await app.inject(metadata)).json().code)
+      .toBe(assigned ? "MIOPA_POLICY_UNAVAILABLE" : "MIOPA_LOCAL_PACKAGE_NOT_FOUND");
+
+    const github = globalThis.fetch;
+    const lookups: string[] = [];
+    vi.stubGlobal("fetch", async (input: URL, init: RequestInit) => {
+      const url = new URL(input);
+      if (url.origin === "https://api.github.com") return github(input, init);
+      lookups.push(url.href);
+      return new Response(null, { status: 404 });
+    });
+    refresh(3, { ...next, unreserve: [name] });
+    expect((await app.inject(metadata)).statusCode).toBe(404);
+    expect(lookups).toEqual(["https://" + destination + ".example.org/@team%2Fwidget"]);
+  });
+
   it("honors Retry-After across removal and re-addition of all shared release mappings", async () => {
     await publish("1.0.0");
     rateLimited = true;

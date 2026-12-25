@@ -12,9 +12,11 @@ export function mergeSources(local?: Record<string, string>, shared?: Record<str
   }
   for (const [selector, source] of central) {
     const fallback = matchPackageSelector(workstation, selector);
-    // If the shared policy defines both a scope and its own exception, a
-    // workstation repeating the scope must not invalidate the exception.
-    if (fallback && !central.has(fallback) && String(workstation.get(fallback)) !== String(source)) {
+    if (!fallback) continue;
+    // The shared policy can narrow a registry scope. An exception that
+    // sends a local name to a registry must also exist on the workstation.
+    const localSource = workstation.get(fallback);
+    if ((localSource === "local" || !central.has(fallback)) && String(localSource) !== String(source)) {
       throw new Error("Conflicting package source assignments.");
     }
   }

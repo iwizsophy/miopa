@@ -19,6 +19,11 @@ function validRange(value: unknown): value is string {
   return typeof value === "string" && !!value.trim() && semver.validRange(value) !== null;
 }
 
+export function validRepository(repository: unknown): repository is string {
+  return typeof repository === "string" && /^[a-z\d-]+\/[a-z\d._-]+$/i.test(repository) &&
+    ![".", ".."].includes(repository.split("/")[1]);
+}
+
 export function releasePolicies(input: unknown): Map<string, ReleasePolicy> {
   const rules = new Map<string, ReleasePolicy>();
   if (input === undefined) return rules;
@@ -33,8 +38,7 @@ export function releasePolicies(input: unknown): Map<string, ReleasePolicy> {
     }
     const { repository, assetPattern, versionRange, keepLatest = 3, keepVersions = [], onDemand = false,
       revalidateIntervalMinutes = 5, offlineGraceHours = 72 } = value;
-    if (typeof repository !== "string" || !/^[a-z\d-]+\/[a-z\d._-]+$/i.test(repository) ||
-        [".", ".."].includes(repository.split("/")[1])) throw new Error("Expected GitHub owner/repo for " + key);
+    if (!validRepository(repository)) throw new Error("Expected GitHub owner/repo for " + key);
     if (typeof assetPattern !== "string" || !assetPattern.trim() || /[\/\\\x00-\x1f]/.test(assetPattern)) {
       throw new Error("Expected an assetPattern matching a filename for " + key);
     }
@@ -115,9 +119,12 @@ export class MissingReleaseArchive extends Error {
   constructor(message: string, readonly assetId?: number) { super(message); }
 }
 
+export function matchesReleaseArchive(rule: ReleasePolicy, file: string): boolean {
+  return file.toLowerCase().endsWith(".tgz") && rule.matchesAsset(file);
+}
+
 export function selectAsset(rule: ReleasePolicy, version: string, assets: ReleaseAsset[]): CheckedAsset {
-  const matches = assets.filter(asset => asset.state === "uploaded" && asset.name.toLowerCase().endsWith(".tgz") &&
-    rule.matchesAsset(asset.name));
+  const matches = assets.filter(asset => asset.state === "uploaded" && matchesReleaseArchive(rule, asset.name));
   if (!matches.length) throw new MissingReleaseArchive("Expected exactly one matching .tgz for " + version + ", found none.");
   if (matches.length > 1) throw new Error("Expected exactly one matching .tgz for " + version);
   return checkAsset(matches[0], version);

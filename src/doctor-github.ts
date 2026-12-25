@@ -3,7 +3,7 @@ import { MissingReleaseArchive, releaseCandidates, selectAsset, startupTags, typ
 import { loadRegistryRouting } from "./package-sources";
 import { applyPolicy, parsePolicy, type EffectiveOptions } from "./policy-document";
 import { fetchPolicy, policySource, PolicyOffline, PolicyResponseError } from "./policy-source";
-import { checkPolicyHistory } from "./policy-store";
+import { checkPolicyHistory, previewReservations, workstationNames } from "./policy-store";
 import { registryRules } from "./registry-rules";
 import { releaseFiles } from "./release-metadata";
 import type { StartCommandOptions } from "./types";
@@ -72,9 +72,11 @@ export async function prepareGitHubDiagnosis(base: StartCommandOptions): Promise
   if (auth.token && /[^\x21-\x7e]/.test(auth.token)) return stop("Invalid GitHub credential. Check the selected source.");
 
   let options: EffectiveOptions = base;
-  let failure = "Invalid shared policy. Check sharedPolicy and the remote document.";
+  let failure = "Check local name reservations and package sources.";
   try {
+    options = await workstationNames(base);
     if (base.sharedPolicy) {
+      failure = "Invalid shared policy. Check sharedPolicy and the remote document.";
       const source = policySource(base.sharedPolicy);
       const text = await fetchPolicy(source, auth);
       const doc = await parsePolicy(text);
@@ -84,7 +86,7 @@ export async function prepareGitHubDiagnosis(base: StartCommandOptions): Promise
       lines.push("PASS Shared policy " + source.repository + " revision " + doc.revision +
         (doc.expiresAt ? ", expires " + doc.expiresAt : ", no explicit expiry"));
       failure = "Shared policy conflicts with local package sources, release rules or security settings.";
-      options = applyPolicy(base, doc);
+      options = applyPolicy(options, await previewReservations(base, doc));
     }
     failure = "Check package sources and conflicting local archives or imports.";
     const routing = await loadRegistryRouting(options);

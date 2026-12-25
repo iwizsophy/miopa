@@ -5,6 +5,7 @@ import path from "node:path";
 import semver from "semver";
 import { list } from "tar";
 
+import { parsePolicyJson } from "./policy-json";
 import { canonicalizePackageName, isInstallablePackageName } from "./package-name";
 import type { ImportedArchive, Registration } from "./import-store";
 
@@ -32,7 +33,9 @@ export async function readRegularFile(file: string): Promise<Buffer> {
   return readFile(file);
 }
 
-async function readManifest(bytes: Buffer): Promise<Manifest> {
+type Inspection = "local" | "release" | "registry";
+
+async function readManifest(bytes: Buffer, inspection: Inspection): Promise<Manifest> {
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
     throw new Error("Expected a gzip-compressed npm archive.");
   }
@@ -56,7 +59,8 @@ async function readManifest(bytes: Buffer): Promise<Manifest> {
   if (manifestCount !== 1 || !regularManifest) {
     throw new Error("Expected exactly one regular package/package.json.");
   }
-  const manifest = JSON.parse(Buffer.concat(chunks).toString("utf8").replace(/^\uFEFF/, ""));
+  const json = new TextDecoder("utf-8", { fatal: inspection !== "local" }).decode(Buffer.concat(chunks));
+  const manifest = (inspection === "local" ? JSON.parse(json) : parsePolicyJson(json)) as Manifest;
   const name = manifest?.name;
   if (!isInstallablePackageName(name)) {
     throw new Error("Invalid npm package name in package/package.json.");
@@ -65,7 +69,10 @@ async function readManifest(bytes: Buffer): Promise<Manifest> {
   if (!version) {
     throw new Error("Invalid npm package version in package/package.json.");
   }
-  return { ...manifest, name: canonicalizePackageName(name), version };
+  // Local and GitHub indexes use normalized SemVer. A registry lock and
+  // its exact policy pin also identify the build suffix discarded by clean().
+  const exactVersion = inspection === "registry" ? manifest.version : version;
+  return { ...manifest, name: canonicalizePackageName(name), version: exactVersion };
 }
 
 async function* archiveFiles(directory: string, storeDirectory?: string): AsyncGenerator<string> {
@@ -83,8 +90,8 @@ async function* archiveFiles(directory: string, storeDirectory?: string): AsyncG
   }
 }
 
-export async function inspectArchive(file: string, bytes: Buffer): Promise<LocalArchive> {
-  const manifest = await readManifest(bytes);
+export async function inspectArchive(file: string, bytes: Buffer, inspection: Inspection = "local"): Promise<LocalArchive> {
+  const manifest = await readManifest(bytes, inspection);
   return describeArchive(file, manifest, createHash("sha512").update(bytes).digest());
 }
 

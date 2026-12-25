@@ -62,6 +62,7 @@ export type NpmConfig = {
 };
 
 export type StartCommandOptions = {
+  unreserve?: string[];
   sharedPolicy?: import("./policy-source").SharedPolicySource;
   security?: SecurityOptions;
   mode: MiopaMode;

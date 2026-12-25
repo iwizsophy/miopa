@@ -1,5 +1,5 @@
-// JSON.parse accepts duplicate keys and keeps the last value. A policy with
-// two entries for a selector or control is ambiguous, including escaped keys.
+// JSON.parse accepts duplicate keys and keeps the last value. Reject
+// ambiguous selectors, digests and manifest fields, including escaped keys.
 // Run only after JSON.parse has established valid syntax.
 export function parsePolicyJson(text: string): unknown {
   const value: unknown = JSON.parse(text);
@@ -11,7 +11,7 @@ export function parsePolicyJson(text: string): unknown {
     else if (token.endsWith(":")) {
       const key = JSON.parse(token.slice(0, -1));
       const keys = stack.at(-1)!;
-      if (keys.has(key)) throw new SyntaxError("Duplicate JSON key in policy.");
+      if (keys.has(key)) throw new SyntaxError("Duplicate JSON key.");
       keys.add(key);
     }
   }

@@ -4,19 +4,20 @@ import { isDeepStrictEqual } from "node:util";
 
 import { checkAsset, selectAsset, type CheckedAsset, type ReleaseAsset, type ReleasePolicy } from "./github-release-policy";
 import { describeArchive, inspectArchive, readRegularFile, type LocalArchive } from "./local-packages";
+import { parsePolicyJson } from "./policy-json";
 import { sha256 } from "./release-cache";
 
-const suffix = ".metadata.json";
-const maxBytes = 1024 * 1024;
+export const metadataSuffix = ".metadata.json";
+export const metadataLimit = 1024 * 1024;
 export type ReleaseFiles = { archive: CheckedAsset; metadata?: CheckedAsset };
 
 export function releaseFiles(rule: ReleasePolicy, version: string, assets: ReleaseAsset[]): ReleaseFiles {
   const archive = selectAsset(rule, version, assets);
-  const matches = assets.filter(asset => asset.name === archive.name + suffix);
+  const matches = assets.filter(asset => asset.name === archive.name + metadataSuffix);
   if (matches.length === 0) return { archive };
   if (matches.length !== 1) throw new Error("Ambiguous release metadata for " + version);
   const metadata = checkAsset(matches[0], version);
-  if (metadata.id === archive.id || metadata.size > maxBytes) throw new Error("Invalid release metadata asset for " + version);
+  if (metadata.id === archive.id || metadata.size > metadataLimit) throw new Error("Invalid release metadata asset for " + version);
   return { archive, metadata };
 }
 
@@ -43,16 +44,17 @@ export function encodeMetadata(archive: LocalArchive, file: { name: string; size
     archive: { name: file.name, size: file.size, sha256: file.digest, integrity: archive.integrity },
     manifest: archive.manifest
   }) + "\n");
-  if (source === "published" && bytes.length > maxBytes) throw new Error("Release metadata exceeds 1 MiB.");
+  if (source === "published" && bytes.length > metadataLimit) throw new Error("Release metadata exceeds 1 MiB.");
   return bytes;
 }
 
-export function decodeMetadata(bytes: Buffer, rule: ReleasePolicy, version: string, asset: CheckedAsset,
+export function decodeMetadata(bytes: Buffer, rule: ReleasePolicy, version: string, asset: Pick<CheckedAsset, "name" | "size" | "digest">,
   source: MetadataSource): LocalArchive {
   let payload;
   try {
-    if (source === "published" && bytes.length > maxBytes) throw new Error();
-    payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (source === "published" && bytes.length > metadataLimit) throw new Error();
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    payload = source === "published" ? parsePolicyJson(text) : JSON.parse(text);
   } catch {
     throw new Error("Invalid release metadata JSON for " + version);
   }
@@ -85,9 +87,9 @@ export async function runGenerateMetadata(args: string[], cwd: string): Promise<
   const name = path.basename(input);
   const file = path.join(await realpath(path.dirname(input)), name);
   const bytes = await readRegularFile(file);
-  const archive = await inspectArchive(file, bytes);
+  const archive = await inspectArchive(file, bytes, "release");
   const metadata = encodeMetadata(archive, { name, size: bytes.length, digest: sha256(bytes) }, "published");
-  const output = file + suffix;
+  const output = file + metadataSuffix;
   try {
     await writeFile(output, metadata, { flag: "wx" });
   } catch (error) {
