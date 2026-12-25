@@ -1,4 +1,5 @@
 import semver from "semver";
+import { cachedOptions } from "./policy-store";
 import { resolveStartCommandOptions } from "./config";
 import { loadLocalPackages } from "./local-packages";
 import { resolveRegistryForPackage } from "./npmrc";
@@ -16,7 +17,7 @@ export async function runExplain(args: string[], cwd: string) {
   if (at < 1 || !isInstallablePackageName(name) || version.trim() !== version ||
       semver.valid(version) !== version.split("+", 1)[0]) throw new Error(explainUsage);
 
-  const options = await resolveStartCommandOptions(flags, cwd);
+  const options = await cachedOptions(await resolveStartCommandOptions(flags, cwd));
   const routing = await loadRegistryRouting(options);
   const assigned = matchPackageSource(routing.packageSources, name);
   const local = assigned === "local" || (!assigned && options.localDir &&
@@ -32,6 +33,7 @@ export async function runExplain(args: string[], cwd: string) {
     const fields = {
       Package: name + "@" + version,
       Source: typeof source === "string" ? source : source.origin,
+      ...(options.policyRevision && { Policy: "revision " + options.policyRevision }),
       ...checks, Result: result
     };
     return {

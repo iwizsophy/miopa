@@ -1,11 +1,11 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { createHash, randomUUID } from "node:crypto";
-import { access } from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import semver from "semver";
 
-import { collectAllowedVersions, evaluatePackageVersion, getPackageEntry, hasPassRule, loadAllowlist } from "./allowlist";
+import { managedRuntime } from "./policy-runtime";
+import type { EffectiveOptions } from "./policy-document";
+import { comparePin, registryRules, type RegistryRules } from "./registry-rules";
 import { checkVersion, publicNpm, securityPolicy, type SecurityBlock } from "./security-policy";
 import { registryMetadata } from "./registry-metadata";
 import { openOsvStore } from "./osv-store";
@@ -14,7 +14,7 @@ import { loadLocalPackages, localTarballMarker, readRegularFile, type LocalArchi
 import { syncGitHubReleases } from "./release-sync";
 import {
   fetchFromAssignedRegistry, hasInvalidArchiveMarker, loadRegistryRouting, matchPackageSource, packageNameForRouting,
-  RegistrySourceError, registryTarballMarker, registryTarballPath
+  RegistrySourceError, registryTarballMarker, registryTarballPath, standardTarballPath, standardTarballVersion
 } from "./package-sources";
 import {
   resolveAuthorizationHeader,
@@ -27,7 +27,6 @@ import {
   extractTarballPackageName
 } from "./package-name";
 import type {
-  Allowlist,
   AuditEvent,
   NpmConfig,
   RuntimeContext,
@@ -42,16 +41,6 @@ type TarballResolution = {
   tarballUrl: string;
   version: string;
 };
-
-
-async function fileExists(filePath: string): Promise<boolean> {
-  try {
-    await access(filePath, fsConstants.F_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function buildRequestId(): string {
   return `req_${randomUUID()}`;
@@ -302,6 +291,7 @@ function sendMiopaError(
     | "MIOPA_LOCAL_PACKAGE_NOT_FOUND"
     | "MIOPA_SOURCE_RESTRICTED"
     | "MIOPA_SOURCE_UNAVAILABLE"
+    | "MIOPA_POLICY_UNAVAILABLE"
     | "MIOPA_INTEGRITY_MISMATCH",
   error: string,
   message: string
@@ -357,27 +347,31 @@ function resolveProxyTarballPathname(tarballUrl: string, registryUrl: URL): stri
 
 function rewriteTarballUrl(request: FastifyRequest, registryUrl: URL, tarballUrl: string): string {
   const upstreamUrl = new URL(tarballUrl);
-  return new URL(
-    `${resolveProxyTarballPathname(tarballUrl, registryUrl)}${upstreamUrl.search}`,
-    getRequestOrigin(request)
-  ).toString();
+  const target = new URL(getRequestOrigin(request));
+  target.pathname = resolveProxyTarballPathname(tarballUrl, registryUrl);
+  target.search = upstreamUrl.search;
+  return target.href;
 }
 
 function cloneVersionRecord(
   request: FastifyRequest,
   registryUrl: URL,
   versionRecord: JsonObject,
-  assignedPath?: string
+  versionPath?: string
 ): JsonObject {
   const nextRecord = structuredClone(versionRecord);
   const dist = nextRecord.dist;
   if (dist && typeof dist === "object" && typeof (dist as JsonObject).tarball === "string") {
-    (dist as JsonObject).tarball = assignedPath
-      ? new URL(assignedPath, getRequestOrigin(request)).href
+    (dist as JsonObject).tarball = versionPath
+      ? new URL(versionPath, getRequestOrigin(request)).href
       : rewriteTarballUrl(request, registryUrl, (dist as JsonObject).tarball as string);
   }
 
   return nextRecord;
+}
+
+function pinMismatch(name: string, version: string): SecurityBlock {
+  return { status: 403, code: "MIOPA_PIN_MISMATCH", message: name + "@" + version + " conflicts with its integrity pin." };
 }
 
 function buildMetadataPayload(
@@ -394,15 +388,22 @@ function buildMetadataPayload(
   block?: SecurityBlock;
   note?: string;
 } {
-  const { mode, allowlist, security, osv } = runtime;
+  const { rules, security, osv } = runtime;
   const nextMetadata = structuredClone(upstreamMetadata);
   const versions = (upstreamMetadata.versions ?? {}) as Record<string, JsonObject>;
   const availableVersions = Object.keys(versions);
-  const packageEntry = getPackageEntry(allowlist, packageName);
-  const pass = hasPassRule(packageEntry);
-  const candidates = mode !== "enforce" ? availableVersions
-    : collectAllowedVersions(allowlist, packageName, availableVersions).allowedVersions;
+  const pass = rules.enforced && rules.passesAll(packageName);
   let block: SecurityBlock | undefined;
+  const candidates = availableVersions.filter(version => {
+    if (rules.enforced && !rules.match(packageName, version)) return false;
+    const pin = rules.pin(packageName, version);
+    if (pin && comparePin(pin, (versions[version].dist as JsonObject | undefined)?.integrity) === "conflict") {
+      block ??= pinMismatch(packageName, version);
+      if (nextMetadata.time && typeof nextMetadata.time === "object") delete (nextMetadata.time as JsonObject)[version];
+      return false;
+    }
+    return true;
+  });
   let warning: string | undefined;
   let allowedVersions = candidates;
   if (security && publicNpm(registryUrl)) {
@@ -429,6 +430,10 @@ function buildMetadataPayload(
   }
   const allowedVersionSet = new Set(allowedVersions);
 
+  // Bind every sibling of a pinned release to its own URL. A registry
+  // alias can move between the metadata request and the subsequent GET.
+  const versionPath = assignedRegistry ? registryTarballPath :
+    rules.hasPinnedVersions(packageName) ? standardTarballPath : undefined;
   const nextVersions: Record<string, JsonObject> = {};
   for (const version of availableVersions) {
     if (!allowedVersionSet.has(version)) {
@@ -436,13 +441,16 @@ function buildMetadataPayload(
     }
 
     nextVersions[version] = cloneVersionRecord(request, registryUrl, versions[version],
-      assignedRegistry ? registryTarballPath(packageName, version) : undefined);
+      versionPath?.(packageName, version));
+    const pin = rules.pin(packageName, version);
+    const dist = nextVersions[version].dist;
+    if (pin && dist && typeof dist === "object") (dist as JsonObject).integrity = pin;
   }
 
   nextMetadata.versions = nextVersions;
 
   const upstreamDistTags = ((upstreamMetadata["dist-tags"] ?? {}) as Record<string, string>) ?? {};
-  const preserveTags = mode !== "enforce" || pass;
+  const preserveTags = !rules.enforced || pass;
   if (preserveTags && !block) {
     nextMetadata["dist-tags"] = structuredClone(upstreamDistTags);
     return {
@@ -511,12 +519,31 @@ function mergeLocalVersions(
 async function readRegistryMetadata(
   response: Response, packageName: string, registry: URL, runtime: RuntimeContext, assigned?: URL
 ): Promise<JsonObject> {
-  const checked = assigned || (runtime.security && publicNpm(registry));
+  const pinned = runtime.rules.hasPinnedVersions(packageName);
+  const checked = assigned || runtime.rules.enforced || (runtime.security && publicNpm(registry));
   try {
-    return registryMetadata(await response.json(), checked ? packageName : undefined, Boolean(assigned));
+    const metadata = registryMetadata(await response.json(), checked ? packageName : undefined, Boolean(assigned));
+    if (runtime.rules.enforced) {
+      for (const [version, entry] of Object.entries((metadata.versions ?? {}) as Record<string, JsonObject>)) {
+        // Loose SemVer spellings would match ranges while missing the exact digest.
+        if (pinned && (version.trim() !== version || semver.valid(version) !== version.split("+", 1)[0])) throw new Error();
+        if (assigned) continue;
+        const tarball = (entry.dist as JsonObject | undefined)?.tarball;
+        if (tarball === undefined && !runtime.rules.pin(packageName, version)) continue;
+        if (typeof tarball !== "string") throw new Error();
+        const path = resolveProxyTarballPathname(tarball, registry);
+        const target = extractTarballPackageName(path);
+        if (target && target !== packageName) throw new Error();
+        if (!pinned) continue;
+        const suffix = path.slice(path.indexOf("/-/"));
+        if (!target || path.startsWith("//") || suffix.startsWith(localTarballMarker) ||
+            suffix.startsWith(registryTarballMarker) || hasInvalidArchiveMarker(path, suffix)) throw new Error();
+      }
+    }
+    return metadata;
   } catch (error) {
     if (assigned) throw new RegistrySourceError("The assigned registry returned invalid metadata.");
-    if (checked) throw new RegistrySourceError("The public registry returned invalid metadata.");
+    if (checked) throw new RegistrySourceError("The upstream registry returned invalid metadata.");
     throw error;
   }
 }
@@ -552,41 +579,51 @@ function resolveTarballFromMetadata(
   requestPathname: string,
   upstreamMetadata: JsonObject,
   registryUrl: URL,
-  assignedRegistry: boolean
+  assignedRegistry: boolean,
+  rules: RegistryRules
 ): TarballResolution | null {
   const canonicalPath = `/${packageName}${requestPathname.slice(requestPathname.indexOf("/-/"))}`;
   const assignedPath = assignedRegistry && canonicalPath.startsWith(`/${packageName}${registryTarballMarker}`);
   const versions = (upstreamMetadata.versions ?? {}) as Record<string, JsonObject>;
+  const bound = rules.hasPinnedVersions(packageName);
+  const owners = new Map<string, string | null>();
+  let selected: (TarballResolution & { path: string }) | undefined;
+
   for (const [version, record] of Object.entries(versions)) {
-    const dist = record.dist;
-    if (!dist || typeof dist !== "object") {
-      continue;
-    }
-
-    const tarballUrl = (dist as JsonObject).tarball;
-    if (typeof tarballUrl !== "string") {
-      continue;
-    }
-
-    if (assignedPath && registryTarballPath(packageName, version) !== canonicalPath) continue;
-    if (assignedRegistry && !URL.canParse(tarballUrl, registryUrl)) {
+    const dist = record.dist as JsonObject | undefined;
+    if (typeof dist?.tarball !== "string") continue;
+    const versionPath = assignedPath ? registryTarballPath(packageName, version) : standardTarballPath(packageName, version);
+    if (!bound && assignedPath && versionPath !== canonicalPath) continue;
+    if (assignedRegistry && !URL.canParse(dist.tarball, registryUrl)) {
       throw new RegistrySourceError("The assigned registry returned an invalid archive URL.");
     }
-    const absoluteUrl = new URL(tarballUrl, assignedRegistry ? registryUrl : undefined).href;
-    const advertised = assignedPath ? canonicalPath : resolveProxyTarballPathname(absoluteUrl, registryUrl);
-    const sameArchive = extractTarballPackageName(advertised) === packageName &&
-      advertised.slice(advertised.indexOf("/-/")) === canonicalPath.slice(canonicalPath.indexOf("/-/"));
-    if (sameArchive) {
-      return {
-        integrity: (dist as JsonObject).integrity,
-        packageName,
-        tarballUrl: absoluteUrl,
-        version
-      };
+    const tarballUrl = new URL(dist.tarball, assignedRegistry ? registryUrl : undefined).href;
+    const archive = { integrity: dist.integrity, packageName, tarballUrl, version };
+    if (!bound && assignedPath) return archive;
+
+    const advertised = resolveProxyTarballPathname(tarballUrl, registryUrl);
+    const path = extractTarballPackageName(advertised) === packageName
+      ? "/" + packageName + advertised.slice(advertised.indexOf("/-/")) : advertised;
+    if (!bound) {
+      if (path === canonicalPath) return archive;
+      continue;
     }
+
+    // Both the version-bound client path and the underlying registry path
+    // need a unique owner, including when an unlisted version claims them.
+    owners.set(path, owners.has(path) ? null : version);
+    if (versionPath !== canonicalPath) continue;
+    if (assignedRegistry && !assignedPath && path !== canonicalPath) return null;
+    selected = { ...archive, path };
   }
 
-  return null;
+  if (!selected || owners.get(selected.path) !== selected.version) return null;
+  if (owners.has(canonicalPath) && owners.get(canonicalPath) !== selected.version) return null;
+  // An alias is permitted upstream, but never borrow another version's
+  // standard filename, even after that release disappears from metadata.
+  const claimedVersion = standardTarballVersion(packageName, selected.path);
+  if (claimedVersion !== selected.version && semver.valid(claimedVersion)) return null;
+  return selected;
 }
 
 function incompleteUpstreamResponse(): Response {
@@ -645,8 +682,7 @@ async function handleMetadataRequest(
   const requestedSpec = getMetadataRequestedSpec(request, packageName);
   const upstreamUrl = buildUpstreamUrl(registryUrl, encodeMetadataRequestPath(packageName), url.search);
   const localVersions = assignedRegistry ? undefined : runtime.localPackages.byName.get(packageName);
-  const entry = getPackageEntry(runtime.allowlist, packageName);
-  const hasUpstreamRule = Boolean(entry?.generated?.length || entry?.manual?.length);
+  const hasUpstreamRule = runtime.rules.grantsAny(packageName);
   const prepareMetadata = (metadata: JsonObject) => {
     const result = buildMetadataPayload(
       request, registryUrl, metadata, packageName, runtime,
@@ -661,7 +697,7 @@ async function handleMetadataRequest(
   let response: Response | undefined;
   let localFallback: string | undefined;
   let upstreamPayload: ReturnType<typeof buildMetadataPayload> | undefined;
-  if (!localVersions || runtime.mode !== "enforce" || hasUpstreamRule) {
+  if (!localVersions || hasUpstreamRule) {
     try {
       response = await fetchUpstream(
         request, upstreamUrl, runtime.npmConfig, "metadata", assignedRegistry
@@ -721,7 +757,7 @@ async function handleMetadataRequest(
   reply.header("cache-control", "no-store");
   reply.code(200).send(payload.payload);
 
-  const event = !localVersions && payload.allowedCount === 0 && runtime.mode === "enforce" ? "metadata_blocked" : "metadata_allowed";
+  const event = !localVersions && payload.allowedCount === 0 && runtime.rules.enforced ? "metadata_blocked" : "metadata_allowed";
   const reason =
     event === "metadata_blocked"
       ? "no versions matched allowlist"
@@ -859,7 +895,8 @@ async function handleTarballRequest(
     url.pathname,
     upstreamMetadata,
     registryUrl,
-    Boolean(assignedRegistry)
+    Boolean(assignedRegistry),
+    runtime.rules
   );
   if (!tarballResolution) {
     sendMiopaError(
@@ -887,13 +924,9 @@ async function handleTarballRequest(
     return;
   }
 
-  if (runtime.mode === "enforce") {
-    const decision = evaluatePackageVersion(
-      runtime.allowlist,
-      tarballResolution.packageName,
-      tarballResolution.version
-    );
-    if (!decision.allowed) {
+  const matchedRule = runtime.rules.match(packageName, tarballResolution.version);
+  if (runtime.rules.enforced) {
+    if (!matchedRule) {
       sendMiopaError(
         reply,
         requestId,
@@ -920,6 +953,13 @@ async function handleTarballRequest(
     }
   }
 
+  const pin = runtime.rules.pin(packageName, tarballResolution.version);
+  if (pin && comparePin(pin, tarballResolution.integrity) === "conflict") {
+    denyVersion(request, reply, runtime, requestId, registryUrl, packageName, tarballResolution.version,
+      pinMismatch(packageName, tarballResolution.version));
+    return;
+  }
+
   // Lockfiles can go straight to an archive without requesting the version list.
   const decision = runtime.security && publicNpm(registryUrl)
     ? checkVersion(runtime.security, runtime.osv, packageName, tarballResolution.version, upstreamMetadata.time, Date.now())
@@ -931,14 +971,15 @@ async function handleTarballRequest(
   if (decision?.warning) console.warn(decision.warning);
 
   const tarballUrl = new URL(tarballResolution.tarballUrl);
+  const verifyBody = runtime.mode !== "through" || !!pin;
   let tarballResponse = await fetchUpstream(
     request,
     tarballUrl,
-    runtime.npmConfig, runtime.mode === "through" ? "passthrough" : "archive", assignedRegistry
+    runtime.npmConfig, verifyBody ? "archive" : "passthrough", assignedRegistry
   );
 
   let archive: Buffer | undefined;
-  if (tarballResponse.ok && request.method !== "HEAD" && runtime.mode !== "through") {
+  if (tarballResponse.ok && request.method !== "HEAD" && verifyBody) {
     const bytes = await tarballResponse.arrayBuffer().catch(() => undefined);
     if (bytes?.byteLength) archive = Buffer.from(bytes);
     else tarballResponse = incompleteUpstreamResponse();
@@ -969,7 +1010,8 @@ async function handleTarballRequest(
     copyResponseHeaders(reply, tarballResponse.headers, hasEncodedBody(tarballResponse.headers) ? getDecodedBodyHeaderCopyOptions(tarballResponse.headers) : undefined);
     reply.code(tarballResponse.status).send();
   } else if (archive) {
-    if (tarballResolution.integrity !== undefined && !verifyIntegrity(archive, tarballResolution.integrity)) {
+    if ((pin && !verifyIntegrity(archive, pin)) ||
+        (tarballResolution.integrity !== undefined && !verifyIntegrity(archive, tarballResolution.integrity))) {
       sendMiopaError(
         reply,
         requestId,
@@ -1009,14 +1051,9 @@ async function handleTarballRequest(
     catch { console.warn("Could not record the download for future OSV checks."); }
   }
 
-  const matchedRule =
-    runtime.mode === "enforce"
-      ? evaluatePackageVersion(runtime.allowlist, tarballResolution.packageName, tarballResolution.version)
-          .matchedRule
-      : undefined;
   logEvent(runtime, {
     event: request.method === "HEAD" ? "tarball_head" : "tarball_allowed",
-    matchedRule,
+    matchedRule: matchedRule || undefined,
     mode: runtime.mode,
     package: tarballResolution.packageName,
     reason: decision?.warning ?? (runtime.mode === "record"
@@ -1038,7 +1075,7 @@ async function handleTarballRequest(
 function restrictedPassthroughRead(runtime: RuntimeContext, pathname: string): boolean {
   // Unrecognized reads have no metadata or tarball name, so passthrough uses the default registry.
   const fallback = new URL(runtime.npmConfig.defaultRegistry);
-  if (runtime.security && publicNpm(fallback)) return true;
+  if (runtime.options.sharedPolicy || runtime.rules.hasPins || (runtime.security && publicNpm(fallback))) return true;
   const name = packageNameForRouting(pathname);
   return name !== null && resolveRegistryForPackage(runtime.npmConfig, name).href !== fallback.href;
 }
@@ -1084,18 +1121,11 @@ async function handlePassthroughRequest(
   });
 }
 
-async function buildRuntime(options: StartCommandOptions): Promise<RuntimeContext> {
+async function buildRuntime(options: EffectiveOptions): Promise<RuntimeContext> {
   const security = securityPolicy(options.security);
-  let allowlist: Allowlist | undefined;
-  if (options.mode === "enforce") {
-    if (!options.allowlistPath || !(await fileExists(options.allowlistPath))) {
-      throw new Error("Enforce mode requires a readable allowlist file.");
-    }
+  const rules = await registryRules(options);
 
-    allowlist = await loadAllowlist(options.allowlistPath);
-  }
-
-  const { npmConfig, packageSources, imports, importDirectory, releases } = await loadRegistryRouting(options);
+  const { npmConfig, packageSources, reassign, imports, importDirectory, releases } = await loadRegistryRouting(options);
   const localPackages = await loadLocalPackages(options.localDir && path.resolve(options.cwd, options.localDir),
     { directory: importDirectory, archives: imports });
   const releaseCache = await syncGitHubReleases(options, releases, localPackages);
@@ -1109,8 +1139,9 @@ async function buildRuntime(options: StartCommandOptions): Promise<RuntimeContex
   return {
     security,
     osv,
-    allowlist,
+    rules,
     packageSources,
+    reassign,
     localPackages,
     releaseCache,
     logger: options.mode === "through" ? new NoopAuditLogger() : new AuditLogger(options.logFilePath),
@@ -1121,22 +1152,25 @@ async function buildRuntime(options: StartCommandOptions): Promise<RuntimeContex
 }
 
 export async function createServer(options: StartCommandOptions): Promise<FastifyInstance> {
-  const runtime = await buildRuntime(options);
+  const manager = await managedRuntime(options, buildRuntime);
   const app = Fastify({
     logger: false
   });
 
-  app.addHook("onClose", async () => {
-    try { await runtime.logger.close(); } finally {
-      try { await runtime.releaseCache?.close(); } finally { await runtime.osv?.close(); }
-    }
-  });
+  app.addHook("onClose", async () => manager.close());
 
   const handler = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const requestId = buildRequestId();
-    const url = new URL(getRequestPath(request), "http://miopa.local");
+    const runtime = await manager.acquire();
+    if (!runtime) {
+      sendMiopaError(reply.header("cache-control", "no-store"), requestId, options, 503, "MIOPA_POLICY_UNAVAILABLE",
+        "shared policy unavailable", "Delivery is suspended until a valid shared policy is available.");
+      return;
+    }
+    let url: URL | undefined;
     let packageName: string | null = null;
     try {
+      url = new URL(getRequestPath(request), "http://miopa.local");
       const readable = request.method === "GET" || request.method === "HEAD";
       packageName = runtime.packageSources.size ? packageNameForRouting(url.pathname) : extractRequestPackageName(url.pathname);
       const source = packageName ? matchPackageSource(runtime.packageSources, packageName) : undefined;
@@ -1152,7 +1186,7 @@ export async function createServer(options: StartCommandOptions): Promise<Fastif
         (url.pathname === "/-/v1/search" || (url.pathname === "/-/npm/v1/keys" && !url.search));
       const restrictedRead = readable && !registryInfo && !registryApi &&
         !tarballPackageName && !metadataPackageName && restrictedPassthroughRead(runtime, url.pathname);
-      if (restrictedRead || hasInvalidArchiveMarker(url.pathname, archiveSuffix) || (source && !tarballPackageName && !metadataPackageName) ||
+      if ((!readable && options.sharedPolicy) || restrictedRead || hasInvalidArchiveMarker(url.pathname, archiveSuffix) || (source && !tarballPackageName && !metadataPackageName) ||
           wrongArchiveSource || (runtime.packageSources.size && !packageName && !registryInfo)) {
         const reason = restrictedRead && !runtime.packageSources.size
           ? "This request cannot be checked against the security policy or routed to the configured registry."
@@ -1197,17 +1231,19 @@ export async function createServer(options: StartCommandOptions): Promise<Fastif
         package: packageName,
         reason: error instanceof Error ? error.message : "invalid request",
         requestId,
-        requestPath: url.pathname,
+        requestPath: url?.pathname ?? "/",
         statusCode: sourceFailure ? 502 : 400,
         upstream: "n/a",
         userAgent: getRequestUserAgent(request),
         version: null,
         requestedSpec: null
       });
+    } finally {
+      await manager.release(runtime);
     }
   };
 
-  if (runtime.packageSources.size) {
+  if (manager.restrictWrites) {
     // Decide whether to forward a write or audit inventory before parsing its (possibly compressed) body.
     app.addHook("onRequest", async (request, reply) => {
       if (request.method === "GET" || request.method === "HEAD") return;

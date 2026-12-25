@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { cachedOptions } from "./policy-store";
 import { resolveStartCommandOptions } from "./config";
 import { releaseCandidates, type ReleasePolicy } from "./github-release-policy";
 import { githubToken, GitHubReleases } from "./github-releases";
@@ -51,7 +52,7 @@ export async function runRefresh(args: string[], cwd: string) {
     config: { type: "string", multiple: true }
   } });
   if (positionals.length > 1) throw new Error(refreshUsage);
-  const options = await resolveStartCommandOptions((values.config ?? []).map(file => "--config=" + file), cwd);
+  const options = await cachedOptions(await resolveStartCommandOptions((values.config ?? []).map(file => "--config=" + file), cwd));
   const { releases, importDirectory, imports } = await loadRegistryRouting(options);
   const rules = [...releases.values()].filter(rule => !positionals.length || rule.name === positionals[0].toLowerCase());
   if (!rules.length) throw new Error("No matching githubReleases package.");

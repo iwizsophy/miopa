@@ -2,6 +2,13 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Pin a registry archive with `integrity` on an exact version. `generate-allowlist --lockfile` can import a digest for review. A broader rule cannot override it. Miopa checks the archive before serving it.
+- Set `sharedPolicy` to load package sources, public npm controls and an optional allowlist from GitHub. Shared rules apply in all three modes. Run `miopa update-policy` to refresh the cached copy before diagnostics.
+- `check` compares lockfile hashes with approved pins. `explain` shows the pin. `diff` flags changes to approved hashes and shared policy settings that need review.
+- Review older lockfiles before enabling a hash pin. Miopa now uses versioned archive URLs for the whole package and rejects ambiguous paths. Use unique JSON keys in configuration files, allowlists and npm lockfiles.
+
 ## 0.4.0
 
 Miopa adds two commands for reviewing npm and pnpm projects before installation. Both work with the Miopa server stopped.
@@ -54,6 +61,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- レジストリから取得するバージョンごとに `pin` の `integrity` でハッシュ値を固定できます。`generate-allowlist --lockfile` で候補を取り込み、内容を確認してください。許可範囲が広い場合も Miopa は配信前にアーカイブと固定値を照合します。
+- `sharedPolicy` を設定すると、配布元、公開 npm の取得制限、許可リストを GitHub で共有できます。共有ルールは全モードで有効です。診断前に手元の共有ポリシーを更新するには `miopa update-policy` を実行します。
+- `check` はロックファイルのハッシュ値を固定値と照合し、`explain` は固定値を表示します。`diff` は固定値や共有ポリシーの設定を変更したときに、確認が必要な項目を示します。
+- ハッシュ値を固定すると、そのパッケージの全バージョンで配信 URL にバージョンが入ります。バージョンを特定できないパスは拒否するので、古いロックファイルを事前に確認してください。設定ファイル、許可リスト、npm のロックファイルでは JSON のキーを重複させないでください。
 
 ### 0.4.0
 

@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
+import { cachedOptions } from "./policy-store";
 import { resolveStartCommandOptions } from "./config";
 import { publishImport } from "./import-store";
 import { ReleaseCache, sha256 } from "./release-cache";
@@ -16,7 +17,7 @@ export async function runImport(args: string[], cwd: string) {
   } });
   if (positionals.length !== 1 || !/\.tgz$/i.test(positionals[0])) throw new Error(importUsage);
   const startArgs = Object.entries(values).flatMap(([key, items]) => items.map(value => `--${key}=${value}`));
-  const options = await resolveStartCommandOptions(startArgs, cwd);
+  const options = await cachedOptions(await resolveStartCommandOptions(startArgs, cwd));
   const input = path.resolve(cwd, positionals[0]);
   const file = path.join(await realpath(path.dirname(input)), path.basename(input));
   const bytes = await readRegularFile(file);

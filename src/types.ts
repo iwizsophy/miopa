@@ -9,6 +9,7 @@ export type MiopaMode = "record" | "enforce" | "through";
 
 export type PinRule = {
   kind: "pin";
+  integrity?: string;
   value: string;
   [key: string]: unknown;
 };
@@ -61,6 +62,7 @@ export type NpmConfig = {
 };
 
 export type StartCommandOptions = {
+  sharedPolicy?: import("./policy-source").SharedPolicySource;
   security?: SecurityOptions;
   mode: MiopaMode;
   githubReleases?: Record<string, GitHubReleaseRule>;
@@ -110,10 +112,11 @@ export type AuditEvent = {
 export type RuntimeContext = {
   security?: SecurityPolicy;
   osv?: OsvStore;
-  allowlist?: Allowlist;
+  rules: import("./registry-rules").RegistryRules;
   releaseCache?: { close(): Promise<void>; resolvers: ReadonlyMap<string, ReleaseResolver> };
   localPackages: LocalPackages;
   packageSources: PackageSources;
+  reassign(sources: StartCommandOptions["packageSources"]): PackageSources;
   logger: {
     log(event: AuditEvent): void;
     close(): Promise<void>;

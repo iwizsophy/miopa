@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 
 import { buildGeneratedAllowlist, loadAllowlist } from "./allowlist";
-import { collectVersionsFromLockfile } from "./lockfile";
+import { collectPinCandidates } from "./lockfile";
 import { canonicalizePackageName } from "./package-name";
 import type { Allowlist, AuditEvent, GenerateAllowlistCommandOptions } from "./types";
 
@@ -49,10 +49,8 @@ export async function generateAllowlist(
   const logObservedVersions = options.logsPath
     ? collectObservedVersions((await readFile(options.logsPath, "utf8")).split(/\r?\n/))
     : new Map<string, Set<string>>();
-  const lockfileObservedVersions = options.lockfilePath
-    ? await collectVersionsFromLockfile(options.lockfilePath)
-    : new Map<string, Set<string>>();
-  const observedVersions = mergeObservedVersions(logObservedVersions, lockfileObservedVersions);
+  const candidates = options.lockfilePath ? await collectPinCandidates(options.lockfilePath) : undefined;
+  const observedVersions = candidates ? mergeObservedVersions(logObservedVersions, candidates.versions) : logObservedVersions;
 
   let existingAllowlist: Allowlist | undefined;
   try {
@@ -63,7 +61,7 @@ export async function generateAllowlist(
     }
   }
 
-  const nextAllowlist = buildGeneratedAllowlist(observedVersions, existingAllowlist);
+  const nextAllowlist = buildGeneratedAllowlist(observedVersions, existingAllowlist, candidates?.integrities);
   await writeFile(`${options.outPath}`, `${JSON.stringify(nextAllowlist, null, 2)}\n`, "utf8");
   return nextAllowlist;
 }
