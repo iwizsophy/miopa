@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { releaseCacheTestOptions } from "./release-cache-options";
 import { resolveStartCommandOptions } from "../src/config";
 import { releasePolicies } from "../src/github-release-policy";
 import { releaseCacheFile, sha256, sourceKey } from "../src/release-cache";
@@ -27,7 +28,7 @@ type Release = {
   archiveStatus?: number; summary?: File[]; assetsStatus?: number; assetInfo?: File;
 };
 
-describe("GitHub release metadata", () => {
+describe("GitHub release metadata", releaseCacheTestOptions, () => {
   let root: string;
   let dbPath: string;
   let releases: Release[];
