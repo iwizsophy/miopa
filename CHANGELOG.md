@@ -2,6 +2,12 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Use `miopa check --fresh-github` to see which locked GitHub releases a machine with an empty archive cache could fetch. Compare `status` with `currentStatus` without deleting files or extending offline access.
+- Check npm and pnpm projects together with `miopa check --projects <path>`. Reuse the project list from `policy diff` and `release impact`. Checks continue after individual project failures.
+- `miopa check` reports reason codes and suggested actions for warnings and failures. A multi-project report groups matching findings and lists the affected projects.
+
 ## 0.9.0
 
 **Breaking change.** At startup, Miopa reserves every package name it finds in `--local-dir`. In every mode, Miopa skips npm registries for those names, even if a registry offers a higher version.
@@ -100,6 +106,12 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- `miopa check --fresh-github` で、GitHub Releases のアーカイブが手元にない場合でも、ロックファイルにあるバージョンを取得できるか調べられます。キャッシュを削除したり、オフラインで使える期限を延長したりせずに、現在の端末での判定と比較できます。
+- `miopa check --projects <path>` で npm と pnpm のプロジェクトをまとめて検査できます。`policy diff` や `release impact` と同じ一覧を使います。一部のプロジェクトで失敗しても、Miopa は残りの検査を続けます。
+- `miopa check` で警告や問題があれば、理由コードと対応案を表示します。複数のプロジェクトで同じ問題が見つかった場合は、影響を受けるプロジェクトもまとめて確認できます。
 
 ### 0.9.0
 

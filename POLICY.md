@@ -20,7 +20,7 @@ Validate a proposed file before merging it. Compare revisions against the base c
 ### Diagnostic and review boundaries
 
 - `miopa doctor --check-github` checks live access, published releases and asset listings without downloading package bodies. No lockfile or previous sync is required. It reads existing revision history to detect rollbacks. It never changes the accepted revision, offline deadlines or release caches. A missing or invalid asset does not stop checks for other selected versions. If a later check cannot finish, the command retains earlier findings and returns 2. A secondary rate limit reported in a GitHub error message also returns 2. The message alone cannot authorize offline use of a cached policy.
-- `miopa check --policy-file <path>` evaluates a candidate in place of the cached shared document. It uses the same workstation settings, routing, local archives and registry checks as a normal check. The simulation stays offline by default. After reviewing the proposed sources, add `--check-github` to inspect release listings, `--check-npm` to look up public npm release dates, or both. Use `policy diff` to check the revision against Git.
+- `miopa check --policy-file <path>` evaluates a candidate in place of the cached shared document. It uses the same workstation settings, routing, local archives and registry checks as a normal check. The simulation stays offline by default. After reviewing the proposed sources, add `--check-github` to inspect release listings, `--check-npm` to look up public npm release dates, or both. Use `--fresh-github` to include live listings and check an empty GitHub archive cache. Use `policy diff` to check the revision against Git.
 - `miopa policy diff --base <ref> --projects <path>` compares both policy revisions against each named lockfile independently. A project that cannot be read is an error even if other projects have no findings. Project labels appear in the report. Lockfile paths and registry credentials do not.
 
 ### Retiring internal names
@@ -192,11 +192,46 @@ Use `miopa policy diff --base origin/main --projects ./miopa.projects.json` for 
 miopa policy diff --base origin/main --projects ./miopa.projects.json --json
 ```
 
-The two revisions are the same for every project. Both are evaluated against each current lockfile in list order. This offline comparison covers shared constraints. To include workstation settings, run `miopa check --policy-file <file>` in each application. Use `--check-npm` only after reviewing the candidate for changes to internal package routing.
+The two revisions are the same for every project. Both are evaluated against each current lockfile in list order. This offline comparison covers shared constraints. To include workstation settings, use the same list with [`miopa check`](#check-results).
 
 With `--projects`, JSON replaces the top-level `impact` with `projects` and `summary`. Each project has a name and one of three statuses. `CHANGED` includes the changed decisions in `impact`. `UNCHANGED` has an empty `impact`, even when both revisions block a version. `ERROR` carries an error message. The summary counts projects in `total`, `affected`, `newlyBlocked` and `errors`. A project counts once toward `newlyBlocked` if at least one decision changed from a non-blocking result to `BLOCK`.
 
 One unreadable or invalid lockfile sets exit code 2 without suppressing the other reports. Otherwise a shared review finding or any changed decision sets exit code 1. A clean comparison returns 0. Keep reports private if project or dependency names are sensitive.
+
+## Check results
+
+Use a trusted list and trusted checkouts. Miopa runs the installed npm or pnpm client to read settings in each project. Lockfile paths start at the list's directory. Paths to the list, candidate policy and server directory start at the command's working directory.
+
+```sh
+miopa check --projects ./miopa.projects.json --server-dir ../gate --policy-file ./miopa.policy.json --fresh-github --json
+```
+
+This checks one candidate against each client's actual routes, including local reservations and archives. The candidate stays inactive. The command can contact the GitHub repositories specified by the candidate. Review the sources before enabling GitHub checks or adding `--check-npm` for public npm publication dates. Omit both online checks for a local simulation. To verify package bodies, run `--verify-archives` under the active policy without `--policy-file`.
+
+Miopa reuses successful GitHub listings for the same repository and credentials during one run. If a request fails, a later project can retry it. A GitHub API rate limit applies to all projects using that credential. It checks locks, permissions, source rules and hash evidence separately for each project. `--fresh-github` treats GitHub archive storage as empty while preserving integrity history and withdrawal checks. It does not reset client caches or simulate the absence of local files. A `keepVersions` entry can authorize versions outside `versionRange`. Review it before changing the policy.
+
+For each project, `OK` means exit 0, `FAIL` means 1 and `ERROR` means 2. The highest code wins. `OK` can include warnings and unverified `REMOTE` entries. In JSON, `summary.total`, `summary.ok`, `summary.failed` and `summary.errors` count projects. `summary.packages` counts all completed package rows. `issues[].projects` lists each affected project once per matching finding. Individual rows preserve aliases and separate checks for different routes or hashes. A project that could not start has its own `error` and no package rows. Keep the report private if the names are sensitive.
+
+Use `reasonCode` in automation. Read `reason` (or `error`) and `suggestions` for context. Common codes include the following.
+
+| Code | Next step |
+| --- | --- |
+| `INVALID_OPTIONS`, `PROJECT_LIST_INVALID` | Review the command options, URLs and project list before rerunning the check. |
+| `POLICY_EXPIRED` | Obtain a current candidate and rerun the check. A project in progress loses its partial results and subsequent projects get the same error. |
+| `GITHUB_NOT_RETAINED` | Run `--fresh-github` to check the asset listing before considering changes. |
+| `GITHUB_NOT_SELECTED` | Compare `currentStatus` with `status`. Review on-demand access or an exact startup selection. |
+| `GITHUB_CACHE_MISS`, `GITHUB_RECHECK` | Check live availability and revalidate online. A local miss says nothing about publication. |
+| `GITHUB_RELEASE_MISSING`, `GITHUB_ARCHIVE_MISSING` | Confirm the published stable tag or matching archive with the publisher. |
+| `GITHUB_ACCESS_DENIED`, `GITHUB_UNCONFIRMED` | Verify repository access and credentials. A private repository can return 404 on an access failure. |
+| `GITHUB_RELEASE_AMBIGUOUS`, `GITHUB_ASSETS_INVALID` | Ask the publisher to check for duplicate tags, duplicate assets and invalid sizes or digests. |
+| `GITHUB_RATE_LIMIT` | Wait for the API limit to reset. If GitHub returned 404 or 410 first, Miopa still needs to confirm repository access. |
+| `GITHUB_UNAVAILABLE` | Check connectivity and GitHub availability, then retry. |
+| `GITHUB_POLICY_BLOCK`, `ALLOWLIST_MISS`, `DENYLIST_MATCH` | Review the applicable release, allowlist or denylist rule. |
+| `GITHUB_INTEGRITY_MISMATCH`, `PIN_MISMATCH`, `INTEGRITY_MISMATCH` | Stop installation and compare trusted bytes, metadata, lockfile and approved hashes. |
+| `CLIENT_REGISTRY_BYPASS`, `LOCKED_ROUTE_BYPASS` | Check the effective client settings and locked URLs with `miopa doctor` and `miopa check`. |
+| `LOCKFILE_INVALID`, `CLIENT_UNAVAILABLE` | Fix the listed lockfile or client before relying on the project report. |
+
+If a later block follows an earlier warning, the block supplies the reason code. The warning and its suggested response remain visible. Miopa prints suggestions without applying them. Use the exit code and status for new or unrecognized codes.
 
 ## Review and publish pins
 

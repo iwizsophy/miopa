@@ -451,7 +451,9 @@ Use the same `--project`, `--server-dir`, `--config`, `--manager`, `--gate-url` 
 
 Add `--verify-archives` for an online check of the actual files. Miopa downloads eligible registry archives and GitHub release assets, even for a cached release. It checks the package name and version, lockfile integrity, registry pins and distribution hashes where available. It verifies GitHub's size and SHA-256 and compares any published metadata with the archive. Registry version checks include build identifiers such as `+cpu.1`. For a registry archive, Miopa requires at least one of a lockfile integrity value, an approved pin or a registry integrity value. Registry downloads and redirects must stay within the configured origin and base path.
 
-This option costs bandwidth. Miopa does not install packages, run package scripts, populate the release cache or extend offline access. It cannot be combined with `--offline` or `--policy-file`. By default, Miopa skips downloads and registry version lookups. The checks cannot guarantee a successful install. Use `--json` for per-package results in `packages`, counts in `summary` and the `exitCode`. With a shared policy, `policyRevision` identifies the revision used. If the check cannot start, the JSON contains `error` and `exitCode`.
+This option costs bandwidth. Miopa does not install packages, run package scripts, populate the release cache or extend offline access. It cannot be combined with `--offline` or `--policy-file`. By default, Miopa skips downloads and registry version lookups. The checks cannot guarantee a successful install.
+
+Use `--json` for per-package results in `packages`, counts in `summary` and the `exitCode`. With a shared policy, `policyRevision` identifies the revision used. Warnings and failures include a stable `reasonCode` and a `suggestions` array. Use the code for CI decisions. If a check cannot start, look for `error`, `reasonCode`, `suggestions` and `exitCode`.
 
 | Exit | Result |
 | --- | --- |
@@ -461,6 +463,42 @@ This option costs bandwidth. Miopa does not install packages, run package script
 
 If npm's `replace-registry-host` is a full URL matching the locked archive's host and path prefix, Miopa reports `ERROR`. Check that setting for your installed npm version because rewrite behavior varies by version.
 
+### Can a new machine fetch a locked GitHub release?
+
+```sh
+miopa check --server-dir ../gate --fresh-github
+miopa check --server-dir ../gate --fresh-github --verify-archives --json
+```
+
+`--fresh-github` reads live GitHub release and asset listings. It compares the current machine with a first start that has no downloaded GitHub archives. You can leave the cache in place. The command keeps name reservations, permissions, policy checks and recorded hashes in effect. It needs network access, so omit `--offline`. You can omit `--check-github` too.
+
+Suppose a lockfile needs `@team/core@1.0.0`, the latest stable release in range is `1.1.0` and the machine still holds both. With startup-only downloads, `keepLatest: 3` can retain the old version. A new machine only downloads the latest matching version and releases selected by `keepVersions`.
+
+| Current machine | Empty cache | What to check |
+| --- | --- | --- |
+| `PASS` | `MISSING` with `GITHUB_NOT_SELECTED` | Review `onDemand: true` for permitted versions on request, or approve the exact version in `keepVersions` for startup. Increasing `keepLatest` alone will not fetch it. |
+| `PASS` | `REMOTE` | The release is eligible and listed. Add `--verify-archives` to check the actual file. |
+| `MISSING` | `MISSING` with `GITHUB_ARCHIVE_MISSING` | Check the uploaded archive and `assetPattern` with the publisher. |
+| `BLOCK` | `BLOCK` with `GITHUB_POLICY_BLOCK` | Check whether the locked version falls within `versionRange` or `keepVersions`. Miopa can reject it without contacting GitHub. |
+
+In JSON, `freshGithub: true` marks this comparison. GitHub rows show `currentStatus` for this machine and `status` for the empty cache. Counts and the exit code use `status`. When startup requires several releases, Miopa checks the other required listings as well. A missing file can prevent the whole update. The current machine may still serve a verified copy while a machine with an empty cache cannot.
+
+Even with `--verify-archives`, Miopa only downloads eligible files required by the lockfile. An unverified file elsewhere in the batch could still prevent startup synchronization.
+
+Local files from `--local-dir` and `miopa import` remain machine-specific (`source: "local"`). Provide them separately on the target machine. Miopa does not clear npm or pnpm caches or rewrite settings and lockfiles.
+
+### Check several projects together
+
+Use a trusted [project list](#review-several-projects-together) in the same format as `policy diff` and `release impact`. Check out the projects and install their package managers first.
+
+```sh
+miopa check --projects ./miopa.projects.json --server-dir ../gate --fresh-github --json
+```
+
+Each lockfile path is relative to the list. Miopa reads npm or pnpm settings from each lockfile's directory. By default each project uses its own Miopa configuration. Use `--server-dir` for a common gate. Do not combine `--projects` with `--project`, `--lockfile` or `--manager`.
+
+Miopa validates the project list and the HTTP(S) URLs supplied with `--gate-url` and `--registry` before starting any client. The report keeps list order and continues after a project fails. In JSON, `projects` contains each project's `OK`, `FAIL` or `ERROR` result. `summary` counts projects and `summary.packages` counts package rows across projects. `issues` groups matching warnings and failures by package, version, source and cause, with the affected project names and suggested actions. A lockfile or client error appears on its project. Exit code 2 takes precedence across the whole list. See [diagnostic codes](./POLICY.md#check-results) for troubleshooting.
+
 ### Simulate a shared policy before rollout
 
 ```sh
@@ -469,7 +507,9 @@ miopa check --policy-file ../policies/miopa.policy.json --server-dir ../gate --j
 
 The candidate replaces the cached shared policy for this check only. It works without a configured policy source or an initial sync. Miopa still applies the workstation's routing, local archives, security settings and any enforced local allowlist. Relative policy paths start at the command's working directory. Look for `simulation: true` and `policyRevision` in a JSON report. The server and caches stay unchanged. Use `policy diff` separately to check the revision against Git.
 
-By default the simulation makes no registry or GitHub requests. If a release date is required, the result is `ERROR`. Review source assignments before using `--check-npm` to look up publication dates, since clients without prior reservations could send an omitted name to public npm. Use `--check-github` for live release listings. You can combine these two flags with a trusted candidate. Neither can be used with `--offline`.
+If the candidate expires during a project check, Miopa stops scheduling new package checks and discards that project's partial results. It reports `POLICY_EXPIRED` for that project and the remaining projects. Completed projects keep their results.
+
+By default the simulation makes no registry or GitHub requests. If a release date is required, the result is `ERROR`. Review source assignments before using `--check-npm` to look up publication dates, since clients without prior reservations could send an omitted name to public npm. Use `--check-github` for live release listings or `--fresh-github` to simulate an empty release cache. Either can accompany `--check-npm` with a trusted candidate. Online checks cannot be used with `--offline`.
 
 ## Review dependency changes against Git
 

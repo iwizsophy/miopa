@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { advice } from "../src/check-advice";
 import { runCheck } from "../src/check";
 import { runExplain } from "../src/explain";
 import { GitHubCheck } from "../src/check-github";
@@ -61,6 +62,16 @@ describe("miopa check", () => {
     await save("miopa.allowlist.json", { packages: { z: { generated: [{ kind: "pin", value: version }] } } });
     const { summary, packages } = await json(1);
     expect(summary).toMatchObject({ total: 5, PASS: 1, SKIP: 1, BLOCK: 1, BYPASS: 2 });
+    expect(packages).toContainEqual(expect.objectContaining({
+      status: "BLOCK", reasonCode: "ALLOWLIST_MISS", suggestions: [expect.stringMatching(/allowlist/)]
+    }));
+    for (const pkg of packages) {
+      if (pkg.status === "PASS" || pkg.status === "SKIP") expect(pkg).not.toHaveProperty("suggestions");
+      else expect(pkg.suggestions.length).toBeGreaterThan(0);
+    }
+    const text = (await runCheck([], root)).lines.join("\n");
+    expect(text).toMatch(/BLOCK a@1\.0\.0 .*\[ALLOWLIST_MISS\]\n  - .*allowlist/);
+    expect(text).not.toMatch(/SECRET|private.invalid/);
     expect(packages.map((r: { name: string }) => r.name)).toEqual(["a", "a", "b", "git", "z"]);
     expect(packages.at(-1)).toMatchObject({ source: "registry", checks: { Allowlist: expect.stringContaining("PASS") } });
     expect(fetcher).not.toHaveBeenCalled();
@@ -81,6 +92,8 @@ describe("miopa check", () => {
     const report = await json(1, "--offline");
     expect(report.summary).toMatchObject({ PASS: 1, BLOCK: 2, WARN: 1 });
     expect(report.packages.find((p: {status:string}) => p.status === "BLOCK").checks.Integrity).toContain("BLOCK");
+    expect(report.packages).toContainEqual(expect.objectContaining({ status: "WARN", reasonCode: "PIN_UNCONFIRMED" }));
+    expect(report.packages).toContainEqual(expect.objectContaining({ status: "BLOCK", reasonCode: "PIN_MISMATCH" }));
     const explanation = await runExplain(["lib@" + version], root);
     expect(explanation.exitCode).toBe(0);
     expect(explanation.lines.join(" ")).toContain("PINNED " + integrity);
@@ -178,8 +191,15 @@ describe("miopa check", () => {
     await config({ localDir: "vendor", githubReleases: { lib: rule } });
     await lock({ "node_modules/lib": { version, integrity: "sha512-" + digest.toString("base64"), resolved } });
     expect((await json(0, "--check-github")).packages[0].source).toBe("local");
+    expect((await json(0, "--fresh-github")).packages[0]).toMatchObject({ source: "local", status: "PASS" });
+    const versioned = gate + "lib/-/miopa-local/" + version + "/";
+    await lock({ "node_modules/lib": { version, resolved: versioned + digest.toString("base64url") + ".tgz" } });
+    expect((await json(0, "--fresh-github")).packages[0]).toMatchObject({ source: "local", status: "PASS" });
+    await lock({ "node_modules/lib": { version, resolved: versioned + Buffer.alloc(64).toString("base64url") + ".tgz" } });
+    expect((await json(1, "--fresh-github")).packages[0].reasonCode).toBe("ARCHIVE_PATH_CONFLICT");
+    await lock({ "node_modules/lib": { version, resolved } });
     const history = vi.spyOn(GitHubCheck.prototype, "inspectLocalHistory")
-      .mockResolvedValueOnce({ status: "BLOCK", reason: "Conflicting release history" });
+      .mockResolvedValueOnce({ status: "BLOCK", ...advice("GITHUB_INTEGRITY_MISMATCH"), reason: "Conflicting release history" });
     expect((await json(1, "--offline")).packages[0]).toMatchObject({ source: "local", status: "BLOCK" });
     expect(history).toHaveBeenCalledWith(expect.objectContaining({ repository: rule.repository }), version, await readFile(file));
     await lock({ "node_modules/lib": { version, integrity: "sha512-other", resolved } });
@@ -199,16 +219,52 @@ describe("miopa check", () => {
     const inspect = vi.spyOn(GitHubCheck.prototype, "inspect").mockResolvedValue({ status: "REMOTE", reason: "Listed" });
     await lock({ "node_modules/lib": { version, resolved: gate + "lib/-/lib-2.0.0.tgz" } });
     expect((await json(1, "--check-github")).summary.BLOCK).toBe(1);
+    await lock({ "node_modules/lib": { version, resolved: gate + "lib/-/lib-1.1.0.tgz" } });
+    expect((await json(1, "--fresh-github")).packages[0].reasonCode).toBe("ARCHIVE_PATH_CONFLICT");
     expect(inspect).not.toHaveBeenCalled();
     await lock({ "node_modules/lib": { version, resolved: gate + "lib/-/lib-1.0.0.tgz" } });
     expect((await json(0, "--check-github")).summary.REMOTE).toBe(1);
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it("exposes --fresh-github as an explicit listing check and keeps local sources separate", async () => {
+    vi.stubEnv("GH_TOKEN", "SECRET");
+    await config({ packageSources: { private: "local" }, githubReleases: { lib: { ...rule, onDemand: false } } });
+    await lock({ "node_modules/lib": { version }, "node_modules/private": { version } });
+    fetcher.mockImplementation(async url => {
+      const target = new URL(String(url));
+      if (target.origin !== "https://api.github.com") throw new Error("Unexpected registry call");
+      return target.pathname.endsWith("/releases") ? Response.json([1, 2].map(id =>
+        ({ id, tag_name: id === 1 ? version : "1.2.0", draft: false, prerelease: false }))) :
+        Response.json([{ id: 10, name: "lib-1.0.0.tgz", state: "uploaded", size: 42, digest: "sha256:" + "1".repeat(64) }]);
+    });
+    const result = await json(1, "--fresh-github");
+    expect(result.freshGithub).toBe(true);
+    expect(result.summary.MISSING).toBe(2);
+    expect(result.packages).toMatchObject([
+      { status: "MISSING", currentStatus: "MISSING", source: "github" }, { status: "MISSING", source: "local" }
+    ]);
+    const text = await runCheck(["--fresh-github", "--check-github"], root);
+    expect(text.lines.join("\n")).toContain("Fresh GitHub");
+    expect(text.lines.join("\n")).not.toContain("SECRET");
+    expect(fetcher.mock.calls.every(([url]) => new URL(String(url)).origin === "https://api.github.com")).toBe(true);
+  });
+
+  it("rejects incompatible fresh check flags before inspecting the project", async () => {
+    for (const flag of ["--offline", "--fresh-github"]) {
+      expect((await json(2, "--fresh-github", flag)).error).toContain("miopa check");
+    }
+    expect((await json(2, "--fresh-github", "--verify-archives", "--policy-file", "test")).error).toContain("miopa check");
+    expect(client.inspectClient).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("reports incomplete age checks alongside blocks, without network use offline", async () => {
     await config({ security: { releaseAge: { minimumDays: 5 }, denylist: { bad: "*" } } });
     await lock({ "node_modules/fresh": { version }, "node_modules/bad": { version } });
-    expect((await json(2, "--offline")).summary).toMatchObject({ ERROR: 1, BLOCK: 1 });
+    expect(await json(2, "--offline")).toMatchObject({ summary: { ERROR: 1, BLOCK: 1 }, packages: [
+      { reasonCode: "DENYLIST_MATCH" }, { reasonCode: "RELEASE_AGE_OFFLINE" }
+    ] });
     expect(fetcher).not.toHaveBeenCalled();
     fetcher.mockResolvedValueOnce(Response.json({ name: "fresh", time: { [version]: "2001-01-01T00:00:00Z" } }));
     expect((await json(1)).summary).toMatchObject({ PASS: 1, BLOCK: 1 });
@@ -228,7 +284,7 @@ describe("miopa check", () => {
       expect((await json(2, ...args)).error).toBeTruthy();
     }
     await writeFile(path.join(root, "package-lock.json"), "{SECRET");
-    expect((await json(2)).error).toContain("lockfile");
+    expect(await json(2)).toMatchObject({ reasonCode: "LOCKFILE_INVALID", error: expect.stringContaining("lockfile") });
     await lock({});
     await config({ mode: "enforce" });
     expect((await json(2)).error).toContain("allowlist");

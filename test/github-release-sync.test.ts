@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { releaseCacheTestOptions } from "./release-cache-options";
 import { resolveStartCommandOptions } from "../src/config";
+import { GitHubCheck } from "../src/check-github";
 import { runDoctor } from "../src/doctor";
 import { releasePolicies, selectAsset, selectReleases } from "../src/github-release-policy";
 import { runImport } from "../src/import-package";
@@ -456,6 +457,37 @@ describe("startup GitHub release sync", releaseCacheTestOptions, () => {
     expect((await app.inject({ method: "POST", url: "/-/npm/v1/security/advisories/bulk" })).statusCode).toBe(403);
     expect(calls).toHaveLength(count);
     expect(warnings.join(" ")).toContain("verified local versions");
+  });
+
+  it.each([false, true])("matches startup rollback and recovery with a full cache (pinned=%s)", async pinned => {
+    const settings = { ...rule, keepLatest: 1, keepVersions: pinned ? ["1.0.0"] : [] };
+    await configure(settings);
+    await publish("1.0.0");
+    expect(Object.keys(await versions(await start()))).toEqual(["1.0.0"]);
+    const next = await publish("1.1.0");
+    const original = next.asset.name;
+    const policy = releasePolicies({ [name]: settings }).get(name)!;
+    async function preflight() {
+      const options = await resolveStartCommandOptions(["--mode", "through"], gate);
+      const fresh = new GitHubCheck(options, true, true, true);
+      try { return await fresh.inspect(policy, "1.0.0"); } finally { fresh.close(); }
+    }
+
+    next.asset.name = "unrelated.tgz";
+    calls.length = 0;
+    const incomplete = await preflight();
+    expect(calls.some(call => call.url.hostname === "release-assets.githubusercontent.com")).toBe(false);
+    expect(Object.keys(await versions(await start()))).toEqual(["1.0.0"]);
+    expect(incomplete).toMatchObject({
+      status: "MISSING", currentStatus: "PASS", reasonCode: pinned ? "GITHUB_ARCHIVE_MISSING" : "GITHUB_NOT_SELECTED"
+    });
+
+    next.asset.name = original;
+    const complete = await preflight();
+    expect(Object.keys(await versions(await start())).sort()).toEqual(pinned ? ["1.0.0", "1.1.0"] : ["1.1.0"]);
+    expect(complete).toMatchObject(pinned
+      ? { status: "PASS", currentStatus: "PASS" }
+      : { status: "MISSING", currentStatus: "MISSING", reasonCode: "GITHUB_NOT_SELECTED" });
   });
 
   it("rolls back a batch with an incorrect archive, retries, and restricts offline data to the current source and ranges", async () => {
