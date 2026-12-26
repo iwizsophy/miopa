@@ -1,6 +1,6 @@
 {
   "name": "miopa",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Local registry proxy for npm and pnpm with package source routing and version controls",
   "license": "MIT",
   "homepage": "https://github.com/iwizsophy/miopa#readme",
