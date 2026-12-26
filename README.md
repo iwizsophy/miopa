@@ -257,11 +257,44 @@ The command returns 0 on success, 1 for an invalid release and 2 for invalid arg
 miopa release verify ./dist --tag v1.6.0 --repository company/framework-core --policy-file ./miopa.policy.json --check-dependencies --json
 ```
 
-After all local files pass, Miopa checks direct runtime, optional and peer dependencies assigned in the shared policy. It follows npm aliases and skips development dependencies and unassigned names. It compares the proposed files and stable GitHub releases against each SemVer range. Startup-only packages must be available on a fresh workstation after publication. A new tag can displace an older version unless you keep it in `keepVersions`. With `onDemand`, eligible older versions can also qualify.
+Miopa follows direct and transitive internal dependencies after the local files pass. For example, if the proposed UI needs `core` and the published `core` needs a missing `common`, the report shows the entire path.
 
-When several packages share a repository and a release tag, pass the complete release directory. A single pair cannot predict which versions a fresh installation will see. Miopa checks the published tags even for dependencies in the same release. If `1.6.0` already exists and you propose `v1.6.0`, the two tags make that version ambiguous and it cannot satisfy a dependency.
+```text
+FAIL dependencies @team/ui@3.0.0 -> @team/core@2.1.0 -> @team/common@^1
+  GITHUB_RELEASE_MISSING  No matching published release.
+  - Check the published stable release and tag with the owner or select an available approved version.
+```
 
-Use a trusted policy and grant read access to the dependency repositories. Miopa reads release and asset listings as needed. It does not contact npm, download remote archives, run scripts or prove that an entire install will succeed. The JSON report adds `dependencies`. Missing required versions and unsupported specs give `FAIL`. An assigned registry or local source without a GitHub mapping requires separate review (`REVIEW`). Both return 1. Optional findings give `WARN` and allow success. Access or network errors give `ERROR` and take precedence with exit code 2.
+Use a trusted shared policy and grant read access to the mapped GitHub repositories. For either online option, include all packages sharing this repository and tag in the release directory. Miopa checks published tags even for a dependency you plan to publish together. Two tags such as `1.6.0` and `v1.6.0` make that version ambiguous.
+
+Miopa queries only repositories needed to check assigned dependencies or locked versions. If it sees the proposed tag in the target repository, the published archives and metadata must match the local files by name, size and SHA-256. A mismatch gives `RELEASE_TAG_CONFLICT` and invalidates the simulation. Publish changed files under a new version. An offline check or a check that never needs the target repository cannot detect a tag conflict.
+
+- Miopa follows npm aliases and checks assigned runtime, optional and peer dependencies. It skips development dependencies and unassigned names. Use a boolean for `peerDependenciesMeta.<name>.optional`. The string `"false"` is invalid. A local or registry assignment without a GitHub mapping needs separate review.
+- For each matching stable version available on a fresh workstation, Miopa reads the verified local manifest or downloads its `.tgz.metadata.json`. It checks the sidecar against GitHub's size and SHA-256, then checks the package identity and archive details. A missing sidecar now gives `REVIEW` even when the archive is listed. A corrupt one gives `FAIL`.
+- Different outcomes across eligible versions require review. Miopa leaves version resolution to npm and pnpm. When a dependency path revisits the same name and version, it stops that path and marks `cycle`. It still checks other branches.
+
+The JSON `dependencies` array includes `dependencyPath` from the proposed package to each result. Each step identifies the package by `name` and, when resolved, `version`. Dependency steps include `kind`, `optional`, and the requested `range` and `alias` when applicable. Problems include `reasonCode` and `suggestions`. Inspect the deepest failing path first. A required `FAIL` or `REVIEW` returns 1. Findings through optional dependencies give `WARN` and allow success. Access errors or incomplete checks take precedence and return 2. Miopa limits inspection to 64 dependency levels, 10,000 dependency results and 32 MiB of remote metadata per run.
+
+#### Check which projects could lose access after publication
+
+```sh
+miopa release verify ./dist --tag v1.6.0 --repository company/framework-core --policy-file ./miopa.policy.json --projects ./miopa.projects.json --json
+```
+
+Use the [same list of npm and pnpm lockfiles](#review-several-projects-together) as `release impact`. Each path is relative to the list. You can also add `--check-dependencies` to the same command.
+
+Suppose a project locks `@framework/core@1.5.0`. With startup-only sync for `1.x`, publishing `1.6.0` can leave a fresh machine without `1.5.0` even when the old release remains on GitHub. Look for `LOST` with `GITHUB_NOT_SELECTED`. Check whether the policy should retain `1.5.0` in `keepVersions` or allow eligible downloads with `onDemand`. Increasing `keepLatest` alone does not fetch older versions.
+
+Miopa compares the current listings with the proposed tag added, under the same policy and with an empty GitHub archive cache. Only registry entries for packages in this release count. In JSON, each entry in `projects[].packages` includes the locked version, `before.status`, `after.status` and `change`. Read `reasonCode`, `reason` and `suggestions` under each affected side. If an archive was missing before publication and later falls outside startup selection, adding it to `keepVersions` alone cannot restore it.
+
+| Change | Meaning |
+| --- | --- |
+| `LOST` | A previously available version becomes unavailable. The project counts toward `summary.affected` and the command returns 1. |
+| `GAINED` / `UNCHANGED` | The version becomes available or stays available. |
+| `EXISTING` | The version was already unavailable. This alone does not fail the command. |
+| `UNKNOWN` | GitHub could not be checked. This or an unreadable lockfile gives an error for that project. Other projects still run. Exit code 2 takes precedence. |
+
+`AVAILABLE` means the release selection and asset listings allow the version. Miopa checks the strongest supported lockfile integrity against the local candidate, including when the published digest identifies the same archive. For other remote archives only the listed SHA-256 is available. This simulation does not inspect client routes or prove an installation will work. Neither option contacts npm, fetches remote tarballs, executes package scripts or writes the projects, policy or Miopa cache. After publication, use `miopa check --fresh-github --verify-archives` in a consuming project to verify the actual downloads.
 
 #### Add metadata to an existing release
 

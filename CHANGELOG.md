@@ -2,6 +2,13 @@
 
 [日本語](#日本語)
 
+## 0.11.0
+
+- `miopa release verify --check-dependencies` now follows transitive internal dependencies through GitHub Releases metadata. Include a matching `.tgz.metadata.json` with each archive and grant read access to the mapped repositories.
+- **CI behavior change.** A required dependency without metadata or with different outcomes across matching versions can now return `REVIEW` and exit 1. A single dependency can appear several times, once per path and candidate. Use `--json` to inspect `dependencyPath`, `reasonCode`, `suggestions` and the overall `exitCode`. Paths identify aliases and optional steps.
+- Use `miopa release verify --projects <path>` to see which locked npm and pnpm versions a fresh machine could lose after publication. Compare `before.status` and `after.status` and review the reasons on each side. A new loss returns 1. Existing problems alone do not fail the check. Incomplete checks, including inspection limits and policy expiry, take precedence and return 2.
+- When an online check encounters the proposed tag in the target repository, Miopa rejects a different archive or metadata file with `RELEASE_TAG_CONFLICT`. Publish changed files under a new version. Metadata generation and validation now reject non-boolean values for `peerDependenciesMeta.<name>.optional`.
+
 ## 0.10.0
 
 - Run `miopa check --fresh-github` before setting up a new machine or CI runner. Miopa checks which locked versions it could fetch with an empty GitHub Releases archive cache. It preserves cached files and offline access deadlines. In JSON, `currentStatus` describes this machine and `status` describes the empty cache. The exit code uses `status`.
@@ -107,6 +114,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 0.11.0
+
+- `miopa release verify --check-dependencies` は GitHub Releases のメタデータを使い、社内パッケージの間接依存も検証します。配布時は各アーカイブに対応する `.tgz.metadata.json` を添付し、検証時は依存先を含めて対象のリポジトリを読み取れるようにしてください。
+- **CI の判定が変わります。** 必須の依存先にメタデータがない場合や、候補によって取得の可否が異なる場合は、`REVIEW` で終了コードが `1` になることがあります。同じ依存先でも経路や候補ごとに結果が出ます。`--json` で依存経路（`dependencyPath`）、理由コード（`reasonCode`）、対応案（`suggestions`）、全体の終了コード（`exitCode`）を確認してください。経路には別名や任意依存も表示します。
+- `miopa release verify --projects <path>` で、新版の公開後に新しい端末で取得できなくなるバージョンを、npm と pnpm のロックファイルごとに調べられます。`before.status` と `after.status` を比較し、それぞれの理由を確認してください。新たに取得できなくなるバージョンがあれば終了コードは `1` です。公開前からの問題だけなら検査は成功します。検査の上限を超えた場合やポリシーの有効期限が切れた場合など、検証を完了できないときは `2` を優先します。
+- オンライン検証で配布先に公開予定と同じタグが見つかると、Miopa は公開済みのアーカイブとメタデータを手元のファイルと照合します。不一致があれば `RELEASE_TAG_CONFLICT` で検証に失敗します。内容を変更した場合は新しいバージョンで公開してください。メタデータの生成時と検証時には、`peerDependenciesMeta` の `optional` に真偽値以外を指定するとエラーになります。
 
 ### 0.10.0
 

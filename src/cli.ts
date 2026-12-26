@@ -51,6 +51,16 @@ async function main(): Promise<void> {
       (["start", "policy", "release", "generate-allowlist", "generate-metadata", "refresh", "import", "update-policy", "update-osv", "explain", "scan", "check", "diff"].includes(command) &&
         rest.length === 1 && ["--help", "-h"].includes(rest[0]))) {
     printUsage();
+    if (command === "release" && rest[0] === "verify") {
+      console.error(`
+  With no online options, verify the local archives and metadata only. Use a trusted policy.
+  --check-dependencies   Follow direct and transitive internal dependencies using GitHub release metadata.
+  --projects             Compare npm and pnpm lockfiles before and after adding the tag on a fresh machine.
+  --json                 Include dependencyPath for dependencies and reasonCode and suggestions for findings.
+  Both options may read GitHub. Neither downloads remote tarballs or runs package scripts.
+  If the target tag is observed, its files must match. Project findings include before.status and after.status.
+  Exit 0 for success or warnings, 1 for failures, reviews or new losses, 2 for incomplete checks.`);
+    }
     if (command === "check") {
       console.error(`
   --fresh-github   Compare live GitHub availability with an empty archive cache. Cannot be used offline.
