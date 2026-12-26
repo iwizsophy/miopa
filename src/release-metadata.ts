@@ -30,6 +30,12 @@ function checkManifest(manifest: LocalArchive["manifest"]): void {
       throw new Error("Invalid " + field + " in release metadata.");
     }
   }
+  const peers = manifest.peerDependenciesMeta;
+  if (peers !== undefined && (!peers || typeof peers !== "object" || Array.isArray(peers) ||
+      Object.values(peers).some(value => !value || typeof value !== "object" || Array.isArray(value) ||
+        (Object.hasOwn(value, "optional") && typeof value.optional !== "boolean")))) {
+    throw new Error("Invalid peerDependenciesMeta in release metadata.");
+  }
 }
 
 // Only the separately published file has a new schema and size limit.

@@ -47,6 +47,11 @@ describe.each(["explain", "scan", "check", "diff", "release"] as const)("miopa %
   it("shows command help without running checks", async () => {
     await call(command === "release" ? ["verify", "--help"] : ["--help"]);
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining("miopa " + command));
+    if (command === "release") {
+      expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/--check-dependencies.*transitive/));
+      expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/--projects.*lockfiles/));
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("dependencyPath"));
+    }
     if (command === "check") {
       expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/--fresh-github.*empty.*cache/));
       expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/--projects.*lockfile/));

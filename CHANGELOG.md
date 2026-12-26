@@ -2,6 +2,13 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- `miopa release verify --check-dependencies` now follows transitive internal dependencies through GitHub release metadata. **CI behavior change.** A required dependency without a sidecar or with inconsistent candidate outcomes can now return `REVIEW` and exit 1. Include matching metadata with each archive and grant read access to the mapped repositories.
+- Review the full path, reason and suggested action in text or JSON. In JSON, `dependencyPath` records aliases, dependency kinds and optional steps. Published metadata requires boolean `peerDependenciesMeta` flags when `optional` is present.
+- Online checks that encounter the proposed tag in the target repository reject a different archive or metadata file with `RELEASE_TAG_CONFLICT`.
+- Use `miopa release verify --projects <path>` to compare npm and pnpm lockfiles before and after adding the proposed tag. Compare `before.status` and `after.status` and inspect the reasons on each side. Newly unavailable versions return exit code 1. Existing problems are reported separately. Incomplete checks take precedence and return 2.
+
 ## 0.10.0
 
 - Run `miopa check --fresh-github` before setting up a new machine or CI runner. Miopa checks which locked versions it could fetch with an empty GitHub Releases archive cache. It preserves cached files and offline access deadlines. In JSON, `currentStatus` describes this machine and `status` describes the empty cache. The exit code uses `status`.
@@ -107,6 +114,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未公開
+
+- `miopa release verify --check-dependencies` は GitHub Releases のメタデータを使って、社内パッケージの間接依存も検証します。**CI の判定が変わります。** 必須の依存先にメタデータがない場合や、候補によって取得できるかどうかが変わる場合は、`REVIEW` で終了コードが `1` になることがあります。配布時にアーカイブと対応するメタデータを添付し、検証対象のリポジトリを読み取れるようにしてください。
+- 公開前の検証結果に依存経路、問題の理由と対応案を表示します。JSON の `dependencyPath` で、経路をたどりながら別名や任意依存も確認できます。メタデータの `peerDependenciesMeta` で `optional` を指定する場合は真偽値を使ってください。
+- 配布先のリリース一覧を検査したとき、公開予定と同じタグで配布中のアーカイブやメタデータが手元のファイルと異なると、`RELEASE_TAG_CONFLICT` で検証に失敗します。
+- `miopa release verify --projects <path>` で、公開予定のタグを加える前後での取得可否を npm と pnpm のロックファイルごとに比較できます。JSON では `before.status` と `after.status` を比較し、それぞれの理由を確認できます。新たに取得できなくなるバージョンがあれば終了コードは `1` です。公開前からの問題は区別して表示します。検証を完了できない場合は `2` を優先します。
 
 ### 0.10.0
 
