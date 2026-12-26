@@ -35,8 +35,10 @@ describe("registry policy for a batch of locked versions", () => {
     find.mockReturnValue("MAL-2026-1234");
     const batch = await check({ malware, releaseAge });
     const [old, recent] = await Promise.all(["1.0.0", "2.0.0"].map(v => batch.evaluate("pkg", v, registry)));
-    expect(old).toMatchObject({ status: "WARN", reason: expect.stringContaining("MAL-2026-1234") });
-    expect(recent).toMatchObject({ status: "BLOCK", reason: expect.stringContaining("remaining") });
+    expect(old).toMatchObject({ status: "WARN", reasonCode: "OSV_MALWARE", reason: expect.stringContaining("MAL-2026-1234") });
+    expect(recent).toMatchObject({ status: "BLOCK", reasonCode: "RELEASE_TOO_NEW",
+      reason: expect.stringMatching(/remaining.*MAL-2026-1234/),
+      suggestions: [expect.stringContaining("OSV"), expect.stringContaining("waiting period")] });
     expect(recent.checks.OSV).toContain("WARN");
     expect(openReader).toHaveBeenCalledOnce();
     expect(find).toHaveBeenCalledTimes(2);
@@ -45,6 +47,24 @@ describe("registry policy for a batch of locked versions", () => {
     expect(close).not.toHaveBeenCalled();
     batch.close();
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("includes malware and missing pin evidence together for a permitted version", async () => {
+    find.mockReturnValue("MAL-2026-1234");
+    const batch = await openRegistryCheck({
+      cwd: ".", configPath: "miopa.config.json", exposeRequestIdHeader: false,
+      mode: "through", host: "127.0.0.1", port: 4873, security: { malware },
+      policyAllowlist: { packages: { pkg: { generated: [
+        { kind: "pin", value: "1.0.0", integrity: "sha512-" + Buffer.alloc(64).toString("base64") }
+      ] } } }
+    }, npmConfig, false);
+    const result = await batch.evaluate("pkg", "1.0.0", registry, {});
+    expect(result).toMatchObject({
+      status: "WARN", reasonCode: "OSV_MALWARE", reason: expect.stringMatching(/No comparable.*MAL-2026-1234/),
+      suggestions: [expect.stringContaining("OSV"), expect.stringContaining("approved pin")]
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    batch.close();
   });
 
   it("keeps failed metadata lookups private and scoped to the registry and package", async () => {
@@ -90,6 +110,7 @@ describe("registry policy for a batch of locked versions", () => {
     for (const version of ["1.0.0", "2.0.0"]) {
       const result = await batch.evaluate("pkg", version, registry);
       expect(result.status).toBe("ERROR");
+      expect(result.reasonCode).toBe("OSV_UNAVAILABLE");
       expect(result.reason).toContain("update-osv");
       expect(JSON.stringify(result)).not.toContain("fixture-secret");
     }

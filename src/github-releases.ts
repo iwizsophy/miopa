@@ -31,6 +31,12 @@ export class GitHubAccessError extends Error {
   constructor(readonly kind: AccessFailure, message: string, readonly unresolvedProbe = false) { super(message); }
 }
 
+export class GitHubRateLimitError extends GitHubAccessError {
+  constructor(message: string, unresolvedProbe = false) {
+    super(unresolvedProbe ? "uncertain" : "offline", message, unresolvedProbe);
+  }
+}
+
 export class GitHubIntegrityError extends Error {}
 
 type Page = { etag: string; json: string; link: string | null };
@@ -48,7 +54,7 @@ export class GitHubSession {
   checkRateLimit(credential: string) {
     const limit = this.limits.get(credential);
     if (limit && Date.now() < limit.until) {
-      throw new GitHubAccessError("offline", "GitHub API requests are temporarily rate limited.");
+      throw new GitHubRateLimitError("GitHub API requests are temporarily rate limited.");
     }
   }
 
@@ -177,7 +183,7 @@ export class GitHubReleases {
 
   // The same Contents:read permission is required for the target and the probe.
   // A failed probe after a 404 must never turn a possible revocation into offline access.
-  private async probe(repository: string): Promise<"readable" | "denied" | "uncertain"> {
+  private async probe(repository: string): Promise<"readable" | "denied" | "uncertain" | "limited"> {
     const url = new URL("/repos/" + repository + "/releases?per_page=1", api);
     try {
       const response = await this.request(url, "application/vnd.github+json");
@@ -185,10 +191,12 @@ export class GitHubReleases {
         const rows = parseListing(await readText(response));
         return rows.every(row => "tag_name" in row && typeof row.tag_name === "string") ? "readable" : "uncertain";
       }
-      const kind = await this.classify(response, true);
+      const { kind, rateLimited } = await this.classify(response, true);
+      if (rateLimited) return "limited";
       if (kind === "denied" || response.status === 404 || response.status === 410) return "denied";
       return "uncertain";
-    } catch {
+    } catch (error) {
+      if (error instanceof GitHubRateLimitError) return "limited";
       // Interrupted or malformed probes cannot establish repository access.
       return "uncertain";
     }
@@ -196,26 +204,28 @@ export class GitHubReleases {
 
   private async classify(response: Response, fromApi: boolean) {
     const kind = await failureKind(response);
-    if (fromApi && kind === "offline" && (response.status === 429 || response.status === 403)) {
-      this.session.defer(this.credential, response.headers);
-    }
-    return kind;
+    const rateLimited = fromApi && kind === "offline" && (response.status === 429 || response.status === 403);
+    if (rateLimited) this.session.defer(this.credential, response.headers);
+    return { kind, rateLimited };
   }
 
   private async reject(repository: string, response: Response, action: string,
     missing?: MissingReleaseArchive, fromApi = true): Promise<never> {
     const { status } = response;
-    let kind = await this.classify(response, fromApi);
+    let { kind, rateLimited } = await this.classify(response, fromApi);
     let unresolvedProbe = false;
     if (!fromApi && kind === "denied") kind = "uncertain"; // A signed CDN URL can expire independently.
     if (fromApi && (status === 404 || status === 410)) {
       const access = await this.probe(repository);
       if (access === "readable" && missing) throw missing;
       kind = access === "denied" ? "denied" : "uncertain";
-      unresolvedProbe = access === "uncertain";
+      rateLimited = access === "limited";
+      unresolvedProbe = access === "uncertain" || rateLimited;
     }
     if (kind === "denied" || unresolvedProbe) this.forget(repository);
-    throw new GitHubAccessError(kind, action + " returned HTTP " + status, unresolvedProbe);
+    const message = action + " returned HTTP " + status;
+    if (rateLimited) throw new GitHubRateLimitError(message, unresolvedProbe);
+    throw new GitHubAccessError(kind, message, unresolvedProbe);
   }
 
   private forget(repository: string) {
@@ -279,7 +289,12 @@ export class GitHubReleases {
     this.revisions.set(repository, revision);
     let catalog = this.catalogs.get(repository);
     if (!catalog) {
-      catalog = this.listTags(repository);
+      catalog = this.listTags(repository).catch(error => {
+        // A failed page is not a reusable listing. Keep any session backoff
+        // and leave a newer revision's in-flight request intact.
+        if (this.catalogs.get(repository) === catalog) this.catalogs.delete(repository);
+        throw error;
+      });
       this.catalogs.set(repository, catalog);
     }
     return catalog;
