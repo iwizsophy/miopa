@@ -35,7 +35,15 @@ async function verify(expected: number, argv = args) {
   expect(result.lines).toHaveLength(1);
   const report = JSON.parse(result.lines[0]);
   expect(report.exitCode).toBe(expected);
-  if (expected === 2) expect(report.error).toEqual(expect.any(String));
+  if (expected === 2) expect(report).toMatchObject({
+    error: expect.any(String), reasonCode: expect.any(String), suggestions: expect.arrayContaining([expect.any(String)])
+  });
+  for (const item of report.packages ?? []) {
+    if (item.status === "FAIL") expect(item).toMatchObject({
+      reasonCode: expect.any(String), suggestions: expect.arrayContaining([expect.any(String)])
+    });
+    else expect(item).not.toHaveProperty("suggestions");
+  }
   if (expected === 1) expect(report.packages).toContainEqual(expect.objectContaining({ status: "FAIL" }));
   return report;
 }
@@ -100,6 +108,10 @@ describe("miopa release verify", () => {
     await verify(2, ["verify", "missing", ...args.slice(2)]);
     await verify(2);
     await pack();
+    const sidecar = await verify(2, ["verify", "dist/" + filename + ".metadata.json", ...args.slice(2)]);
+    expect(sidecar.reasonCode).toBe("RELEASE_INPUT_INVALID");
+    await policy({});
+    expect((await verify(2)).reasonCode).toBe("POLICY_FILE_INVALID");
     await policy({ [name]: { ...rule, repository: "invalid" } });
     await verify(2);
   });
@@ -219,4 +231,14 @@ describe("miopa release verify", () => {
     await pack("widget-copy.tgz");
     await verify(1);
   });
+});
+
+it("explains command and policy input errors without echoing arguments in text", async () => {
+  const invalid = await runReleaseVerify(["other", "private-path"], root);
+  expect(invalid.exitCode).toBe(2);
+  expect(invalid.lines.join("\n")).toContain("INVALID_OPTIONS");
+  expect(invalid.lines.join("\n")).not.toContain("private-path");
+  await writeFile(path.join(root, "policy.json"), "");
+  const result = await runReleaseVerify(args, root);
+  expect(result.lines.join("\n")).toContain("POLICY_FILE_INVALID");
 });

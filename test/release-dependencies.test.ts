@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -35,11 +36,44 @@ async function pack(fields: object, name = parent) {
   return runGenerateMetadata([file], root);
 }
 
-function listings(tags = [old], assets = [asset]) {
+type Published = {
+  tag: typeof old; assets: (typeof asset)[]; bodies: Map<number, Buffer>;
+};
+
+function published(tag = old, assets = [asset], fields: object = {}): Published {
+  const bodies = new Map<number, Buffer>();
+  const files = [...assets];
+  for (const file of assets) {
+    if (!file.name.endsWith(".tgz") || assets.some(a => a.name === file.name + ".metadata.json")) continue;
+    const id = tag.id * 100 + file.id;
+    const name = "@team/" + file.name.split(/[-.]/)[0];
+    const bytes = Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      archive: { name: file.name, size: file.size, sha256: file.digest, integrity: "sha512-" + Buffer.alloc(64).toString("base64") },
+      manifest: { name, version: tag.tag_name.replace(/^v/, ""), ...fields }
+    }));
+    files.push({ id, name: file.name + ".metadata.json", state: "uploaded", size: bytes.length,
+      digest: "sha256:" + createHash("sha256").update(bytes).digest("hex") });
+    bodies.set(id, bytes);
+  }
+  return { tag, assets: files, bodies };
+}
+
+function serve(repos: Record<string, Published[]>) {
   request.mockImplementation(async input => {
-    const url = new URL(String(input));
-    return Response.json(url.pathname.endsWith("/releases") ? tags : assets);
+    const [, , , repo, , id, part] = new URL(String(input)).pathname.split("/");
+    const releases = repos[repo] ?? [];
+    if (!id) return Response.json(releases.map(row => row.tag));
+    if (id !== "assets") return Response.json(releases.find(row => row.tag.id === Number(id))!.assets);
+    const data = releases.find(row => row.bodies.has(Number(part)))?.bodies.get(Number(part));
+    if (!data) throw new Error("Unexpected download");
+    return new Response(new Uint8Array(data));
   });
+}
+
+function listings(tags = [old], assets = [asset]) {
+  const releases = tags.map(tag => published(tag, assets));
+  serve({ lib: releases, ui: releases });
 }
 
 async function verify(code: number, argv = check) {
@@ -72,9 +106,11 @@ afterEach(async () => {
   for (const [input, init] of request.mock.calls) {
     const url = new URL(String(input));
     expect(url.origin).toBe("https://api.github.com");
-    expect(url.pathname).toMatch(/^\/repos\/team\/(ui|lib)\/releases(\/\d+\/assets)?$/);
+    expect(url.pathname).toMatch(/^\/repos\/team\/(ui|lib|common)\/releases(\/\d+\/assets|\/assets\/\d+)?$/);
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + secret);
-    expect(new Headers(init?.headers).get("accept")).toBe("application/vnd.github+json");
+    const download = /\/assets\/(\d+)$/.exec(url.pathname);
+    if (download) expect(Number(download[1])).toBeGreaterThan(100); // Never download a .tgz.
+    expect(new Headers(init?.headers).get("accept")).toBe(download ? "application/octet-stream" : "application/vnd.github+json");
   }
 });
 
@@ -111,7 +147,8 @@ describe("miopa release verify --check-dependencies", () => {
       expect(rows).toContainEqual(expect.objectContaining({ parent, name, kind, optional: false, status: "PASS", version: "1.2.0" }));
     }
     expect(request.mock.calls.map(([input]) => new URL(String(input)).pathname))
-      .toEqual(["/repos/team/lib/releases", "/repos/team/lib/releases/1/assets"]);
+      .toEqual(["/repos/team/lib/releases", "/repos/team/lib/releases/1/assets",
+        "/repos/team/lib/releases/assets/110", "/repos/team/lib/releases/assets/111"]);
   });
 
   it("requires the whole release for a dependency check when one tag covers multiple packages", async () => {
@@ -138,12 +175,11 @@ describe("miopa release verify --check-dependencies", () => {
     const existing = { ...old, tag_name: "v" + version };
     const alternate = { ...recent, tag_name: version };
     listings([existing]);
-    expect((await verify(0)).dependencies).toMatchObject([{ name: core, status: "PASS", version }]);
+    expect((await verify(1)).packages).toContainEqual(expect.objectContaining({ reasonCode: "RELEASE_TAG_CONFLICT" }));
     listings([alternate]);
     expect((await verify(1)).dependencies).toMatchObject([{ name: core, status: "FAIL" }]);
     listings([existing, alternate]);
-    expect((await verify(1)).dependencies).toMatchObject([{ name: core, status: "FAIL" }]);
-    expect(request.mock.calls.every(([url]) => String(url).includes("/releases?"))).toBe(true);
+    expect((await verify(1)).packages).toContainEqual(expect.objectContaining({ reasonCode: "RELEASE_TAG_CONFLICT" }));
   });
 
   it("checks tags but needs no remote assets for a verified on-demand sibling", async () => {
@@ -172,11 +208,7 @@ describe("miopa release verify --check-dependencies", () => {
     await pack({ dependencies: { [core]: "1.5.0" } });
     listings([recent, old, { ...old, id: 3, tag_name: "1.2.0" }]);
     expect((await verify(1)).dependencies).toMatchObject([{ name: core, status: "FAIL" }]);
-    request.mockImplementation(async input => {
-      const pathname = new URL(String(input)).pathname;
-      if (pathname.endsWith("/releases")) return Response.json([recent, old]);
-      return Response.json(pathname.endsWith("/1/assets") ? [{ ...asset, size: 0 }] : [asset]);
-    });
+    serve({ lib: [published(recent), published(old, [{ ...asset, size: 0 }])] });
     expect((await verify(1)).dependencies).toMatchObject([{ name: core, status: "FAIL" }]);
     // On demand, the unrelated damaged release cannot invalidate the requested version.
     await policy({ [core]: { ...coreRule, onDemand: true, keepVersions: ["1.2.0"] } });
@@ -222,6 +254,31 @@ describe("miopa release verify --check-dependencies", () => {
     for (const kind of ["optionalDependencies", "peerDependencies"]) {
       expect(rows).toContainEqual(expect.objectContaining({ kind, name: core, optional: true, status: "WARN" }));
     }
+  });
+
+  it("gives advice specific to reserved aliases", async () => {
+    await pack({ dependencies: { [core]: "npm:public@1" } });
+    expect((await verify(1)).dependencies[0].suggestions.join(" ")).toContain("unassigned alias");
+  });
+
+  it("suggests selecting a matching version for a range", async () => {
+    await pack({ dependencies: { [core]: "~1.2" } });
+    listings([old, recent]);
+    const row = (await verify(1)).dependencies[0];
+    expect(row.reasonCode).toBe("GITHUB_NOT_SELECTED");
+    expect(row.suggestions.join(" ")).toContain("matching version");
+  });
+
+  it.each([null, [], { peer: [] }, { peer: { optional: "true" } }])(
+    "rejects invalid peer metadata when packing a release (%j)", async peerDependenciesMeta => {
+      await expect(pack({ peerDependenciesMeta })).rejects.toThrow("Invalid peerDependenciesMeta");
+    }
+  );
+
+  it("rejects a malformed optional peer flag in an indirect dependency", async () => {
+    await pack({ dependencies: { [core]: "*" } });
+    serve({ lib: [published(old, [asset], { peerDependenciesMeta: { other: { optional: "false" } } })] });
+    expect((await verify(1)).dependencies[0]).toMatchObject({ reasonCode: "GITHUB_METADATA_INVALID" });
   });
 
   it("requires peers unless explicitly marked optional", async () => {
@@ -298,5 +355,182 @@ describe("miopa release verify --check-dependencies", () => {
     expect(text).toContain(core);
     expect(text).toContain("ERROR");
     expect(text).not.toContain(secret);
+  });
+});
+
+describe("release dependency closure", () => {
+  const common = "@team/common";
+  const commonRule = { repository: "team/common", assetPattern: "common-*.tgz", versionRange: "*" };
+  const commonAsset = { ...asset, name: "common-1.2.0.tgz" };
+  const needsCommon = { dependencies: { [common]: "^1" } };
+
+  beforeEach(async () => policy({ [core]: coreRule, [common]: commonRule }));
+
+  it("detects missing indirect packages and confirms a complete graph with metadata only", async () => {
+    await pack({ dependencies: { [core]: "^1" } });
+    const lib = [published(old, [asset], needsCommon)];
+    serve({ lib });
+    expect((await verify(1)).dependencies).toContainEqual(expect.objectContaining({ parent: core, name: common, status: "FAIL" }));
+    serve({ lib, common: [published(old, [commonAsset])] });
+    expect((await verify(0)).dependencies).toMatchObject([{ name: core, status: "PASS" }, { name: common, status: "PASS" }]);
+  });
+
+  it("follows verified local siblings and terminates cycles without hiding other edges", async () => {
+    await policy({ [core]: together, [common]: commonRule });
+    await pack({ dependencies: { [core]: "^2" } });
+    await pack({ dependencies: { [parent]: "^2", [common]: "^1" } }, core);
+    serve({ ui: [] });
+    const rows = (await verify(1)).dependencies;
+    expect(rows).toContainEqual(expect.objectContaining({ name: common, status: "FAIL" }));
+    expect(rows.some((row: { cycle?: boolean }) => row.cycle)).toBe(true);
+    expect(rows.length).toBeLessThan(9);
+  });
+
+  it("reuses the same remote metadata on independent required and optional paths", async () => {
+    await pack({ dependencies: { oldcore: "npm:" + core + "@1" }, optionalDependencies: { [core]: "1" } });
+    serve({ lib: [published(old, [asset], needsCommon)] });
+    const rows = (await verify(1)).dependencies;
+    expect(rows.filter((row: { name: string }) => row.name === common)).toMatchObject([
+      { status: "FAIL", optional: false, dependencyPath: [{ name: parent }, { alias: "oldcore", kind: "dependencies" }, { name: common }] },
+      { status: "WARN", optional: true, dependencyPath: [{ name: parent }, { kind: "optionalDependencies", optional: true }, { name: common }] }
+    ]);
+    expect(request.mock.calls.filter(([url]) => String(url).includes("/assets/110"))).toHaveLength(1);
+  });
+
+  it("honors optional peers, aliases and internal-only assignments within metadata", async () => {
+    await policy({ [core]: coreRule, [common]: commonRule }, { "assigned": "local" });
+    await pack({ dependencies: { [core]: "1" } });
+    serve({ lib: [published(old, [asset], {
+      dependencies: { external: "*", assigned: "^1" }, devDependencies: { [parent]: "1" },
+      peerDependencies: { legacy: "npm:" + common + "@^1" }, peerDependenciesMeta: { legacy: { optional: true } }
+    })] });
+    const rows = (await verify(1)).dependencies;
+    expect(rows).toMatchObject([{ name: core }, { name: "assigned", status: "REVIEW" },
+      { name: common, alias: "legacy", optional: true, status: "WARN" }]);
+  });
+
+  it("requires review if the sidecar is absent, even on startup-only sources", async () => {
+    await pack({ dependencies: { [core]: "1" } });
+    serve({ lib: [{ tag: old, assets: [asset], bodies: new Map() }] });
+    expect((await verify(1)).dependencies).toMatchObject([{ status: "REVIEW", version: "1.2.0" }]);
+  });
+
+  it("rejects unverifiable sidecars and distinguishes network failure", async () => {
+    await pack({ dependencies: { [core]: "1" } });
+    const bad = published(old, [asset], { version: "9.0.0" });
+    serve({ lib: [bad] });
+    expect((await verify(1)).dependencies).toMatchObject([{ status: "FAIL" }]);
+    bad.bodies.set(110, Buffer.from("different"));
+    expect((await verify(1)).dependencies).toMatchObject([{ status: "FAIL" }]);
+    bad.bodies.clear();
+    expect((await verify(2)).dependencies).toMatchObject([{ status: "ERROR" }]);
+  });
+
+  it("requires review when only one of several visible versions has a viable dependency tree", async () => {
+    await policy({ [core]: { ...coreRule, onDemand: true }, [common]: commonRule });
+    await pack({ dependencies: { [core]: "1" } });
+    serve({ lib: [published(recent), published(old, [asset], needsCommon)] });
+    const rows = (await verify(1)).dependencies;
+    expect(rows).toContainEqual(expect.objectContaining({ name: core, version: "1.2.0", status: "REVIEW" }));
+    expect(rows).toContainEqual(expect.objectContaining({ name: core, version: "1.5.0", status: "PASS" }));
+    expect(rows.some((row: { status: string }) => row.status === "FAIL")).toBe(false);
+    expect(rows.find((row: { version: string }) => row.version === "1.2.0").suggestions.join(" ")).toContain("candidate");
+  });
+
+  it("reports resolved paths, missing ranges and actionable advice in both formats", async () => {
+    await pack({ dependencies: { legacy: "npm:" + core + "@1" } });
+    serve({ lib: [published(old, [asset], needsCommon)] });
+    const rows = (await verify(1)).dependencies;
+    expect(rows).toMatchObject([
+      { reasonCode: "DEPENDENCY_FAILED", alias: "legacy", dependencyPath: [{ name: parent, version: "2.0.0" }, { name: core, version: "1.2.0", alias: "legacy" }] },
+      { reasonCode: "GITHUB_RELEASE_MISSING", dependencyPath: [{ name: parent, version: "2.0.0" }, { name: core, version: "1.2.0", alias: "legacy" }, { name: common, range: "^1" }],
+        suggestions: [expect.any(String)] }
+    ]);
+    const text = (await runReleaseVerify(check, root)).lines.join("\n");
+    expect(text).toContain("@team/ui@2.0.0 -> @team/core@1.2.0 (alias legacy) -> @team/common@^1");
+    expect(text).toContain(rows[1].reasonCode);
+    expect(text).toContain(rows[1].suggestions[0]);
+    expect(text).not.toContain(secret);
+    serve({ lib: [published(old, [asset], { dependencies: { [common]: "https://" + secret + "@example.test/" } })] });
+    expect((await verify(1)).dependencies[1]).toMatchObject({ reasonCode: "DEPENDENCY_SPEC_INVALID" });
+    expect((await runReleaseVerify(check, root)).lines.join("\n")).not.toContain(secret);
+  });
+
+  it.each([
+    [401, "GITHUB_ACCESS_DENIED"], [429, "GITHUB_RATE_LIMIT"], [503, "GITHUB_UNAVAILABLE"]
+  ] as const)("preserves a safe error and retry advice on GitHub %s", async (status, reasonCode) => {
+    await pack({ optionalDependencies: { [core]: "*" } });
+    request.mockImplementation(async () => new Response(secret, { status }));
+    expect((await verify(2)).dependencies).toMatchObject([{ status: "ERROR", reasonCode, suggestions: [expect.any(String)] }]);
+  });
+
+  it("reports a vanished metadata file only when a fresh probe establishes read access", async () => {
+    await pack({ dependencies: { [core]: "^1" } });
+    const release = published();
+    for (const [status, expected] of [[200, 1], [404, 2]] as const) {
+      request.mockResolvedValueOnce(Response.json([old])).mockResolvedValueOnce(Response.json(release.assets))
+        .mockResolvedValueOnce(new Response(null, { status: 404 }))
+        .mockResolvedValueOnce(Response.json([old], { status }));
+      const row = (await verify(expected)).dependencies[0];
+      expect(row.reasonCode).toBe(status === 200 ? "GITHUB_METADATA_MISSING" : "GITHUB_ACCESS_DENIED");
+    }
+  });
+
+  it("prints a terminating cycle and still checks a different version of the same package", async () => {
+    await policy({ [core]: { ...coreRule, onDemand: true } });
+    await pack({ dependencies: { [core]: "1.5.0" } });
+    serve({ lib: [published(recent, [asset], { dependencies: { [core]: "1.2.0" } }),
+      published(old, [asset], { dependencies: { [core]: "1.5.0" } })] });
+    const rows = (await verify(0)).dependencies;
+    expect(rows).toHaveLength(3);
+    expect(rows[2]).toMatchObject({ cycle: true, dependencyPath: [
+      { name: parent, version }, { name: core, version: "1.5.0" }, { name: core, version: "1.2.0" }, { name: core, version: "1.5.0" }
+    ] });
+    expect((await runReleaseVerify(check, root)).lines.join("\n")).toContain("(cycle)");
+  });
+
+  it("stops a deep traversal with an error instead of granting a partial pass", async () => {
+    await policy({ [core]: { ...coreRule, onDemand: true } });
+    await pack({ dependencies: { [core]: ">=1" }, peerDependencies: { [core]: "^1" } });
+    serve({ lib: Array.from({ length: 65 }, (_, i) => published({ ...old, id: i + 1, tag_name: "v1.0." + i },
+      [asset], { dependencies: { [core]: "1.0." + (i - 1) } })) });
+    const result = await verify(2);
+    expect(result.dependencies.at(-1)).toMatchObject({ status: "ERROR", reasonCode: "DEPENDENCY_LIMIT" });
+    expect(result.dependencies).toHaveLength(65);
+  });
+
+  it("counts paths separately even when they reuse the same releases and stops within a range", async () => {
+    await policy({ [core]: { ...coreRule, onDemand: true } });
+    const dependencies = Object.fromEntries(Array.from({ length: 111 }, (_, i) => ["alias" + i, "npm:" + core + "@*"]));
+    await pack({ dependencies });
+    // 109 full ranges plus 81 candidates from the next one reach 10,000.
+    serve({ lib: Array.from({ length: 91 }, (_, i) => published({ ...old, id: i + 1, tag_name: "v1.0." + i })) });
+    const rows = (await verify(2)).dependencies;
+    expect(rows).toHaveLength(10_001);
+    expect(rows.at(-2)).toMatchObject({ alias: "alias109", status: "PASS" });
+    expect(rows.at(-1)).toMatchObject({ alias: "alias109", status: "ERROR", reasonCode: "DEPENDENCY_LIMIT" });
+    expect(request.mock.calls.filter(([url]) => String(url).includes("/releases/assets/"))).toHaveLength(91);
+  });
+
+  it("allows exactly 32 MiB of verified metadata but never requests the next body", async () => {
+    await policy({ [core]: { ...coreRule, onDemand: true } });
+    await pack({ optionalDependencies: { [core]: "*" } });
+    const releases = Array.from({ length: 34 }, (_, i) => {
+      const release = published({ ...old, id: i + 1, tag_name: "v1.0." + i });
+      const metadata = release.assets[1];
+      // Pad valid JSON without changing the dependency manifest.
+      const bytes = Buffer.alloc(1024 * 1024, 0x20);
+      release.bodies.get(metadata.id)!.copy(bytes);
+      metadata.size = bytes.length;
+      metadata.digest = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+      release.bodies.set(metadata.id, bytes);
+      return release;
+    });
+    serve({ lib: releases });
+    const rows = (await verify(2)).dependencies;
+    expect(rows).toHaveLength(33);
+    expect(rows.slice(0, 32).every((row: { status: string }) => row.status === "PASS")).toBe(true);
+    expect(rows.at(-1)).toMatchObject({ status: "ERROR", reasonCode: "DEPENDENCY_LIMIT" });
+    expect(request.mock.calls.filter(([url]) => String(url).includes("/releases/assets/"))).toHaveLength(32);
   });
 });

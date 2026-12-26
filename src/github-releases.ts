@@ -160,11 +160,13 @@ export class GitHubReleases {
   private readonly assetLists = new Map<string, Promise<ReleaseAsset[]>>();
   readonly credential: string;
 
-  constructor(private readonly token?: string, private readonly session = new GitHubSession()) {
+  constructor(private readonly token?: string, private readonly session = new GitHubSession(),
+    private readonly beforeRequest?: () => void) {
     this.credential = createHash("sha256").update(token ?? "").digest("hex");
   }
 
   private async request(url: URL, accept: string, etag?: string): Promise<Response> {
+    this.beforeRequest?.();
     const headers: Record<string, string> = { accept, "user-agent": "miopa" };
     if (url.origin === api) this.session.checkRateLimit(this.credential);
     if (url.origin === api && this.token) {
@@ -210,7 +212,7 @@ export class GitHubReleases {
   }
 
   private async reject(repository: string, response: Response, action: string,
-    missing?: MissingReleaseArchive, fromApi = true): Promise<never> {
+    missing?: Error, fromApi = true): Promise<never> {
     const { status } = response;
     let { kind, rateLimited } = await this.classify(response, fromApi);
     let unresolvedProbe = false;
@@ -346,7 +348,9 @@ export class GitHubReleases {
     }
   }
 
-  async download(repository: string, asset: ReleaseAsset & { digest: string }): Promise<Buffer> {
+  // The caller may distinguish a vanished sidecar from a missing archive.
+  // Only a successful read-access probe after an API 404/410 can establish that.
+  async download(repository: string, asset: ReleaseAsset & { digest: string }, missingMetadata?: Error): Promise<Buffer> {
     let url = new URL("/repos/" + repository + "/releases/assets/" + asset.id, api);
     for (let redirects = 0; redirects <= 5; redirects++) {
       const response = await this.request(url, "application/octet-stream");
@@ -370,7 +374,7 @@ export class GitHubReleases {
       const location = response.headers.get("location");
       if (![301, 302, 303, 307, 308].includes(response.status) || !location || !URL.canParse(location, url)) {
         const missing = /\.tgz$/i.test(asset.name)
-          ? new MissingReleaseArchive("GitHub release archive returned HTTP " + response.status, asset.id) : undefined;
+          ? new MissingReleaseArchive("GitHub release archive returned HTTP " + response.status, asset.id) : missingMetadata;
         return this.reject(repository, response, "GitHub asset download", missing, url.origin === api);
       }
       await discard(response);
