@@ -7,6 +7,7 @@ import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runCheck } from "../src/check";
+import * as osv from "../src/osv-store";
 import * as client from "../src/doctor-client";
 
 const gate = "http://127.0.0.1:4873/";
@@ -24,7 +25,7 @@ const lock = (integrity?: string, resolved?: string) =>
   save("package-lock.json", { lockfileVersion: 3, packages: { "node_modules/widget": { version, integrity, resolved } } });
 const sri = (algorithm: string, bytes = archive) => algorithm + "-" + createHash(algorithm).update(bytes).digest("base64");
 let root: string;
-let archive: Buffer;
+let archive: Buffer<ArrayBuffer>;
 
 async function pack(packageName: string, packageVersion: string) {
   await save("package/package.json", { name: packageName, version: packageVersion });
@@ -120,6 +121,27 @@ describe("miopa check --verify-archives", () => {
     respond(metadata({ integrity: sri("sha512") }));
     expect((await verify("PASS")).source).toBe("registry");
     expect(urls()).toEqual([listing, tarball]);
+  });
+
+  it("keeps the OSV warning and the archive result visible together", async () => {
+    await config({ security: { malware: { enabled: true, action: "warn" } } });
+    const close = vi.fn();
+    vi.spyOn(osv, "openOsvReader").mockResolvedValue({
+      find: () => "MAL-2026-1234", findAll: () => ["MAL-2026-1234"], close, history: () => [],
+      lastCheck: Date.now, requireCurrent: () => {}
+    });
+    respond(metadata({ integrity: sri("sha512") }));
+    const report = await check(0, "--verify-archives");
+    expect(report.packages).toMatchObject([{
+      status: "WARN", reasonCode: "OSV_MALWARE", suggestions: [expect.stringContaining("OSV")],
+      reason: expect.stringMatching(/archive verified.*MAL-2026-1234/), checks: { Integrity: "PASS archive verified" }
+    }]);
+    respond(metadata({ integrity: sri("sha512", Buffer.from("wrong")) }));
+    expect(await verify("BLOCK")).toMatchObject({
+      reasonCode: "INTEGRITY_MISMATCH", reason: expect.stringContaining("MAL-2026-1234"),
+      suggestions: [expect.stringContaining("OSV"), expect.stringContaining("trusted archive")]
+    });
+    expect(close).toHaveBeenCalledTimes(2);
   });
 
   it("accepts any one of the lock, metadata or approved pin when that is the only available digest", async () => {
@@ -254,7 +276,7 @@ describe("miopa check --verify-archives", () => {
   it("shares the publication time lookup and skips the tarball while the waiting period applies", async () => {
     await config({ security: { releaseAge: { minimumDays: 3 } } });
     fetcher.mockResolvedValueOnce(metadata({ integrity: sri("sha512") }, new Date().toISOString()));
-    expect((await verify("BLOCK")).checks.ReleaseAge).toContain("BLOCK");
+    expect(await verify("BLOCK")).toMatchObject({ reasonCode: "RELEASE_TOO_NEW", checks: { ReleaseAge: expect.stringContaining("BLOCK") } });
     expect(urls()).toEqual([listing]);
     respond(metadata({ integrity: sri("sha512") }));
     expect((await verify("PASS")).checks.ReleaseAge).toBe("PASS");
@@ -276,10 +298,11 @@ describe("miopa check --verify-archives", () => {
   it("distinguishes missing and inaccessible metadata or archives from service failures", async () => {
     for (const [code, status] of [[404, "MISSING"], [410, "MISSING"], [401, "BLOCK"], [403, "BLOCK"], [503, "ERROR"]] as const) {
       fetcher.mockClear().mockResolvedValueOnce(new Response("SECRET", { status: code }));
-      await verify(status);
+      const reasonCode = status === "MISSING" ? "REGISTRY_MISSING" : status === "BLOCK" ? "REGISTRY_ACCESS_DENIED" : "REGISTRY_UNAVAILABLE";
+      expect((await verify(status)).reasonCode).toBe(reasonCode);
       expect(urls()).toEqual([listing]);
       respond(metadata({ integrity: sri("sha512") }), new Response("SECRET", { status: code }));
-      await verify(status);
+      expect((await verify(status)).reasonCode).toBe(reasonCode);
       expect(urls()).toEqual([listing, tarball]);
     }
   });

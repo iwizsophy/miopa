@@ -41,8 +41,11 @@ function listing(tags = [tag], assets = [asset()], bodies?: Map<number, Buffer |
     const pathname = new URL(String(url)).pathname;
     if (pathname === "/repos/acme/dist/releases") return Response.json(tags);
     if (pathname === "/repos/acme/dist/releases/1/assets") return Response.json(assets);
+    if (pathname === "/repos/acme/dist/releases/2/assets" && tags.includes(newer)) {
+      return Response.json([{ ...asset(), id: 10, name: "tool-1.1.0.tgz" }]);
+    }
     const body = bodies?.get(Number(pathname.split("/").at(-1)));
-    if (body !== undefined) return typeof body === "number" ? new Response(token, { status: body }) : new Response(body);
+    if (body !== undefined) return typeof body === "number" ? new Response(token, { status: body }) : new Response(new Uint8Array(body));
     return new Response(null, { status: 404 });
   });
 }
@@ -171,7 +174,9 @@ describe("GitHub preflight", () => {
   it("applies startup selection and retention independently of on-demand access", async () => {
     listing([tag, newer]);
     const startup = { ...policy, onDemand: false };
-    expect((await online.inspect(startup, version)).status).toBe("MISSING");
+    const unavailable = await online.inspect(startup, version);
+    expect(unavailable).toMatchObject({ status: "MISSING", reasonCode: "GITHUB_NOT_RETAINED" });
+    expect(JSON.stringify(unavailable)).not.toMatch(/keepVersions|onDemand/);
     expect((await online.inspect({ ...startup, versionRange: "2.x", keepVersions: ["1.x"] }, version)).status).toBe("REMOTE");
     const cache = await seed();
     expect((await online.inspect(startup, version)).status).toBe("PASS");
@@ -179,6 +184,145 @@ describe("GitHub preflight", () => {
     cache.prepare("INSERT INTO archives VALUES (?, ?, ?, ?)").run(key, "1.1.0", sha256(bytes), bytes);
     expect((await offline.inspect({ ...policy, keepLatest: 1 }, version)).status).toBe("MISSING");
     expect((await online.inspect({ ...policy, keepLatest: 1 }, version)).status).toBe("REMOTE");
+  });
+
+  it("compares first startup with a retained version without trusting keepLatest as a download count", async () => {
+    const cache = await seed();
+    const before = cache.prepare("SELECT * FROM release_checks").all();
+    listing([tag, newer]);
+    const startup = { ...policy, onDemand: false, keepLatest: 3 };
+    const fresh = new GitHubCheck(options, true, false, true);
+    try {
+      expect(await fresh.inspect(startup, version, sri("sha512"))).toMatchObject({
+        status: "MISSING", currentStatus: "PASS", reasonCode: "GITHUB_NOT_SELECTED", reason: expect.stringContaining("startup")
+      });
+      expect(await fresh.inspect(policy, version)).toMatchObject({ status: "REMOTE", currentStatus: "PASS" });
+      expect(await fresh.inspect({ ...startup, keepLatest: 1 }, version)).toMatchObject({
+        status: "MISSING", currentStatus: "MISSING"
+      });
+      expect(await fresh.inspect(startup, version, "sha512-wrong")).toMatchObject({ status: "BLOCK" });
+      expect(cache.prepare("SELECT * FROM release_checks").all()).toEqual(before);
+      expect(cache.prepare("SELECT bytes FROM archives").get()?.bytes).toEqual(new Uint8Array(bytes));
+    } finally { fresh.close(); }
+  });
+
+  it("keeps release history and refuses replacements after eviction even in an empty-cache simulation", async () => {
+    const cache = await seed();
+    cache.prepare("UPDATE archives SET bytes = NULL").run();
+    const fresh = new GitHubCheck(options, true, false, true);
+    try {
+      listing([tag], [{ ...asset(), digest: sha256(Buffer.from("changed")) }]);
+      expect(await fresh.inspect(policy, version)).toMatchObject({
+        status: "BLOCK", reasonCode: "GITHUB_INTEGRITY_MISMATCH", reason: expect.stringMatching(/recorded digest/)
+      });
+      expect((await fresh.inspect(policy, "2.0.0")).status).toBe("BLOCK");
+      expect(cache.prepare("SELECT digest, bytes FROM archives").get()).toMatchObject({ digest: sha256(bytes), bytes: null });
+    } finally { fresh.close(); }
+  });
+
+  it.each(["available", "omitted", "ambiguous", "denied", "unreachable"] as const)(
+    "checks the complete startup-only selection for a retained range when the newest release is %s", async condition => {
+      const fresh = new GitHubCheck(options, true, false, true);
+      const startup = { ...policy, onDemand: false, keepVersions: ["1.0.x"] };
+      const latest = { ...asset(), id: 101, name: "tool-1.1.0.tgz" };
+      request.mockImplementation(async url => {
+        const p = new URL(String(url)).pathname;
+        if (p.endsWith("/releases")) return Response.json(condition === "ambiguous"
+          ? [tag, newer, { ...newer, id: 42, tag_name: "1.1.0" }] : [tag, newer]);
+        if (p.endsWith("/1/assets")) return Response.json([asset()]);
+        if (p.endsWith("/2/assets")) {
+          if (condition === "denied" || condition === "unreachable") {
+            return new Response(token, { status: condition === "denied" ? 401 : 503 });
+          }
+          return Response.json(condition === "omitted" ? [] : [latest]);
+        }
+        throw new Error("Unexpected lookup");
+      });
+      try {
+        const result = await fresh.inspect(startup, version);
+        expect(result.status).toBe(({ available: "REMOTE", omitted: "MISSING", ambiguous: "BLOCK",
+          denied: "BLOCK", unreachable: "ERROR" })[condition]);
+        expect(result.reason).not.toContain(token);
+        await expect(stat(path.join(root, "cache"))).rejects.toMatchObject({ code: "ENOENT" });
+      } finally { fresh.close(); }
+    });
+
+  it.each(["missing", "denied", "offline"] as const)(
+    "keeps a verified current result only for version-specific failures when a startup sibling is %s", async kind => {
+      await seed();
+      const fresh = new GitHubCheck(options, true, false, true);
+      const startup = { ...policy, onDemand: false, keepVersions: [version] };
+      request.mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path.endsWith("/releases")) return Response.json([tag, newer]);
+        if (path.endsWith("/1/assets")) return Response.json([asset()]);
+        if (path.endsWith("/2/assets")) return kind === "missing" ? Response.json([])
+          : new Response(token, { status: kind === "denied" ? 403 : 503 });
+        throw new Error("Unexpected lookup");
+      });
+      try {
+        const result = await fresh.inspect(startup, version);
+        expect(result).toMatchObject({
+          status: ({ missing: "MISSING", denied: "BLOCK", offline: "ERROR" })[kind],
+          currentStatus: ({ missing: "PASS", denied: "BLOCK", offline: "ERROR" })[kind],
+          reason: expect.stringContaining("1.1.0")
+        });
+        expect(JSON.stringify(result)).not.toContain(token);
+      } finally { fresh.close(); }
+    });
+
+  it("distinguishes an ambiguous startup sibling from a network error during a normal online check", async () => {
+    listing([tag, newer, { ...newer, id: 3, tag_name: "1.1.0" }]);
+    const result = await online.inspect({ ...policy, onDemand: false, keepVersions: [version] }, version);
+    expect(result).toMatchObject({
+      status: "BLOCK", reasonCode: "GITHUB_RELEASE_AMBIGUOUS", reason: expect.stringContaining("1.1.0")
+    });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("reuses the startup listings without reusing the integrity verdict for another lock", async () => {
+    const cache = await seed();
+    const fresh = new GitHubCheck(options, true, false, true);
+    const startup = { ...policy, onDemand: false, keepVersions: [version] };
+    listing([tag, newer]);
+    try {
+      const invalid = "sha512-" + createHash("sha512").update("wrong").digest("base64");
+      const [valid, conflict] = await Promise.all([
+        fresh.inspect(startup, version, sri("sha512")), fresh.inspect(startup, version, invalid)
+      ]);
+      expect(valid).toMatchObject({ status: "REMOTE", currentStatus: "PASS" });
+      expect(conflict).toMatchObject({ status: "BLOCK", reasonCode: "GITHUB_INTEGRITY_MISMATCH" });
+      cache.prepare("UPDATE archives SET bytes = ?").run(Buffer.from("corrupt"));
+      expect(await fresh.inspect(startup, version)).toMatchObject({
+        status: "BLOCK", currentStatus: "BLOCK", reasonCode: "GITHUB_INTEGRITY_MISMATCH",
+        reason: expect.stringMatching(/cached archive/i)
+      });
+      expect(request).toHaveBeenCalledTimes(3);
+    } finally { fresh.close(); }
+  });
+
+  it("does not suggest changing selection if the retained bytes disprove the lock digest", async () => {
+    await seed();
+    listing([tag, newer]);
+    const fresh = new GitHubCheck(options, true, false, true);
+    try {
+      const other = "sha512-" + createHash("sha512").update("other").digest("base64");
+      const result = await fresh.inspect({ ...policy, onDemand: false }, version, other);
+      expect(result).toMatchObject({
+        status: "BLOCK", currentStatus: "BLOCK", reasonCode: "GITHUB_INTEGRITY_MISMATCH", reason: expect.stringMatching(/lockfile/i)
+      });
+      expect(JSON.stringify(result)).not.toMatch(/keepVersions|onDemand/);
+    } finally { fresh.close(); }
+  });
+
+  it("allows explicit startup pins outside the normal range and checks listing evidence before suggesting a pin", async () => {
+    listing([tag]);
+    const fresh = new GitHubCheck(options, true, false, true);
+    try {
+      expect(await fresh.inspect({ ...policy, onDemand: false, versionRange: "2.x", keepVersions: [version] }, version))
+        .toMatchObject({ status: "REMOTE", currentStatus: "REMOTE" });
+      expect((await fresh.inspect(policy, version, "sha256-invalid")).status).toBe("BLOCK");
+    } finally { fresh.close(); }
   });
 
   it("ignores a withdrawn newer tag when estimating startup retention without changing the cache", async () => {
@@ -196,7 +340,8 @@ describe("GitHub preflight", () => {
     const cache = await seed();
     if (kind === "stale listing") cache.prepare("INSERT INTO missing_archives VALUES (?, ?, ?)").run(key, version, asset().id);
     listing(kind === "deleted release" ? [] : [tag], kind === "deleted archive" ? [] : [asset()]);
-    expect((await online.inspect(policy, version)).status).toBe("MISSING");
+    expect(await online.inspect(policy, version)).toMatchObject({ status: "MISSING",
+      reasonCode: kind === "deleted release" ? "GITHUB_RELEASE_MISSING" : "GITHUB_ARCHIVE_MISSING" });
     expect((await offline.inspect(policy, version)).status).toBe("PASS");
   });
 
@@ -209,22 +354,59 @@ describe("GitHub preflight", () => {
     if (kind === "metadata") cache.prepare("INSERT INTO metadata_mismatches VALUES (?, ?, ?, ?)")
       .run(key, version, body.digest, metadata.digest);
     listing(kind === "duplicate tag" ? [tag, { ...tag, id: 2 }] : [tag], [body, metadata]);
-    expect((await online.inspect(policy, version)).status).toBe("BLOCK");
+    const result = await online.inspect(policy, version);
+    expect(result.status).toBe("BLOCK");
+    if (kind === "metadata") expect(result.reason).toMatch(/metadata/i);
+    if (kind === "size") expect(result.reason).toMatch(/size/i);
   });
 
-  it.each([[401, "BLOCK"], [404, "BLOCK"], [429, "ERROR"], [503, "ERROR"]])("classifies GitHub HTTP %s without secrets",
-    async (code, status) => {
+  it.each([[401, "BLOCK", "GITHUB_ACCESS_DENIED"], [403, "BLOCK", "GITHUB_ACCESS_DENIED"],
+    [404, "BLOCK", "GITHUB_ACCESS_DENIED"], [429, "ERROR", "GITHUB_RATE_LIMIT"], [503, "ERROR", "GITHUB_UNAVAILABLE"]])(
+    "classifies GitHub HTTP %s without secrets", async (code, status, reasonCode) => {
       await seed();
       request.mockImplementation(async () => new Response(token, { status: Number(code) }));
       const result = await online.inspect(policy, version);
-      expect(result.status).toBe(status);
-      expect(result.reason).not.toContain(token);
+      expect(result).toMatchObject({ status, reasonCode, suggestions: [expect.any(String)] });
+      expect(JSON.stringify(result)).not.toContain(token);
     });
+
+  it("distinguishes a secondary API rate limit from denial, and an inconclusive probe from deletion", async () => {
+    request.mockResolvedValueOnce(Response.json({ message: "secondary rate limit" }, { status: 403 }));
+    expect(await online.inspect(policy, version)).toMatchObject({ status: "ERROR", reasonCode: "GITHUB_RATE_LIMIT" });
+    const another = new GitHubCheck(options, true, false, true);
+    request.mockResolvedValueOnce(new Response(token, { status: 404 })).mockResolvedValueOnce(new Response(token, { status: 503 }));
+    try {
+      expect(await another.inspect(policy, version)).toMatchObject({
+        status: "ERROR", reasonCode: "GITHUB_UNCONFIRMED", currentStatus: "ERROR"
+      });
+    } finally { another.close(); }
+  });
+
+  it.each([403, 429])("reports a rate-limited HTTP %s access probe without allowing offline fallback", async status => {
+    const probe = () => request.mockResolvedValueOnce(new Response(token, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ message: "secondary rate limit" }, { status }));
+    probe();
+    await expect(new GitHubReleases(token).tags(policy.repository)).rejects.toMatchObject({
+      kind: "uncertain", unresolvedProbe: true
+    });
+    probe();
+    const result = await online.inspect(policy, version);
+    expect(result).toMatchObject({ status: "ERROR", reasonCode: "GITHUB_RATE_LIMIT", suggestions: [expect.stringContaining("reset")] });
+    expect(JSON.stringify(result)).not.toContain(token);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(["duplicate", "invalid"])("identifies %s assets during a listing-only check", async kind => {
+    listing([tag], kind === "duplicate" ? [asset(), { ...asset(), id: 10 }] : [{ ...asset(), size: 0 }]);
+    const result = await online.inspect(policy, version);
+    expect(result).toMatchObject({ status: "BLOCK", reasonCode: "GITHUB_ASSETS_INVALID" });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
 
   it("does not replace or silently bypass unreadable cache state", async () => {
     await mkdir(releaseCacheFile(options), { recursive: true });
     expect((await online.inspectLocalHistory(policy, version, bytes))?.status).toBe("ERROR");
-    expect((await online.inspect(policy, version)).status).toBe("ERROR");
+    expect(await online.inspect(policy, version)).toMatchObject({ status: "ERROR", reasonCode: "GITHUB_CACHE_INVALID" });
     expect(request).not.toHaveBeenCalled();
   });
 });
@@ -287,6 +469,32 @@ describe("GitHub archive verification", () => {
     expect(await check("--verify-archives")).toMatchObject({ status: "PASS", source: "github" });
     expect(request).toHaveBeenCalledTimes(4);
     await expect(stat(path.join(root, "cache"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("verifies the actual download once for a fresh on-demand check, even if the server retained it", async () => {
+    const cache = await seed();
+    const before = cache.prepare("SELECT * FROM release_checks").all();
+    published(sidecar());
+    const fresh = new GitHubCheck(options, true, true, true);
+    try {
+      expect(await fresh.inspect(policy, version, sri("sha512"))).toMatchObject({
+        status: "PASS", currentStatus: "PASS", reason: expect.stringContaining("Downloaded")
+      });
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(cache.prepare("SELECT * FROM release_checks").all()).toEqual(before);
+    } finally { fresh.close(); }
+  });
+
+  it("does not download a retained version that is unavailable on first startup", async () => {
+    await seed();
+    listing([tag, newer]);
+    const fresh = new GitHubCheck(options, true, true, true);
+    try {
+      expect(await fresh.inspect({ ...policy, onDemand: false }, version)).toMatchObject({
+        status: "MISSING", currentStatus: "PASS"
+      });
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally { fresh.close(); }
   });
 
   it.each([false, true])("verifies the published manifest and actual bytes without creating a cache (onDemand=%s)", async onDemand => {

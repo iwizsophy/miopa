@@ -2,6 +2,13 @@
 
 [日本語](#日本語)
 
+## 0.10.0
+
+- Run `miopa check --fresh-github` before setting up a new machine or CI runner. Miopa checks which locked versions it could fetch with an empty GitHub Releases archive cache. It preserves cached files and offline access deadlines. In JSON, `currentStatus` describes this machine and `status` describes the empty cache. The exit code uses `status`.
+- Check npm and pnpm projects together with `miopa check --projects <path>`. Reuse the project list from `policy diff` or `release impact`. Miopa continues after individual project failures and returns the highest exit code. The JSON `issues` list groups matching findings and names the affected projects.
+- `miopa check` now reports `reasonCode` and `suggestions` for warnings and failures. Earlier warnings remain visible when a later check blocks a package.
+- If your CI distinguishes exit codes, review how it handles `--check-github`. Duplicate matching archives and invalid asset digests now produce `BLOCK` (exit 1) instead of `ERROR` (exit 2). An incomplete check still takes precedence and returns 2.
+
 ## 0.9.0
 
 **Breaking change.** At startup, Miopa reserves every package name it finds in `--local-dir`. In every mode, Miopa skips npm registries for those names, even if a registry offers a higher version.
@@ -100,6 +107,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 0.10.0
+
+- `miopa check --fresh-github` で、新しい端末や CI 環境に GitHub Releases のキャッシュがない場合でも、ロックファイルに記録したバージョンを取得できるか確認できます。Miopa は手元のキャッシュを削除せず、オフラインで利用できる期限も延長しません。JSON の `currentStatus` は現在の端末での判定、`status` はキャッシュが空の端末での判定です。終了コードは `status` に基づきます。
+- `miopa check --projects <path>` で npm と pnpm のプロジェクトをまとめて検査できます。`policy diff` や `release impact` と同じ一覧を使えます。Miopa は一部のプロジェクトで検査に失敗しても残りの検査を続け、各プロジェクトの終了コードのうち最大の値を返します。JSON の `issues` には同じ原因の警告や問題と、該当するプロジェクト名をまとめて出力します。
+- `miopa check` は警告や問題ごとに理由コード（`reasonCode`）と対応案（`suggestions`）を表示します。後続の検査で配信を拒否した場合も、それまでの警告を確認できます。
+- CI で終了コードごとに処理を分けている場合は、`--check-github` の判定を確認してください。条件に合うアーカイブが複数ある場合や添付ファイルの検証値が不正な場合は、判定が `ERROR`（終了コード 2）から `BLOCK`（終了コード 1）に変わりました。ほかに検査を完了できなかった項目があれば、引き続き終了コード 2 が優先されます。
 
 ### 0.9.0
 

@@ -77,7 +77,7 @@ describe("miopa check --policy-file", () => {
 
   it("requires explicit permission to send a newly public name to npm for an age check", async () => {
     await candidate({ security: { releaseAge: { minimumDays: 1 } } });
-    for (const flags of [[], ["--check-github"]]) {
+    for (const flags of [[], ["--check-github"], ["--fresh-github"]]) {
       expect((await json(2, ...preview, ...flags)).packages[0].reason).toMatch(/--check-npm/);
     }
     await json(2, ...preview, "--offline", "--check-npm");
@@ -161,7 +161,7 @@ describe("miopa check --policy-file", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it("uses the candidate and GitHub CLI for an explicit online release check without seeding either cache", async () => {
+  it.each(["--check-github", "--fresh-github"])("uses the candidate and GitHub CLI for %s without seeding either cache", async flag => {
     await config({ sharedPolicy });
     await candidate({ githubReleases });
     vi.stubEnv("GH_TOKEN", undefined);
@@ -171,7 +171,10 @@ describe("miopa check --policy-file", () => {
     fetcher.mockResolvedValueOnce(Response.json([{ id: 9, tag_name: "v1.0.0", draft: false, prerelease: false }]))
       .mockResolvedValueOnce(Response.json([{ id: 10, name: "lib-1.0.0.tgz", size: 100,
         state: "uploaded", digest: "sha256:" + "1".repeat(64) }]));
-    expect((await json(0, ...preview, "--check-github")).packages).toMatchObject([{ source: "github", status: "REMOTE" }]);
+    const result = await json(0, ...preview, flag);
+    expect(result.packages).toMatchObject([{ source: "github", status: "REMOTE" }]);
+    expect(result.simulation).toBe(true);
+    if (flag === "--fresh-github") expect(result.packages[0].currentStatus).toBe("REMOTE");
     expect(gh).toHaveBeenCalledTimes(1);
     expect(gh.mock.calls[0].slice(0, 2)).toEqual(["gh", ["auth", "token", "--hostname", "github.com"]]);
     expect(fetcher.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual([

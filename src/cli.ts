@@ -51,6 +51,14 @@ async function main(): Promise<void> {
       (["start", "policy", "release", "generate-allowlist", "generate-metadata", "refresh", "import", "update-policy", "update-osv", "explain", "scan", "check", "diff"].includes(command) &&
         rest.length === 1 && ["--help", "-h"].includes(rest[0]))) {
     printUsage();
+    if (command === "check") {
+      console.error(`
+  --fresh-github   Compare live GitHub availability with an empty archive cache. Cannot be used offline.
+  --projects       Read a trusted list of project names and lockfile paths relative to the list.
+  --server-dir     Use one Miopa configuration directory for the listed projects.
+  --json           Include reasonCode and suggestions for problems, plus grouped issues with --projects.
+  Example: miopa check --projects ./miopa.projects.json --server-dir ./gate --fresh-github --json`);
+    }
     process.exitCode = 0;
     return;
   }
