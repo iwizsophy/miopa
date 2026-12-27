@@ -185,7 +185,7 @@ export async function readDoctorLock(root: string, manager: Manager) {
       if (![1, 2, 3].includes(Number(lock.lockfileVersion ?? 1))) throw new Error(`Unsupported npm lockfile version in ${file}.`);
       if (Number(lock.lockfileVersion) >= 2 && lock.packages === undefined) throw new Error(`Missing packages in ${file}.`);
       validateMappings(lock, ["packages", "dependencies"], file);
-      return { file, inputs: npmLockInputs(lock, name) };
+      return { file, content: text, inputs: npmLockInputs(lock, name) };
     }
     let lock;
     try { lock = parseYaml(text); }
@@ -195,7 +195,7 @@ export async function readDoctorLock(root: string, manager: Manager) {
     }
     if (!/^(?:5|6|9)(?:\.\d+)?$/.test(String(lock.lockfileVersion))) throw new Error(`Unsupported pnpm lockfile version in ${file}.`);
     validateMappings(lock, ["packages", "importers", "snapshots", "dependencies", "devDependencies", "optionalDependencies"], file);
-    return { file, inputs: pnpmLockInputs(lock, name) };
+    return { file, content: text, inputs: pnpmLockInputs(lock, name) };
   }
   return { file: undefined, inputs: [] as DependencyInput[] };
 }

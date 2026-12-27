@@ -43,6 +43,12 @@ Run `miopa policy retire @team/widget --file miopa.policy.json > next.policy.jso
 - To make a registry exception under a retained local scope, also set an exact registry URL. A workstation-local scope requires the same exact exception locally. Neither owner can release the other's reservation. A scope release leaves independently reserved names protected.
 - `miopa diff` and `miopa policy diff` report `NAME_RESERVATION_LOST` when fresh clients could lose protection and `NAME_UNRESERVED` for a new explicit release, even without a lockfile in the policy review. Review these changes before contacting a registry.
 
+## Workstation onboarding
+
+- `miopa init` previews a loopback configuration in enforce mode, an empty local allowlist and a registry entry at the client workspace root. An explicit `--write` is for new setups only. Never merge existing files or copy credentials into the output. For npm, require a local project root that contains the selected project. Validate the real path before using npm's prefix to select files.
+- `miopa doctor --plan` uses local inputs. It reports the effective registry setting and simulates proposed edits with the same routing checks. It leaves direct references, lockfiles and settings outside the proposed edits visible for manual review.
+- `miopa doctor --setup` is an explicit online check. Check the current shared document in memory, including revision history and name reservations, then reuse it for routing and locked versions. Keep missing lockfiles and an unconfirmed running instance distinct from successful checks. Probe the running instance after inspecting release listings and locked versions so a policy change during those requests is visible. Diagnostics never activate a policy, fill the release cache or start a registry.
+
 ## Set up a shared policy
 
 Start with a protected GitHub repository. Limit who can approve changes, particularly registry destinations and hashes. Save this example as `miopa.policy.json` at the root of its default branch. It reserves a local scope, rejects an example public release and permits a single registry version. Adapt all three controls to your project before use.

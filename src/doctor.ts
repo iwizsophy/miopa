@@ -2,8 +2,12 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { resolveInspectionBase, resolveInspectionOptions } from "./config";
 import { prepareGitHubDiagnosis, diagnoseReleases } from "./doctor-github";
-import { inspectClient, object, requireObject, type Manager } from "./doctor-client";
-import { clientRegistry, httpUrl, lockedUrl, registryUrl } from "./client-routing";
+import { runSetup } from "./doctor-setup";
+import { inspectionError } from "./inspection";
+import { routeFinding, routePlan, planLines, type RouteFinding } from "./doctor-plan";
+import type { EffectiveOptions } from "./policy-document";
+import { ClientRootError, inspectClient, object, requireObject, type Manager, type InspectedClient } from "./doctor-client";
+import { clientRegistry, httpUrl, lockedRoute, registryUrl } from "./client-routing";
 import { manifestInputs, overrideInputs, parseDependencySpec, readDoctorLock, type DependencyInput } from "./doctor-inputs";
 import { localArchiveHash, releasePath } from "./release-archive";
 import { resolveRegistryForPackage } from "./npmrc";
@@ -11,32 +15,96 @@ import { extractTarballPackageName, isRegistryPackageName } from "./package-name
 import { localTarballMarker } from "./local-packages";
 import { hasInvalidArchiveMarker, isWithinRegistry, loadRegistryRouting, matchPackageSelector, matchPackageSource, registryTarballMarker } from "./package-sources";
 
-export const doctorUsage = "miopa doctor [package] [--project <dir>] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--manager npm|pnpm] [--registry <url>] [--check-github]";
+export const doctorUsage = "miopa doctor [package] [--project <dir>] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--manager npm|pnpm] [--registry <url>] [--check-github | --plan [--json] | --setup [--check-npm] [--require-running] [--json]]";
 
 export async function runDoctor(args: string[], cwd: string): Promise<{ lines: string[]; exitCode: number }> {
-  const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
+  if (!args.some(arg => ["--plan", "--setup", "--json", "--check-npm", "--require-running"].includes(arg))) return diagnose(args, cwd, () => {});
+  let failure = doctorUsage;
+  try {
+    return await diagnose(args, cwd, message => { failure = message; });
+  } catch (error) {
+    return inspectionError(args, advice(error, failure));
+  }
+}
+
+// Never echo parser input, option values, npmrc contents or subprocess errors.
+function advice(error: unknown, fallback: string) {
+  if (!(error instanceof Error)) return fallback;
+  if (error instanceof ClientRootError) return error.message;
+  const message = error.message;
+  if (message.startsWith("Invalid numeric value:") || message.startsWith("Invalid port in ")) {
+    return "Set port in miopa.config.json or MIOPA_PORT to an integer from 1 to 65535.";
+  }
+  if (message.startsWith("--mode must") || message.startsWith("Invalid mode in ")) {
+    return "Check mode in miopa.config.json and MIOPA_MODE. Use enforce, record or through.";
+  }
+  if (message.startsWith("Unknown setting in ")) return "Unknown Miopa configuration field. Check spelling and supported keys.";
+  if (message.startsWith("Both npm and pnpm")) return "Both npm and pnpm files exist. Select --manager npm or --manager pnpm.";
+  if (message.startsWith('Could not read pnpm settings with "pnpm list ')) {
+    return "Check pnpm-workspace.yaml and run pnpm list --recursive --depth=-1 to locate invalid member lockfiles.";
+  }
+  if (message.startsWith("Cannot find npm ") || message.startsWith("Cannot find pnpm ")) {
+    return "Install the selected package manager and check PATH or select --manager npm or --manager pnpm.";
+  }
+  if (message.includes("sharedPolicy")) return "Check sharedPolicy.repository (owner/repo), path, ref and refresh settings.";
+  if (message.startsWith("Invalid JSON in ")) return "Check Miopa configuration JSON syntax and the selected --config file.";
+  return fallback;
+}
+
+async function diagnose(args: string[], cwd: string, stage: (message: string) => void) {
+  const { positionals, values, tokens } = parseArgs({ args, tokens: true, allowPositionals: true, options: {
     project: { type: "string" }, "server-dir": { type: "string" }, config: { type: "string" },
     "gate-url": { type: "string" }, manager: { type: "string" }, registry: { type: "string" },
-    "check-github": { type: "boolean" }
+    "check-github": { type: "boolean" }, plan: { type: "boolean" }, json: { type: "boolean" },
+    setup: { type: "boolean" }, "require-running": { type: "boolean" }, "check-npm": { type: "boolean" }
   } });
   const focus = positionals[0];
-  const canonicalFocus = focus?.toLowerCase();
+  const flags = tokens.flatMap(t => t.kind === "option" ? [t.name] : []);
+  if (new Set(flags).size !== flags.length || [values.plan, values.setup, values["check-github"]].filter(Boolean).length > 1 ||
+      (values.json && !values.plan && !values.setup) || (values.setup && focus !== undefined) ||
+      (!values.setup && (values["check-npm"] || values["require-running"]))) throw new Error(doctorUsage);
   if (positionals.length > 1 || (focus !== undefined && !isRegistryPackageName(focus))) throw new Error(doctorUsage);
   if (values.manager && values.manager !== "npm" && values.manager !== "pnpm") throw new Error("--manager must be npm or pnpm.");
   if (Object.values(values).some(value => typeof value === "string" && !value.trim())) throw new Error("Doctor options require a nonempty value.");
+  stage("Check the project directory, workspace configuration and installed package manager.");
   const project = path.resolve(cwd, values.project ?? ".");
   const client = await inspectClient(project, values.manager as Manager | undefined);
-  if (values.registry) client.registries.registry = registryUrl(values.registry).href;
+  stage("Check --registry and --gate-url. Use an HTTP(S) client address without wildcard hosts, credentials, query or fragment.");
+  if (values.registry) {
+    client.registries.registry = registryUrl(values.registry).href;
+    client.origins.set("registry", "--registry");
+  }
+  if ((values.plan || values.setup) && values["gate-url"]) validateGate(values["gate-url"]);
+  if (values.setup) {
+    stage("Check Miopa configuration and the server directory.");
+    const base = await resolveInspectionBase(cwd, values, client.root);
+    stage("Could not complete setup checks. Check the client version and local Miopa settings.");
+    return runSetup(base, client, values, ({ options, routing }, locks) => {
+      const gates = clientGates(routing.selfRegistryUrls, values["gate-url"]);
+      const evaluate = (input: InspectedClient) => diagnoseRoutes(input, locks, options, routing, gates).issues;
+      return { gates, plan: routePlan(client, gates[0].href, evaluate(client), evaluate) };
+    });
+  }
+  stage("Check Miopa configuration, package sources and reservations. For a shared policy, run miopa update-policy first.");
   const online = values["check-github"]
     ? await prepareGitHubDiagnosis(await resolveInspectionBase(cwd, values, client.root)) : undefined;
   if (online && !online.setup) return online;
   const options = online?.setup?.options ?? await resolveInspectionOptions(cwd, values, client.root);
   const serverDir = options.cwd;
-  const { selfRegistryUrls, packageSources, npmConfig, imports, importDirectory, releases } = online?.setup?.routing ?? await loadRegistryRouting(options);
-  const importedNames = new Set(imports.map(entry => entry.name));
-  const gates = (values["gate-url"] ? [values["gate-url"]] : selfRegistryUrls).map(registryUrl);
+  const routing = online?.setup?.routing ?? await loadRegistryRouting(options);
+  const gates = clientGates(routing.selfRegistryUrls, values["gate-url"]);
+  stage("Check lockfile syntax and version for the selected package manager.");
   const locks = await Promise.all(client.lockDirs.map(dir => readDoctorLock(dir, client.manager)));
   const lockFiles = locks.flatMap(lock => lock.file ? [lock.file] : []);
+  stage("Check registry URLs, dependency names and source assignments in the client, lockfile and Miopa settings.");
+  const evaluate = (input: InspectedClient) => diagnoseRoutes(input, locks, options, routing, gates, focus);
+  const { findings, notes, selection, issues } = evaluate(client);
+  if (values.plan) {
+    const plan = routePlan(client, gates[0].href, issues, input => evaluate(input).issues);
+    const exitCode = issues.length ? 1 : 0;
+    const report = { ...plan, policyRevision: options.policyRevision, exitCode };
+    return { lines: values.json ? [JSON.stringify(report)] : planLines(plan), exitCode };
+  }
   const lines = [
     `Client: ${client.manager} (project root: ${client.root})`,
     `Gate: ${gates[0].href} (server directory: ${serverDir}; config: ${options.configPath})`,
@@ -44,14 +112,53 @@ export async function runDoctor(args: string[], cwd: string): Promise<{ lines: s
     ...(online ? online.lines : options.policyRevision ? ["Shared policy revision " + options.policyRevision] : []),
     ...client.ignoredConfigs.map(file => `INFO npm ignores nested project configuration: ${file}`)
   ];
+  const diagnostics = online?.setup && await diagnoseReleases(online.setup, selection);
+  if (diagnostics) lines.push(...diagnostics.lines);
+  return {
+    lines: [...lines, ...[...notes].sort(), ...[...findings].sort(), `Routing findings: ${findings.size}`],
+    exitCode: Math.max(diagnostics?.exitCode ?? 0, findings.size ? 1 : 0)
+  };
+}
+
+function isWildcard(url: URL) {
+  return url.hostname === "0.0.0.0" || url.hostname === "[::]";
+}
+
+function clientGates(self: string[], override?: string) {
+  if (override) return [registryUrl(override)];
+  const bindings = self.map(registryUrl);
+  const gates = bindings.filter(url => !isWildcard(url));
+  // The server's wildcard listen address is not a client destination.
+  if (bindings[0].hostname === "[::]") gates.sort((a, b) => Number(b.hostname === "[::1]") - Number(a.hostname === "[::1]"));
+  validateGate(gates[0].href);
+  return gates;
+}
+
+function validateGate(value: string) {
+  const url = new URL(value);
+  if (isWildcard(url) || url.username || url.password || url.search || url.hash || /[\s$`\\]/.test(value)) throw new Error();
+  registryUrl(value);
+}
+
+function diagnoseRoutes(client: InspectedClient, locks: Awaited<ReturnType<typeof readDoctorLock>>[],
+  options: EffectiveOptions, routing: Awaited<ReturnType<typeof loadRegistryRouting>>, gates: URL[], focus?: string) {
+  const { packageSources, npmConfig, imports, importDirectory, releases } = routing;
+  const importedNames = new Set(imports.map(entry => entry.name));
+  const canonicalFocus = focus?.toLowerCase();
   const findings = new Set<string>();
+  const issues: RouteFinding[] = [];
+  function issue(text: string, code: RouteFinding["code"], name?: string, from?: string, rewritten = false) {
+    if (findings.has(text)) return;
+    findings.add(text);
+    issues.push(routeFinding(client, text.startsWith("REVIEW") ? "REVIEW" : "BYPASS", code, name, from, rewritten));
+  }
   const notes = new Set<string>();
   const checked = new Set<string>();
   const selection = canonicalFocus ? new Set([canonicalFocus]) : undefined;
   let foundFocus = false;
   const throughGate = (url: URL) => gates.some(gate => gate.href === url.href);
 
-  function checkRegistry(clientName: string, registry = clientRegistry(client.registries, clientName), from?: string, conditional = false) {
+  function checkRegistry(clientName: string, registry = clientRegistry(client.registries, clientName), from?: string, conditional = false, explicit = false) {
     const name = clientName.toLowerCase();
     const label = (clientName || "(default)") + (from ? ` (${from})` : "");
     const key = label + "\n" + registry.href;
@@ -70,13 +177,13 @@ export async function runDoctor(args: string[], cwd: string): Promise<{ lines: s
       policy = registryUrl(upstream.href).href;
     }
     const message = `${label}: client ${registry.href}; gate policy ${selector ?? "(unassigned)"} -> ${policy}`;
-    if (!throughGate(registry)) findings.add(`${conditional ? "REVIEW" : "BYPASS"} ${message}`);
+    if (!throughGate(registry)) issue(`${conditional ? "REVIEW" : "BYPASS"} ${message}`, explicit ? "PREFIX" : "REGISTRY", clientName, from);
     else if (focus || selector || !name) notes.add(`OK ${message}`);
   }
 
   function inspect(input: DependencyInput) {
     if (input.review) {
-      findings.add(`REVIEW ${input.from}: ${input.review}`);
+      issue(`REVIEW ${input.from}: ${input.review}`, "SPEC", undefined, input.from);
       return;
     }
     const { spec, prefix, parsed } = parseDependencySpec(input, client.manager, client.settings, client.registries);
@@ -99,34 +206,35 @@ export async function runDoctor(args: string[], cwd: string): Promise<{ lines: s
       return;
     }
     if (parsed?.type === "git" || spec === "git:" || (input.resolved && /^(git[+:]|ssh:|git@)/i.test(input.resolved))) {
-      findings.add(`${severity} ${where}: direct Git dependency`);
+      issue(`${severity} ${where}: direct Git dependency`, "GIT", name, from);
       return;
     }
     const declaredName = (input.alias ?? input.name).toLowerCase();
     const declaredSource = matchPackageSource(packageSources, declaredName);
     if (declaredName !== name && declaredSource && declaredSource.toString() !== matchPackageSource(packageSources, name)?.toString()) {
-      findings.add(`REVIEW ${where}: alias ${declaredName} has a different source assignment from target ${name}`);
+      issue(`REVIEW ${where}: alias ${declaredName} has a different source assignment from target ${name}`, "ALIAS", name, from);
     }
     const directUrl = parsed?.type === "remote" ? parsed.fetchSpec : undefined;
-    if (!parsed) findings.add(`REVIEW ${where}: dependency needs a source check`);
+    if (!parsed) issue(`REVIEW ${where}: dependency needs a source check`, "SPEC", name, from);
     const location = directUrl ?? input.resolved;
     const archiveRegistry = input.registry ?? prefix;
     const selected = archiveRegistry ? registryUrl(archiveRegistry) : clientRegistry(client.registries, clientName);
-    if (parsed && !directUrl) checkRegistry(clientName, selected, archiveRegistry || input.conditional ? from : undefined, input.conditional);
+    if (parsed && !directUrl) checkRegistry(clientName, selected, archiveRegistry || input.conditional ? from : undefined, input.conditional, !!archiveRegistry);
     if (!location) return;
     if (client.manager === "npm" && !directUrl && /^https?:\/\//i.test(client.registries.replaceRegistryHost) &&
         httpUrl(location)?.hostname === httpUrl(client.registries.replaceRegistryHost)?.hostname) {
-      findings.add(`REVIEW ${where}: URL-prefix lockfile replacement depends on the installed npm version`);
+      issue(`REVIEW ${where}: URL-prefix lockfile replacement depends on the installed npm version`, "HOST", name, from);
       return;
     }
-    const url = directUrl ? httpUrl(location) : lockedUrl(location, selected, client.registries, client.manager);
+    const { url, rewritten } = directUrl ? { url: httpUrl(location), rewritten: false }
+      : lockedRoute(location, selected, client.registries, client.manager);
     if (!url) {
-      findings.add(`REVIEW ${where}: unrecognized archive location`);
+      issue(`REVIEW ${where}: unrecognized archive location`, "SPEC", name, from);
       return;
     }
     const gate = gates.find(base => isWithinRegistry(base, url));
     if (!gate) {
-      findings.add(`${severity} ${where}: ${directUrl ? "direct URL" : "locked archive"} at ${url.origin} outside the gate`);
+      issue(`${severity} ${where}: ${directUrl ? "direct URL" : "locked archive"} at ${url.origin} outside the gate`, directUrl ? "URL" : "LOCK", name, from, rewritten);
     } else {
       const pathname = "/" + url.pathname.slice(gate.pathname.length);
       const source = matchPackageSource(packageSources, name);
@@ -138,7 +246,7 @@ export async function runDoctor(args: string[], cwd: string): Promise<{ lines: s
           (source === "local" && !localFile && !releaseFile) ||
           (source instanceof URL && suffix.startsWith(localTarballMarker)) ||
           (!(source instanceof URL) && suffix.startsWith(registryTarballMarker))) {
-        findings.add(`REVIEW ${where}: archive path does not match the package's source at the gate`);
+        issue(`REVIEW ${where}: archive path does not match the package's source at the gate`, "ARCHIVE", name, from);
       }
     }
   }
@@ -171,10 +279,5 @@ export async function runDoctor(args: string[], cwd: string): Promise<{ lines: s
   }
   for (const lock of locks) for (const entry of lock.inputs) inspect(entry);
   if (focus && !foundFocus) checkRegistry(focus);
-  const diagnostics = online?.setup && await diagnoseReleases(online.setup, selection);
-  if (diagnostics) lines.push(...diagnostics.lines);
-  return {
-    lines: [...lines, ...[...notes].sort(), ...[...findings].sort(), `Routing findings: ${findings.size}`],
-    exitCode: Math.max(diagnostics?.exitCode ?? 0, findings.size ? 1 : 0)
-  };
+  return { findings, notes, selection, issues };
 }

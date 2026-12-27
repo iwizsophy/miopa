@@ -1,15 +1,22 @@
 import { GitHubAccessError, GitHubReleases, githubAuthentication } from "./github-releases";
 import { MissingReleaseArchive, releaseCandidates, selectAsset, startupTags, type ReleasePolicy } from "./github-release-policy";
 import { loadRegistryRouting } from "./package-sources";
-import { applyPolicy, parsePolicy, type EffectiveOptions } from "./policy-document";
+import { applyPolicy, parsePolicy, type EffectiveOptions, type PolicyDocument } from "./policy-document";
 import { fetchPolicy, policySource, PolicyOffline, PolicyResponseError } from "./policy-source";
-import { checkPolicyHistory, previewReservations, workstationNames } from "./policy-store";
+import { checkPolicyHistory, policyDigest, previewReservations, workstationNames } from "./policy-store";
 import { registryRules } from "./registry-rules";
 import { releaseFiles } from "./release-metadata";
 import type { StartCommandOptions } from "./types";
 
-type Setup = { client: GitHubReleases; options: EffectiveOptions; routing: Awaited<ReturnType<typeof loadRegistryRouting>> };
-type Report = { lines: string[]; exitCode: number; setup?: Setup };
+export type Setup = {
+  client: GitHubReleases;
+  options: EffectiveOptions;
+  routing: Awaited<ReturnType<typeof loadRegistryRouting>>;
+  rules: Awaited<ReturnType<typeof registryRules>>;
+  document?: PolicyDocument;
+  digest?: string;
+};
+export type GitHubDiagnosis = { authSource: string; lines: string[]; exitCode: number; setup?: Setup };
 
 const access = "Check the repository name and Contents read access. A private repository can appear missing.";
 const unavailable = "GitHub unavailable or rate limited. Check connectivity and retry later.";
@@ -63,11 +70,13 @@ async function inspectRelease(client: GitHubReleases, rule: ReleasePolicy) {
   return { lines, exitCode };
 }
 
-export async function prepareGitHubDiagnosis(base: StartCommandOptions): Promise<Report> {
-  const auth = await githubAuthentication();
+export async function prepareGitHubDiagnosis(base: StartCommandOptions, localOnly = false): Promise<GitHubDiagnosis> {
+  const auth = localOnly ? { source: "not required", token: undefined } : await githubAuthentication();
+  let document: PolicyDocument | undefined;
+  let digest: string | undefined;
   const lines = ["GitHub authentication source: " + auth.source];
   const stop = (message: string, code = 2) => ({
-    lines: [...lines, (code === 1 ? "FAIL " : "ERROR ") + message], exitCode: code
+    authSource: auth.source, lines: [...lines, (code === 1 ? "FAIL " : "ERROR ") + message], exitCode: code
   });
   if (auth.token && /[^\x21-\x7e]/.test(auth.token)) return stop("Invalid GitHub credential. Check the selected source.");
 
@@ -86,13 +95,15 @@ export async function prepareGitHubDiagnosis(base: StartCommandOptions): Promise
       lines.push("PASS Shared policy " + source.repository + " revision " + doc.revision +
         (doc.expiresAt ? ", expires " + doc.expiresAt : ", no explicit expiry"));
       failure = "Shared policy conflicts with local package sources, release rules or security settings.";
-      options = applyPolicy(options, await previewReservations(base, doc));
+      document = await previewReservations(base, doc);
+      digest = policyDigest(text);
+      options = applyPolicy(options, document);
     }
     failure = "Check package sources and conflicting local archives or imports.";
     const routing = await loadRegistryRouting(options);
-    failure = "Check the local allowlist and conflicting shared archive pins.";
-    await registryRules(options);
-    return { lines, exitCode: 0, setup: { options, routing, client: new GitHubReleases(auth.token) } };
+    failure = "Check the local allowlist and conflicting shared archive pins. Enforce mode requires a readable allowlist.";
+    const rules = await registryRules(options);
+    return { authSource: auth.source, lines, exitCode: 0, setup: { options, routing, rules, document, digest, client: new GitHubReleases(auth.token) } };
   } catch (cause) {
     if (cause instanceof PolicyOffline || (cause instanceof PolicyResponseError && cause.rateLimited)) {
       return stop("Shared policy: " + unavailable);
@@ -109,15 +120,16 @@ export async function prepareGitHubDiagnosis(base: StartCommandOptions): Promise
 export async function diagnoseReleases(setup: Setup, selection?: ReadonlySet<string>) {
   const lines: string[] = [];
   let exitCode = 0;
-  let count = 0;
+  const packages = [];
   for (const rule of setup.routing.releases.values()) {
     if (selection && !selection.has(rule.name)) continue;
     const result = await inspectRelease(setup.client, rule);
     lines.push(...result.lines);
     exitCode = Math.max(exitCode, result.exitCode);
-    count++;
+    packages.push({ name: rule.name, ...result });
   }
+  const count = packages.length;
   lines.push(count ? "GitHub package checks: " + count + " (listings only, archive contents not verified)" :
     "INFO No GitHub Releases mapping for this selection.");
-  return { lines, exitCode };
+  return { lines, exitCode, packages };
 }
