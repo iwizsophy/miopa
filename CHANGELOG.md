@@ -2,11 +2,12 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.12.0
 
-- Pause exact internal versions with `suspendedVersions` in the shared policy. Upgrade clients before rollout. Older versions reject unknown fields. Pauses override retention, on-demand downloads and manual archives. Use a higher revision to resume.
-- Review suspensions with `miopa policy diff`. Use `miopa release impact --policy-file` with a target and project list to trace locked dependencies and review replacement candidates from GitHub listings. Existing offline usage checks keep their behavior.
-- Use `miopa status` to compare the revision and contents of active and cached policies, review suspensions and inspect GitHub cache sizes and offline deadlines. The local status probe omits package names and reasons.
+- **Upgrade workstations and CI runners before enabling `suspendedVersions`.** Older clients reject unknown shared policy fields. Suspend exact internal versions from GitHub Releases or shared `local` sources without releasing the package name. Increase `revision` for each change, including resumption.
+- A suspension takes precedence over retention, on-demand downloads and manual archives. Miopa revokes cached GitHub copies and offline access for the suspended version across source changes. It keeps digest history and rechecks GitHub before resuming delivery. Installed copies and package manager caches remain on the client.
+- Use `miopa policy diff` to review suspensions and resumptions offline. Add `--policy-file` to `miopa release impact` to trace affected npm and pnpm dependencies. For GitHub sources, Miopa looks for replacements in release and asset listings. Without this option, the command stays offline. A frozen install still requires the pinned version. Regenerate and verify the lockfile before using a replacement.
+- `miopa status` compares the revision and contents of the running and saved policies. It reports suspensions, GitHub cache sizes and offline deadlines. The loopback response omits package names and reasons. The CLI reads them locally.
 
 ## 0.11.0
 
@@ -121,11 +122,12 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.12.0
 
-- 共有ポリシーの `suspendedVersions` で社内パッケージの配信をバージョンごとに停止できます。保持設定、要求時の取得、手動登録より停止を優先します。解除するときも `revision` を増やしてください。古い Miopa は未知の項目を拒否するため、設定を追加する前に各端末と CI で Miopa を更新してください。
-- `miopa policy diff` で停止と解除の影響を確認できます。`miopa release impact` に対象のバージョンとプロジェクト一覧を指定し、`--policy-file` を付けると依存経路と代替候補を調べられます。GitHub Releases を使う場合はリリースと添付ファイルの一覧を参照します。既定の検査は引き続きオフラインで実行できます。
-- `miopa status` で適用中と保存済みの共有ポリシーのリビジョンと内容が一致するか確認できます。停止したバージョン、GitHub のキャッシュの容量、オフラインで使える期限も表示します。状態確認用の HTTP 応答にはパッケージ名や停止理由を含めません。
+- **`suspendedVersions` を使う前に各端末と CI で Miopa を更新してください。** 古い Miopa は未知の設定項目を含む共有ポリシーを拒否します。共有ポリシーで GitHub Releases または `local` に割り当てた社内パッケージは、名前の予約を保ったままバージョンごとに配信を停止できます。停止するときも再開するときも `revision` を増やしてください。
+- Miopa は保持設定、要求時の取得、手動登録より配信停止を優先します。GitHub Releases を使う場合は以前の配布元も含めて対象のバージョンをキャッシュから削除し、オフラインでの利用許可を取り消します。ハッシュ値の履歴は保持し、配信を再開する前に GitHub で再確認します。インストール済みのファイルや npm と pnpm のキャッシュは端末に残ります。
+- `miopa policy diff` で停止と解除の影響をオフラインで確認できます。`miopa release impact` に `--policy-file` を付けると、影響を受ける npm と pnpm の依存経路を確認できます。配布元が GitHub Releases なら、Miopa はリリースと添付ファイルの一覧から代替候補を探します。このオプションを省くと従来どおりオフラインで調査できます。元のロックファイルを使う限り、固定したバージョンが必要です。代替候補に切り替えるときはロックファイルを作り直して検証してください。
+- `miopa status` で適用中と保存済みの共有ポリシーのリビジョンと内容が一致するか確認できます。停止したバージョン、GitHub のキャッシュの容量、オフラインで使える期限も表示します。CLI はパッケージ名と停止理由を端末の保存内容から読み取ります。状態確認用の HTTP 応答にこれらの情報は含まれません。
 
 ### 0.11.0
 
