@@ -1,6 +1,6 @@
 import { advice, type CheckOutcome } from "./check-advice";
 import { archiveFailure, archiveMetadata, verifyRegistryArchive, type ArchiveLock } from "./check-registry-archive";
-import { comparePin, registryRules } from "./registry-rules";
+import { comparePin, registryRules, type RegistryRules } from "./registry-rules";
 import { resolveAuthorizationHeader } from "./npmrc";
 import { openOsvReader } from "./osv-store";
 import { encodeMetadataRequestPath } from "./package-name";
@@ -46,9 +46,9 @@ function withWarnings(result: PolicyResult, warnings: Warning[], verified: boole
 // Each project shares a read-only OSV snapshot. Keep full package
 // documents only for the active workers and nearby versions of the same name.
 export async function openRegistryCheck(options: EffectiveOptions, npmConfig: NpmConfig, offline: boolean | "simulation",
-  verifyArchives = false) {
+  verifyArchives = false, preparedRules?: RegistryRules) {
   if (verifyArchives && offline) throw new Error("Archive verification requires an online check.");
-  const rules = await registryRules(options);
+  const rules = preparedRules ?? await registryRules(options);
   const policy = securityPolicy(options.security);
   const times = new Map<string, Promise<unknown>>();
   type Reader = Awaited<ReturnType<typeof openOsvReader>>;

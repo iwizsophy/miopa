@@ -11,6 +11,7 @@ import { diffUsage, runDiff } from "./diff";
 import { checkUsage, runCheck } from "./check";
 import { scanUsage, runScan } from "./scan";
 import { explainUsage, runExplain } from "./explain";
+import { initUsage, runInit } from "./init";
 import { doctorUsage, runDoctor } from "./doctor";
 import { importUsage, runImport } from "./import-package";
 import { releaseImpactUsage, runReleaseImpact } from "./release-impact";
@@ -38,6 +39,7 @@ function printUsage(): void {
   ${releaseImpactUsage}
   ${refreshUsage}
   ${importUsage}
+  ${initUsage}
   ${doctorUsage}`);
 }
 
@@ -139,13 +141,13 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "status" || command === "explain" || command === "doctor" || command === "scan" || command === "check" || command === "diff" || command === "policy" || command === "release") {
+  if (command === "init" || command === "status" || command === "explain" || command === "doctor" || command === "scan" || command === "check" || command === "diff" || command === "policy" || command === "release") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
-      console.log(doctorUsage);
+      console.log(command === "init" ? initUsage : doctorUsage);
       return;
     }
     try {
-      const run = { status: runStatus, explain: runExplain, doctor: runDoctor, scan: runScan, check: runCheck, diff: runDiff, policy: runPolicyReview, release: runReleaseVerify }[command];
+      const run = { init: runInit, status: runStatus, explain: runExplain, doctor: runDoctor, scan: runScan, check: runCheck, diff: runDiff, policy: runPolicyReview, release: runReleaseVerify }[command];
       const report = command === "release" && rest[0] === "impact"
         ? await runReleaseImpact(rest.slice(1), cwd) : await run(rest, cwd);
       if ("workstation" in report && report.workstation) {

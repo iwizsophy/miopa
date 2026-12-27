@@ -49,7 +49,7 @@ export class GitHubCheck {
 
   constructor(private readonly options: StartCommandOptions, private readonly online: boolean,
     private readonly verifyArchives = false, private readonly freshGithub = false,
-    private readonly clients = new CheckGitHubClients()) {}
+    private readonly clients: Pick<CheckGitHubClients, "resolve"> = new CheckGitHubClients()) {}
 
   private async database() {
     if (this.db) return this.db;

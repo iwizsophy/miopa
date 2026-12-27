@@ -6,6 +6,12 @@ import { promisify } from "node:util";
 import { parse as parseYaml } from "yaml";
 
 export type Manager = "npm" | "pnpm";
+
+export class ClientRootError extends Error {
+  constructor() {
+    super("npm did not select the local project. Disable global mode, check npm_config_global and npm_config_location, then retry from the workspace root.");
+  }
+}
 export type Settings = Record<string, unknown>;
 export type Manifest = { name?: string; workspaces?: unknown } & Settings;
 const exec = promisify(execFile);
@@ -131,14 +137,22 @@ export type ClientRegistries = {
   replaceRegistryHost: string;
 };
 
-function npmSettings(list: string): Settings {
+type Origins = Map<string, string>;
+function npmSettings(list: string, origins: Origins): Settings {
+  let layer = "npm";
   const settings: Settings = {};
   // npm's JSON output silently omits registry URLs that contain credentials.
   // Its text view retains the destination and redacts sensitive URL components.
   for (const line of list.split(/\r?\n/)) {
-    if (line.startsWith('; "publishConfig" from ')) break;
+    const heading = /^; "([^"]+)" (?:config )?from /.exec(line);
+    if (heading) {
+      if (heading[1] === "publishConfig") break;
+      layer = ["project", "user", "global", "env", "builtin", "default", "cli"].includes(heading[1]) ? heading[1] : "npm";
+    }
+    if (line === "global = true" || line === 'location = "global"') throw new ClientRootError();
     const match = /^(registry|scope|replace-registry-host|@[^/:\s]+:registry) = (.+)$/.exec(line);
     if (!match) continue;
+    origins.set(match[1], layer);
     try { settings[match[1]] = JSON.parse(match[2]); }
     catch { throw new Error("Could not read a registry setting from npm."); }
   }
@@ -152,7 +166,8 @@ export function clientRegistries(settings: Settings, manager: Manager): ClientRe
   for (const [key, value] of Object.entries(settings)) {
     if (key.startsWith("@") && key.endsWith(":registry") && typeof value === "string") scopes.set(key.slice(0, -9), value);
   }
-  const configuredScopes = new Set(scopes.keys());
+  // pnpm can also flatten its built-in JSR mapping into @jsr:registry.
+  const configuredScopes = new Set(manager === "pnpm" ? [] : scopes.keys());
   if (manager === "pnpm") {
     for (const [key, entry] of Object.entries(object(settings.namedRegistries))) {
       if (typeof entry === "string") prefixes.set(key, entry);
@@ -200,6 +215,11 @@ export async function inspectClient(project: string, requested?: Manager) {
       }
       root = candidate;
     }
+    // A global npm prefix can point at an entirely unrelated installation.
+    // Verify the real ancestor before reading its settings or proposing writes.
+    const actual = await realpath(project);
+    const prefix = await realpath(root);
+    if (![...ancestors(actual)].some(dir => path.relative(prefix, dir) === "")) throw new ClientRootError();
   } else {
     let nearestPackage: string | undefined;
     for (const dir of ancestors(project)) {
@@ -207,15 +227,16 @@ export async function inspectClient(project: string, requested?: Manager) {
       if (!nearestPackage && await exists(path.join(dir, "package.json"))) root = nearestPackage = dir;
     }
   }
+  const origins: Origins = new Map();
   const settings = manager === "npm"
-    ? npmSettings(await run(["config", "list", "--long", "--json=false", "--workspaces=false"], root))
+    ? npmSettings(await run(["config", "list", "--long", "--json=false", "--workspaces=false"], root), origins)
     : parseObject(await run(["config", "list", "--json"], project), "pnpm config");
   const registries = clientRegistries(settings, manager);
   const manifestPath = path.join(root, "package.json");
   const manifestText = await readOptional(manifestPath);
   const manifest = manifestText === undefined ? {} : parseObject(manifestText, manifestPath);
   const manifests: { label: string; data: Manifest }[] = [{ label: manifestPath, data: manifest }];
-  const projectDirs = new Set([root]);
+  const projectDirs = [root];
   if (manager === "npm" && manifest.workspaces) {
     const workspaceFields = ["name", "dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
     const members = parseObject(await run(["pkg", "get", ...workspaceFields, "--workspaces", "--json"], root), "npm workspaces");
@@ -228,16 +249,26 @@ export async function inspectClient(project: string, requested?: Manager) {
     let workspace: Settings;
     try { workspace = object(parseYaml(await readFile(file, "utf8"))); }
     catch { throw new Error(`Could not read ${file}.`); }
-    const declared = clientRegistries({ registry: registries.registry, registries: workspace.registries }, manager);
-    for (const scope of declared.scopes.keys()) registries.configuredScopes.add(scope);
+    const declared = clientRegistries({ registry: workspace.registry ?? "(unset)", registries: workspace.registries }, manager);
+    if (declared.registry === registries.registry) origins.set("registry", "pnpm-workspace.yaml");
+    for (const [scope, url] of declared.scopes) {
+      registries.configuredScopes.add(scope);
+      if (registries.scopes.get(scope) === url) origins.set(scope + ":registry", "pnpm-workspace.yaml");
+    }
     const listing = await run(["list", "--recursive", "--depth=-1", "--json"], root);
     let members: unknown;
     try { members = JSON.parse(listing); } catch { /* Report without echoing raw output. */ }
     if (!Array.isArray(members)) throw new Error("pnpm did not return its workspace projects.");
+    // pnpm may expand an 8.3 path or resolve a junction. Read each physical
+    // project once while retaining the caller's spelling in diagnostics.
+    const seen = new Set([await realpath(root)]);
     for (const member of members) {
       const dir = object(member).path;
-      if (typeof dir !== "string" || path.resolve(dir) === path.resolve(root)) continue;
-      projectDirs.add(dir);
+      if (typeof dir !== "string") continue;
+      const physical = await realpath(dir);
+      if (seen.has(physical)) continue;
+      seen.add(physical);
+      projectDirs.push(dir);
       const label = path.join(dir, "package.json");
       const memberText = await readOptional(label);
       if (memberText !== undefined) manifests.push({ label, data: parseObject(memberText, label) });
@@ -254,6 +285,25 @@ export async function inspectClient(project: string, requested?: Manager) {
   const lockDir = settings.lockfileDir ?? settings["lockfile-dir"];
   const shared = settings.sharedWorkspaceLockfile ?? settings["shared-workspace-lockfile"];
   const lockDirs = manager === "pnpm" && typeof lockDir === "string" ? [path.resolve(root, lockDir)] :
-    manager === "pnpm" && (shared === false || shared === "false") ? [...projectDirs] : [root];
-  return { manager, root, registries, manifests, ignoredConfigs, lockDirs, settings };
+    manager === "pnpm" && (shared === false || shared === "false") ? projectDirs : [root];
+  if (manager === "pnpm") {
+    const rc = await readOptional(path.join(root, ".npmrc"));
+    for (const line of rc?.split(/\r?\n/) ?? []) {
+      const match = /^\s*(registry|(@[^/:\s]+):registry)\s*=\s*(\S+)\s*$/.exec(line);
+      if (!match) continue;
+      const [, key, scope, url] = match;
+      if (scope) registries.configuredScopes.add(scope);
+      if (url === (scope ? registries.scopes.get(scope) : registries.registry) && !origins.has(key)) {
+        origins.set(key, "project");
+      }
+    }
+    for (const key of ["npm_config_registry", "pnpm_config_registry"]) {
+      const value = Object.entries(process.env).find(([name]) => name.toLowerCase() === key)?.[1];
+      if (value === registries.registry) origins.set("registry", key);
+    }
+  }
+  const version = async () => run(["--version"], root);
+  return { manager, root, registries, manifests, ignoredConfigs, lockDirs, settings, origins, version };
 }
+
+export type InspectedClient = Awaited<ReturnType<typeof inspectClient>>;
