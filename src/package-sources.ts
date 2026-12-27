@@ -117,7 +117,7 @@ export async function loadRegistryRouting(options: EffectiveOptions) {
   const npmConfig = await loadNpmConfig(options.cwd, { ignoredRegistries: selfRegistryUrls, upstreamRegistry: options.upstreamRegistry });
   const importDirectory = importStoreDirectory(options.cwd, options.configPath);
   const imports = await readImportedArchives(importDirectory);
-  const releases = releasePolicies(options.githubReleases);
+  const releases = releasePolicies(options.githubReleases, options.suspendedVersions);
   // Freeze .npmrc and the manual index at startup. Only release names and
   // source assignments may change when a new shared revision takes effect.
   const manualNames = new Set(imports.map(entry => entry.name));
@@ -148,7 +148,7 @@ export async function loadRegistryRouting(options: EffectiveOptions) {
     assertSharedArchives(options, await loadArchives());
   }
   return { npmConfig, packageSources: bindLocal(configured, releases.keys()), reassign, selfRegistryUrls,
-    importDirectory, imports, releases, loadArchives };
+    importDirectory, imports, releases, loadArchives, suspendedVersions: options.suspendedVersions };
 }
 
 // npm addresses scoped names with either an encoded or a literal slash.

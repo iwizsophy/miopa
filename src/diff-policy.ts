@@ -140,6 +140,19 @@ export function compareSharedPolicy(previous: PolicyDocument | undefined, candid
   }
   const changes: Review[] = [];
   compareControls(controls(previous), controls(candidate), changes);
+  const before = previous.suspendedVersions ?? {};
+  const after = candidate.suspendedVersions ?? {};
+  for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    for (const version of new Set([...Object.keys(before[name] ?? {}), ...Object.keys(after[name] ?? {})])) {
+      const oldReason = before[name]?.[version]?.reason;
+      const newReason = after[name]?.[version]?.reason;
+      if (oldReason === newReason) continue;
+      const subject = name + "@" + version;
+      if (!newReason) changes.push({ code: "VERSION_RESUMED", subject, reason: "Suspension removed. Verify the source and archive before resuming." });
+      else if (!oldReason) changes.push({ code: "VERSION_SUSPENDED", subject, reason: "Delivery suspended. Run miopa release impact to review locked dependencies." });
+      else changes.push({ code: "SUSPENSION_REASON_CHANGED", subject, reason: "Suspension reason changed." });
+    }
+  }
   if (previous.expiresAt && (!candidate.expiresAt || Date.parse(candidate.expiresAt) > Date.parse(previous.expiresAt))) {
     changes.push({ code: "EXPIRY_EXTENDED", subject: "expiresAt", reason: "Policy expiration extended or removed." });
   }

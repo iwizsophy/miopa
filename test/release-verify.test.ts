@@ -84,6 +84,13 @@ describe("miopa release verify", () => {
     expect(await readFile(metadata)).toEqual(original);
   });
 
+  it("blocks publication of a suspended version even with matching sidecar and tag", async () => {
+    await pack();
+    await writeFile(path.join(root, "policy.json"), JSON.stringify({ schemaVersion: 1, revision: 2,
+      githubReleases: { [name]: rule }, suspendedVersions: { [name]: { [version]: { reason: "Hold" } } } }));
+    expect((await verify(1)).packages[0].reasonCode).toBe("VERSION_SUSPENDED");
+  });
+
   it("accepts a single archive and an unprefixed tag covered only by keepVersions", async () => {
     await policy({ [name]: { ...rule, versionRange: "2.x", keepVersions: [version] } });
     await pack();

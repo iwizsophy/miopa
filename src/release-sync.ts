@@ -1,12 +1,13 @@
+import { lstat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { githubToken, GitHubReleases, GitHubSession } from "./github-releases";
 import { releaseSettings, retainedVersions, selectReleases, type ReleasePolicy } from "./github-release-policy";
 import { readRegularFile, type LocalPackages } from "./local-packages";
 import { cachedArchive } from "./release-archive";
 import { ReleaseResolver } from "./release-on-demand";
-import { ReleaseCache, sha256, sourceKey } from "./release-cache";
+import { ReleaseCache, releaseCacheFile, sha256, sourceKey } from "./release-cache";
 import { ReleaseCatalog, derivedMetadata } from "./release-catalog";
-import type { StartCommandOptions } from "./types";
+import type { EffectiveOptions } from "./policy-document";
 
 async function checkLocalHistory(rule: ReleasePolicy, cache: ReleaseCache, local: LocalPackages) {
   const key = sourceKey(rule);
@@ -69,7 +70,7 @@ export type SyncedReleases = {
 // unrelated policy edits must not discover new startup-only releases or
 // reset the credential's Retry-After deadline, even across an empty mapping.
 export async function syncGitHubReleases(
-  options: StartCommandOptions, rules: ReadonlyMap<string, ReleasePolicy>, local: LocalPackages, previous?: SyncedReleases
+  options: EffectiveOptions, rules: ReadonlyMap<string, ReleasePolicy>, local: LocalPackages, previous?: SyncedReleases
 ): Promise<SyncedReleases> {
   const session = previous?.session ?? new GitHubSession();
   const sources = new Map<string, Source>();
@@ -81,7 +82,9 @@ export async function syncGitHubReleases(
   }
 
   // Do not take ownership of old resources until the new batch is ready.
-  if (changed.length) await loadBatch(options, changed, local, session, sources);
+  if (changed.length || options.suspendedVersions && Object.keys(options.suspendedVersions).length) {
+    await loadBatch(options, changed, local, session, sources);
+  }
   for (const source of sources.values()) source.owners++;
   return {
     session, sources,
@@ -96,11 +99,21 @@ export async function syncGitHubReleases(
 
 // Sources opened together share a SQLite connection and a single sweep.
 async function loadBatch(
-  options: StartCommandOptions, rules: ReleasePolicy[], local: LocalPackages,
+  options: EffectiveOptions, rules: ReleasePolicy[], local: LocalPackages,
   session: GitHubSession, sources: Map<string, Source>
 ) {
+  // Local-only suspensions need no new database or GitHub credentials.
+  if (!rules.length) {
+    try { await lstat(releaseCacheFile(options)); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+  }
   const cache = await ReleaseCache.open(options);
   try {
+    if (options.suspendedVersions) cache.revokeSuspended(options.suspendedVersions);
+    if (!rules.length) return cache.close();
     for (const rule of rules) cache.activate(rule);
     const client = new GitHubReleases(await githubToken(), session);
     for (const rule of rules) {

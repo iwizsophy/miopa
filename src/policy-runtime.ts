@@ -6,6 +6,7 @@ import { openOsvStore } from "./osv-store";
 import { applyPolicy, type EffectiveOptions } from "./policy-document";
 import { policySource } from "./policy-source";
 import { updatePolicy, workstationNames } from "./policy-store";
+import { policyId } from "./status-probe";
 import { securityPolicy } from "./security-policy";
 import type { RuntimeContext, StartCommandOptions } from "./types";
 
@@ -14,13 +15,14 @@ import type { RuntimeContext, StartCommandOptions } from "./types";
 async function replacePolicy(current: RuntimeContext, options: EffectiveOptions): Promise<RuntimeContext> {
   const security = securityPolicy(options.security);
   assertSharedArchives(options, current.localPackages);
-  const releases = releasePolicies(options.githubReleases);
+  const releases = releasePolicies(options.githubReleases, options.suspendedVersions);
   const packageSources = current.reassign(options.packageSources, releases.keys());
   const rules = current.rules.withShared(options.policyAllowlist);
   const osv = isDeepStrictEqual(current.security?.malware, security?.malware)
     ? current.osv : security?.malware ? await openOsvStore(security.malware) : undefined;
   try {
-    const releaseCache = isDeepStrictEqual(current.options.githubReleases, options.githubReleases)
+    const releaseCache = isDeepStrictEqual(current.options.githubReleases, options.githubReleases) &&
+      isDeepStrictEqual(current.options.suspendedVersions, options.suspendedVersions)
       ? current.releaseCache : await syncGitHubReleases(options, releases, current.localPackages, current.releaseCache);
     return { ...current, security, options, packageSources, rules, osv, releaseCache };
   } catch (error) {
@@ -130,6 +132,20 @@ export async function managedRuntime(raw: StartCommandOptions, initialize: (o: E
   schedule();
   return {
     restrictWrites: !!(current.packageSources.size || options.sharedPolicy),
+    // Unlike acquire(), a local status probe must never initiate a refresh.
+    status() {
+      const now = Date.now();
+      const unavailable = closed || suspended || !!(snapshot && (now < snapshot.checked || now >= snapshot.deadline));
+      return {
+        delivery: unavailable ? "SUSPENDED" : pending || now >= due ? "REFRESH_DUE" : "ACTIVE",
+        revision: snapshot?.document.revision ?? null,
+        policyId: snapshot ? policyId(snapshot.digest) : null,
+        checked: snapshot?.checked ?? null,
+        deadline: snapshot?.deadline ?? null,
+        offline: snapshot?.offline ?? false,
+        suspendedCount: Object.values(snapshot?.document.suspendedVersions ?? {}).reduce((n, versions) => n + Object.keys(versions).length, 0)
+      } as const;
+    },
     async acquire() {
       // Also check elapsed time on wake-up from sleep, before serving data.
       if (pending || Date.now() >= due) await refresh();

@@ -111,6 +111,15 @@ describe("release verify --projects", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("distinguishes existing suspensions from a regression without accessing GitHub", async () => {
+    await policy({}, {}, { suspendedVersions: { [core]: { "2.1.0": { reason: "Investigating" } } } });
+    const report = await verify(0);
+    for (const project of report.projects) expect(project.packages[0]).toMatchObject({
+      change: "EXISTING", before: { reasonCode: "VERSION_SUSPENDED" }, after: { reasonCode: "VERSION_SUSPENDED" }
+    });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("shows existing issues and newly available packages without attributing an old failure to the new release", async () => {
     await save("npm.json", { lockfileVersion: 1, dependencies: {
       alias: { version: "npm:@team/core@2.2.0" }, [core]: { version: "1.0.0" }

@@ -27,6 +27,9 @@ function unavailable(issue: ReleaseProblem): Outcome {
 // Look only at packages in this release. The policy is unchanged on both sides.
 async function availability(projection: ReleaseProjection, rule: ReleasePolicy, version: string,
   integrity: string | undefined, after: boolean): Promise<Outcome> {
+  if (rule.suspended?.has(version)) {
+    return { status: "BLOCK", ...diagnostic("VERSION_SUSPENDED", "Internal version suspended by shared policy.") };
+  }
   if (!eligibleRelease(rule, version)) {
     return { status: "BLOCK", ...diagnostic("GITHUB_POLICY_BLOCK", "Locked version outside the configured release ranges.") };
   }

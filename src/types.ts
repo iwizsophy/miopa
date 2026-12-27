@@ -124,5 +124,5 @@ export type RuntimeContext = {
   };
   mode: MiopaMode;
   npmConfig: NpmConfig;
-  options: StartCommandOptions;
+  options: import("./policy-document").EffectiveOptions;
 };

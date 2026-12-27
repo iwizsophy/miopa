@@ -55,6 +55,7 @@ async function inspectFile(input: Awaited<ReturnType<typeof inputs>>, file: stri
     if (!rule) return { ...result, ...diagnostic("RELEASE_MAPPING_MISSING", "No GitHub Releases mapping for this package.") };
     result.repository = rule.repository;
     if (tag !== version) return { ...result, ...diagnostic("RELEASE_TAG_MISMATCH", "Package version differs from the release tag.") };
+    if (rule.suspended?.has(version)) return { ...result, ...diagnostic("VERSION_SUSPENDED", "Internal version suspended by shared policy.") };
     if (!eligibleRelease(rule, version)) return { ...result, ...diagnostic("GITHUB_POLICY_BLOCK", "Version outside configured ranges.") };
     const matches = input.files.filter(item => matchesReleaseArchive(rule, item));
     if (matches.length !== 1 || matches[0] !== file) {
@@ -95,7 +96,7 @@ export async function runReleaseVerify(args: string[], cwd: string) {
     const text = await readReviewFile(path.resolve(cwd, flags["policy-file"]), policyReadOptions);
     if (!text) throw new Error();
     const doc = await parsePolicy(text);
-    const rules = releasePolicies(doc.githubReleases);
+    const rules = releasePolicies(doc.githubReleases, doc.suspendedVersions);
     if (!rules.size) throw new Error();
     if (doc.expiresAt) expires = Date.parse(doc.expiresAt);
     const assertCurrent = () => {

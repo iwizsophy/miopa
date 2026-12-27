@@ -1,7 +1,7 @@
 import { extname } from "node:path";
 import { readReviewFile } from "./diff-git";
 import { eligibleRelease, releasePolicies } from "./github-release-policy";
-import { invalidLockfile, parseInspectionLock, type LockedPackage } from "./inspection-lock";
+import { invalidLockfile, parseInspectionLock, type LockedPackage, type LockEdge } from "./inspection-lock";
 import { loadPackageSources, matchPackageSource } from "./package-sources";
 import type { PolicyDocument } from "./policy-document";
 import { sourceKey } from "./release-cache";
@@ -28,6 +28,7 @@ function evaluator(doc?: PolicyDocument) {
   }
 
   function decision({ name, alias, integrity }: LockedPackage, version: string) {
+    if (doc?.suspendedVersions?.[name]?.[version]) return "BLOCK suspended";
     const source = matchPackageSource(sources, name);
     const aliasSource = alias && matchPackageSource(sources, alias);
     if (aliasSource && String(aliasSource) !== String(source)) return "REVIEW alias source";
@@ -67,12 +68,12 @@ function evaluator(doc?: PolicyDocument) {
   return { decision, route };
 }
 
-export async function readImpactLock(lockfile: string): Promise<LockedPackage[]> {
+export async function readImpactLock(lockfile: string, edges?: LockEdge[]): Promise<LockedPackage[]> {
   try {
     if (![".json", ".yaml", ".yml"].includes(extname(lockfile).toLowerCase())) throw new Error();
     const content = await readReviewFile(lockfile);
     if (content === undefined) throw new Error();
-    return parseInspectionLock(lockfile, content);
+    return parseInspectionLock(lockfile, content, "inspection", edges);
   } catch {
     throw new Error(invalidLockfile);
   }
