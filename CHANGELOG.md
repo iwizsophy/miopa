@@ -2,6 +2,12 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Preview a workspace configuration, local allowlist and client registry with `miopa init`. Use `--write` to create new files only. Miopa rejects npm global mode and unrelated project roots.
+- Locate registry overrides with `miopa doctor --plan` and see which routes would still bypass Miopa or require review after editing.
+- Run `miopa doctor --setup` before the first sync to check the client, live policy, GitHub listings, locked versions and local server status. All three commands support `--json`.
+
 ## 0.12.0
 
 - **Upgrade workstations and CI runners before enabling `suspendedVersions`.** Older clients reject unknown shared policy fields. Suspend exact internal versions from GitHub Releases or shared `local` sources without releasing the package name. Increase `revision` for each change, including resumption.
@@ -121,6 +127,12 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- `miopa init` で、ワークスペースの設定案、許可リスト、利用側のレジストリ設定を確認できます。`--write` を付けるとファイルを新規作成します。既存ファイルは上書きしません。npm のグローバルモードや、対象のプロジェクトと無関係なルートを検出すると処理を中止します。
+- `miopa doctor --plan` で、取得先を決めた設定と修正案を確認できます。修正後も Miopa を経由しない経路や、確認が必要な項目も分かります。
+- `miopa doctor --setup` で、初回同期前にクライアント、GitHub 上の共有ポリシーと配布状況、固定バージョン、Miopa の稼働状況をまとめて調べられます。三つのコマンドはすべて `--json` に対応しています。
 
 ### 0.12.0
 

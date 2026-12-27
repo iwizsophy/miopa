@@ -238,17 +238,23 @@ async function checkProject({ cwd, values, clients, candidate }: Run, input: Ret
     const offline = candidate && !values["check-npm"] && !values.offline ? "simulation" : !!values.offline;
     const policy = await openRegistryCheck(options, routing.npmConfig, offline, verifyArchives);
     const github = new GitHubCheck(options, verifyArchives || !!values["check-github"], verifyArchives, !!values["fresh-github"], clients);
-    try {
-      if (expired(candidate)) return expiredPolicy;
-      failure = checkError("SOURCE_UNCONFIRMED", "Could not complete the package checks.");
-      const packages = await batch(rows, { client, routing, gates, local, policy, github, verifyArchives }, candidate);
-      if (!packages || expired(candidate)) return expiredPolicy;
-      return checkResult(packages, options.policyRevision);
-    } finally {
-      try { github.close(); } finally { policy.close(); }
-    }
+    failure = checkError("SOURCE_UNCONFIRMED", "Could not complete the package checks.");
+    return await checkLockedPackages(rows, { client, routing, gates, local, policy, github, verifyArchives }, options.policyRevision, candidate);
   } catch {
     return failure;
+  }
+}
+
+// Both check and onboarding use the same decisions, expiry checks and cleanup.
+// The caller supplies one resolved client, policy and GitHub listing session.
+export async function checkLockedPackages(rows: LockedPackage[], context: Context, revision?: number, candidate?: PolicyDocument) {
+  try {
+    if (expired(candidate)) return expiredPolicy;
+    const packages = await batch(rows, context, candidate);
+    if (!packages || expired(candidate)) return expiredPolicy;
+    return checkResult(packages, revision);
+  } finally {
+    try { context.github.close(); } finally { context.policy.close(); }
   }
 }
 

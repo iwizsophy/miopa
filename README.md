@@ -39,6 +39,52 @@ npm install ./miopa-X.Y.Z-dev.RUN_ID.tgz
 
 A local install keeps your global CLI intact. The browser download needs no npm credentials or registry changes. The metadata file is for registry clients. Miopa's automatic GitHub Releases sync skips prereleases.
 
+## Set up an existing project
+
+From the consumer project, preview the files first. Replace `company/npm-policy` with your trusted GitHub repository, or omit `--policy` for local settings only. For a private repository, sign in with `gh auth login` or supply `GH_TOKEN` with read access to Contents. Keep credentials out of the files below.
+
+```sh
+miopa init --policy company/npm-policy
+miopa init --policy company/npm-policy --write
+miopa doctor --setup
+```
+
+`init` uses the installed npm or pnpm client to find the workspace root. Use `--project <dir>` or `--manager npm|pnpm` to select the project or client. The server directory defaults to the root. If npm selects a global installation or an unrelated directory, Miopa stops. Check `npm_config_global` and `npm_config_location` and retry from the workspace root. To keep server credentials and upstream registries separate, use an existing directory such as `--server-dir ../gate` for both commands and start Miopa there.
+
+| File | Initial setting |
+| --- | --- |
+| Server `miopa.config.json` | `enforce` mode and the optional shared repository |
+| Server `miopa.allowlist.json` | Empty local list. Review grants for registry dependencies, including grants from a shared policy. |
+| Client root `.npmrc` | `registry=http://127.0.0.1:4873/` |
+
+Only `--write` creates files. If any target already exists, review the proposed fields and merge them manually. Miopa also refuses creation when `MIOPA_CONFIG`, `MIOPA_MODE`, `MIOPA_HOST`, `MIOPA_PORT` or `MIOPA_ALLOWLIST` is set. Exit code 1 means creation was refused. On an I/O error (2), check the list of files already created. For approved public versions, see the allowlist instructions in Quick Start.
+
+### Find a registry override
+
+```sh
+miopa doctor --plan
+miopa doctor @team/core --plan --json
+```
+
+For example, a user-level `@team:registry` can override a project default. The plan shows the effective setting and proposes an entry for that scope at the workspace root. An environment or command-line override requires a change there. For pnpm, check `registries` in `pnpm-workspace.yaml` as well. When the client only exposes the effective setting, Miopa leaves the source unspecified. Preserve any private upstream mapping in the server configuration before changing a shared `.npmrc`.
+
+If npm rewrites an archive URL with `replace-registry-host`, the default `registry` applies to that URL even when the package has its own scope mapping. Check the suggested registry before regenerating the lockfile. For a wildcard listener, use the loopback address in the plan or supply a reachable `--gate-url`.
+
+`findings` describes current routes. `changes` lists proposed edits. `remaining` shows what still needs attention if those settings take effect, such as direct Git dependencies or fixed archive URLs. Review the source before regenerating a lockfile. Re-run the diagnostic after editing. The plan is local and requires a valid cached copy if a shared policy is configured. Use `--setup` before the first sync.
+
+### Check a new workstation or CI runner
+
+```sh
+miopa doctor --setup --json
+miopa doctor --setup --check-npm --require-running
+```
+
+`--setup` checks Node.js and the selected client, credentials and live GitHub listings where configured, the routing plan, and locked versions with an empty GitHub archive cache in mind. It uses the same verified policy and listings throughout. `REMOTE` means listed on GitHub. Archive contents still require `miopa check --verify-archives`. With a public release waiting period, review source assignments before adding `--check-npm` to allow publication date lookups. A required date that cannot be checked produces an error.
+
+If no lockfile exists, `lockStatus` is `SKIPPED`. Run the check again after generating the lockfile. When only some per-project pnpm lockfiles are missing, `missingLockDirs` lists the affected directories and the check exits with code 2. The local status probe can report `UNCONFIRMED` before startup. Run `miopa start` in the server directory and repeat with `--require-running` to make that result an error. For a running instance, Miopa checks delivery and compares the applied shared revision and content with GitHub.
+
+Use one of `--plan`, `--setup` or `--check-github` at a time. `--setup` covers the entire project. Both new diagnostics leave files and caches unchanged. Exit codes reflect current conditions, even when proposed edits would resolve every finding. Code 0 means no blocking findings in the checks performed, 1 means action is needed, and 2 means a required check could not finish. Use `--json` with `init`, `doctor --plan` or `doctor --setup` for automation.
+
 ## Quick Start
 
 1. **Record a package install.** Start the server in the directory where you want to keep the log and allowlist.
@@ -662,7 +708,7 @@ miopa start --config ./miopa.config.json
 - If access is revoked, the policy expires, content is invalid or a revision is rolled back or edited in place, Miopa refuses to start or suspends delivery on the running server (HTTP 503). Restore access or publish a corrected higher revision and run `miopa update-policy`.
 - A running server remembers the last accepted revision and file hash even if the cache disappears. Keep the policy cache across restarts so Miopa can still detect rollbacks.
 
-`doctor`, `check`, `explain`, `scan`, `import` and `refresh` normally use the cached policy. `doctor --check-github` reads the live policy. `check --policy-file` uses a candidate. On `check`, `--check-github` queries only GitHub Releases. `diff` compares local references and intervals without fetching policy content. See [shared policy details](./POLICY.md).
+`doctor`, `check`, `explain`, `scan`, `import` and `refresh` normally use the cached policy. `doctor --check-github` and `doctor --setup` read the live policy. `check --policy-file` uses a candidate. On `check`, `--check-github` queries only GitHub Releases. `diff` compares local references and intervals without fetching policy content. See [shared policy details](./POLICY.md).
 
 ### Share GitHub Releases mappings
 

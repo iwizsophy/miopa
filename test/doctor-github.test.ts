@@ -1,10 +1,12 @@
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runDoctor } from "../src/doctor";
 import * as client from "../src/doctor-client";
+import * as status from "../src/status-probe";
+import { policyDigest } from "../src/policy-store";
 
 const gh = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ execFile: gh }));
@@ -54,7 +56,7 @@ beforeEach(async () => {
   await writeFile(path.join(root, ".npmrc"), "registry=" + gate + "\n");
   const settings = { registry: gate };
   vi.spyOn(client, "inspectClient").mockImplementation(async dir => ({
-    root: dir, manager: "npm", settings, registries: client.clientRegistries(settings, "npm"),
+    root: dir, manager: "npm", settings, version: async () => "12.0.0", origins: new Map(), registries: client.clientRegistries(settings, "npm"),
     lockDirs: [dir], ignoredConfigs: [], manifests: [{ label: "package.json", data: {} }]
   }));
   await config({ githubReleases });
@@ -307,5 +309,97 @@ describe("miopa doctor --check-github", () => {
     await config({ sharedPolicy, githubReleases });
     await diagnose(2);
     expect(paths()).toEqual([policyPath]);
+  });
+
+  const setup = async (version?: string) => {
+    const file = path.join(root, "package-lock.json");
+    if (version) await writeFile(file, JSON.stringify({ lockfileVersion: 3,
+      packages: { ["node_modules/" + name]: { version } } }));
+    try {
+      const result = await runDoctor(["--setup", "--json"], root);
+      expect(result.lines).toHaveLength(1);
+      expect(result.lines[0]).not.toMatch(/secret-credential|secret-fallback|secret-response|_authToken/);
+      const report = JSON.parse(result.lines[0]);
+      expect(report.exitCode).toBe(result.exitCode);
+      return report;
+    } finally {
+      if (version) await unlink(file);
+    }
+  };
+
+  it("uses one credential, document and listing session for setup with no snapshot and no cache writes", async () => {
+    await config({ sharedPolicy });
+    const report = await setup("1.0.0");
+    expect(report).toMatchObject({ exitCode: 0, policy: { authSource: "GH_TOKEN", revision: 17 },
+      lockStatus: "CHECKED", lockCheck: { policyRevision: 17, packages: [{ name, source: "github", status: "REMOTE" }] },
+      github: { packages: [{ name, exitCode: 0 }] } });
+    expect(paths()).toEqual([policyPath, listing, assets(1)]);
+    for (const [, options] of fetcher.mock.calls) {
+      expect(new Headers(options?.headers).get("authorization")).toBe("Bearer " + token);
+    }
+    expect(gh).not.toHaveBeenCalled();
+  });
+
+  it("reports an older locked version missing on first startup even when startup listings pass", async () => {
+    await config({ sharedPolicy });
+    routes[listing] = [tag(1, "1.0.0"), tag(2, "1.1.0")];
+    routes[assets(2)] = [archive(22, "widget-1.1.0.tgz")];
+    expect(await setup("1.0.0")).toMatchObject({ exitCode: 1, github: { exitCode: 0 },
+      lockCheck: { summary: { MISSING: 1 }, packages: [{ reasonCode: "GITHUB_NOT_SELECTED" }] } });
+  });
+
+  it("honors remote suspensions before a first sync and avoids printing their private reason", async () => {
+    await config({ sharedPolicy });
+    routes[policyPath] = { ...document, suspendedVersions: { [name]: { "1.0.0": { reason: "secret-response" } } } };
+    expect(await setup("1.0.0")).toMatchObject({ exitCode: 1, lockCheck: {
+      packages: [{ status: "BLOCK", reasonCode: "VERSION_SUSPENDED" }] } });
+  });
+
+  it("never substitutes a cached or unprotected route when policy access fails", async () => {
+    await config({ sharedPolicy });
+    routes[policyPath] = () => new Response("secret-response", { status: 404 });
+    const failure = await setup("1.0.0");
+    expect(failure.exitCode).toBe(1);
+    expect(failure.lockCheck).toBeUndefined();
+    expect(failure.routing).toBeUndefined();
+    expect(failure.policy.messages.join(" ")).toContain("Contents read");
+    expect(paths()).toEqual([policyPath]);
+  });
+
+  it("compares both the revision and the actual document to the live policy", async () => {
+    await config({ sharedPolicy });
+    const live = { revision: 17, policyId: status.policyId(policyDigest(JSON.stringify(document))),
+      checked: Date.now(), deadline: Date.now() + 60000, offline: false, suspendedCount: 0, delivery: "ACTIVE" as const };
+    const probe = vi.spyOn(status, "probe").mockResolvedValue(live);
+    expect(await setup()).toMatchObject({ exitCode: 0, server: { policy: "MATCH" } });
+    probe.mockResolvedValue({ ...live, policyId: "0".repeat(64) });
+    expect(await setup()).toMatchObject({ exitCode: 1, server: { policy: "DIFFERENT" } });
+    probe.mockResolvedValue({ ...live, offline: true });
+    expect(await setup()).toMatchObject({ exitCode: 1, server: { offline: true, message: expect.stringContaining("offline") } });
+    probe.mockResolvedValue(live);
+    routes[assets(1)] = () => {
+      probe.mockResolvedValue({ ...live, delivery: "SUSPENDED" });
+      return Response.json([widget]);
+    };
+    expect(await setup()).toMatchObject({ exitCode: 1, server: { delivery: "SUSPENDED" } });
+  });
+
+  it("fails the whole setup if the verified shared document expires during release checks", async () => {
+    await config({ sharedPolicy });
+    const now = Date.now();
+    routes[policyPath] = { ...document, expiresAt: new Date(now + 60_000).toISOString() };
+    routes[assets(1)] = () => {
+      vi.spyOn(Date, "now").mockReturnValue(now + 61_000);
+      return Response.json([widget]);
+    };
+    const report = await setup("1.0.0");
+    expect(report).toMatchObject({ exitCode: 2, lockStatus: "ERROR", lockCheck: { reasonCode: "POLICY_EXPIRED" } });
+    expect(report.errors.join(" ")).toContain("expired during inspection");
+  });
+
+  it("does not trust arbitrary text from a package manager version command", async () => {
+    const inspected = await client.inspectClient(root);
+    vi.mocked(client.inspectClient).mockResolvedValue({ ...inspected, version: async () => "secret-response" });
+    expect(await setup()).toMatchObject({ exitCode: 2, runtime: { supported: false, version: null } });
   });
 });

@@ -16,6 +16,7 @@ import type { StartCommandOptions } from "./types";
 type Snapshot = { document: PolicyDocument; digest: string; checked: number; deadline: number; offline: boolean };
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+export { hash as policyDigest };
 
 function cachePath(options: StartCommandOptions, local = false) {
   const root = process.env.MIOPA_POLICY_CACHE_DIR;
