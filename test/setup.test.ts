@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -366,5 +366,17 @@ snapshots:
     expect(json(await setup())).toMatchObject({ routing: {
       changes: [{ proposal: "registry=http://[::1]:4873/" }], remaining: [] } });
     expect(json(await plan("--gate-url", "http://[::]:4873/")).exitCode).toBe(2);
+  });
+
+  it("counts a pnpm root only once when the CLI expands its directory alias", async () => {
+    await put(config, { mode: "through" }, server);
+    await put(".npmrc", "registry=" + gate);
+    await put("pnpm-workspace.yaml", "packages: [packages/*]\nsharedWorkspaceLockfile: false\n");
+    await put("package.json", { name: "app", dependencies: { explicit: "npmjs:other@1.0.0" } });
+    const alias = path.join(root, "workspace-alias");
+    await symlink(app, alias, process.platform === "win32" ? "junction" : "dir");
+    const result = json(await setup("--project", alias));
+    expect(result).toMatchObject({ exitCode: 1, lockStatus: "SKIPPED",
+      missingLockDirs: [alias], routing: { root: alias, findings: [{ code: "PREFIX", package: "other" }] } });
   });
 });

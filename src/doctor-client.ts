@@ -236,7 +236,7 @@ export async function inspectClient(project: string, requested?: Manager) {
   const manifestText = await readOptional(manifestPath);
   const manifest = manifestText === undefined ? {} : parseObject(manifestText, manifestPath);
   const manifests: { label: string; data: Manifest }[] = [{ label: manifestPath, data: manifest }];
-  const projectDirs = new Set([root]);
+  const projectDirs = [root];
   if (manager === "npm" && manifest.workspaces) {
     const workspaceFields = ["name", "dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
     const members = parseObject(await run(["pkg", "get", ...workspaceFields, "--workspaces", "--json"], root), "npm workspaces");
@@ -259,10 +259,16 @@ export async function inspectClient(project: string, requested?: Manager) {
     let members: unknown;
     try { members = JSON.parse(listing); } catch { /* Report without echoing raw output. */ }
     if (!Array.isArray(members)) throw new Error("pnpm did not return its workspace projects.");
+    // pnpm may expand an 8.3 path or resolve a junction. Read each physical
+    // project once while retaining the caller's spelling in diagnostics.
+    const seen = new Set([await realpath(root)]);
     for (const member of members) {
       const dir = object(member).path;
-      if (typeof dir !== "string" || path.resolve(dir) === path.resolve(root)) continue;
-      projectDirs.add(dir);
+      if (typeof dir !== "string") continue;
+      const physical = await realpath(dir);
+      if (seen.has(physical)) continue;
+      seen.add(physical);
+      projectDirs.push(dir);
       const label = path.join(dir, "package.json");
       const memberText = await readOptional(label);
       if (memberText !== undefined) manifests.push({ label, data: parseObject(memberText, label) });
@@ -279,7 +285,7 @@ export async function inspectClient(project: string, requested?: Manager) {
   const lockDir = settings.lockfileDir ?? settings["lockfile-dir"];
   const shared = settings.sharedWorkspaceLockfile ?? settings["shared-workspace-lockfile"];
   const lockDirs = manager === "pnpm" && typeof lockDir === "string" ? [path.resolve(root, lockDir)] :
-    manager === "pnpm" && (shared === false || shared === "false") ? [...projectDirs] : [root];
+    manager === "pnpm" && (shared === false || shared === "false") ? projectDirs : [root];
   if (manager === "pnpm") {
     const rc = await readOptional(path.join(root, ".npmrc"));
     for (const line of rc?.split(/\r?\n/) ?? []) {
