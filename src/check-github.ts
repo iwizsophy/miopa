@@ -88,6 +88,7 @@ export class GitHubCheck {
   }
 
   private async inspectVersion(rule: ReleasePolicy, version: string, integrity?: string, hash?: string): Promise<Result> {
+    if (rule.suspended?.has(version)) return { status: "BLOCK", ...advice("VERSION_SUSPENDED"), reason: "Internal version suspended by shared policy" };
     if (!eligibleRelease(rule, version)) return { status: "BLOCK", ...advice("GITHUB_POLICY_BLOCK"), reason: "Version outside GitHub release policy" };
     try {
       const db = await this.database().catch(() => { throw new InvalidCache(); });

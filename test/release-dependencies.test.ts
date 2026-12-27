@@ -136,6 +136,17 @@ describe("miopa release verify --check-dependencies", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("excludes suspended tags before selecting startup dependencies and explains blocked ranges", async () => {
+    await writeFile(path.join(root, "policy.json"), JSON.stringify({ schemaVersion: 1, revision: 2,
+      githubReleases: { [parent]: uiRule, [core]: coreRule },
+      suspendedVersions: { [core]: { "1.5.0": { reason: "Investigating" } } } }));
+    await pack({ dependencies: { [core]: "^1", legacy: "npm:" + core + "@1.5.0" }, peerDependencies: { [core]: "~1.5" } });
+    listings([old, recent], [asset]);
+    const rows = (await verify(1)).dependencies;
+    expect(rows).toMatchObject([{ status: "PASS", version: "1.2.0" },
+      { status: "FAIL", reasonCode: "VERSION_SUSPENDED" }, { status: "FAIL", reasonCode: "VERSION_SUSPENDED" }]);
+  });
+
   it("resolves npm aliases and shares the repository listing and asset checks across dependencies", async () => {
     const util = "@team/util";
     await policy({ [core]: coreRule, [util]: { ...coreRule, assetPattern: "util.tgz" } });

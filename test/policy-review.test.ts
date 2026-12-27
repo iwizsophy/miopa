@@ -129,6 +129,20 @@ describe("miopa policy diff --projects", () => {
     expect(report).not.toHaveProperty("projects");
   }, 30_000);
 
+  it("distinguishes suspension, resumption and reason changes without publishing notes", async () => {
+    const policy = (reason: string) => ({ schemaVersion: 1 as const, revision: 6, packageSources: { a: "local" },
+      suspendedVersions: { a: { "1.0.0": { reason } } } });
+    const pause = policy("SECRET");
+    await writeFile(file, JSON.stringify(pause));
+    await save({ projects: [app, shared] });
+    const report = await json(1, ...args);
+    expect(report.reviews).toContainEqual(expect.objectContaining({ code: "VERSION_SUSPENDED", subject: "a@1.0.0" }));
+    expect(report.projects[0].impact[0].after).toBe("BLOCK suspended");
+    expect(report.summary.newlyBlocked).toBe(1);
+    expect(compareSharedPolicy(pause, policy("Correction"))[0].code).toBe("SUSPENSION_REASON_CHANGED");
+    expect(compareSharedPolicy(pause, { ...pause, suspendedVersions: {} })[0].code).toBe("VERSION_RESUMED");
+  });
+
   it("resolves paths relative to the list, reports newly blocked projects and separates unchanged decisions", async () => {
     await writeFile(file, JSON.stringify({
       schemaVersion: 1, revision: 6, packageSources: { a: "https://registry.npmjs.org/" },

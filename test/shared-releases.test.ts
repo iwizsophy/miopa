@@ -4,14 +4,16 @@ import path from "node:path";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { parsePolicy } from "../src/policy-document";
 import { runCheck } from "../src/check";
 import { runRefresh } from "../src/refresh-metadata";
 import { resolveStartCommandOptions } from "../src/config";
 import { runExplain } from "../src/explain";
 import { runImport } from "../src/import-package";
 import * as osv from "../src/osv-store";
-import { sha256 } from "../src/release-cache";
+import { releaseCacheFile, sha256 } from "../src/release-cache";
 import { createServer } from "../src/server";
+import { runStatus } from "../src/status";
 import { runUpdatePolicy } from "../src/update-policy";
 
 const name = "@team/widget";
@@ -120,6 +122,117 @@ describe("GitHub Releases from a shared policy", () => {
     expect(calls.splice(0).filter(url => url.origin !== "https://api.github.com")).toEqual([]);
   });
 
+  const suspension = { suspendedVersions: { [name]: { "1.1.0": { reason: "Defect under investigation" } } } };
+
+  it("rejects unassigned names, non-exact versions and unsafe suspension notes", async () => {
+    const parse = (suspendedVersions: unknown, sources: object = reservation) =>
+      parsePolicy(JSON.stringify({ schemaVersion: 1, revision: 1, ...sources, suspendedVersions }));
+    for (const value of [null, [], { [name]: {} }, { [name.toUpperCase()]: { "1.0.0": { reason: "x" } } },
+      ...["v1.0.0", "1.x", "1.0.0+other", "*"].map(v => ({ [name]: { [v]: { reason: "x" } } })),
+      ...[null, {}, { reason: " " }, { reason: "x\nline" }, { reason: "x".repeat(241) },
+        { reason: "ok", extra: 1 }].map(entry => ({ [name]: { "1.1.0": entry } }))]) {
+      await expect(parse(value)).rejects.toThrow("Invalid shared policy");
+    }
+    await expect(parse(suspension.suspendedVersions, { packageSources: { [name]: "https://example.org" } })).rejects.toThrow();
+    await expect(parse(suspension.suspendedVersions, { packageSources: {} })).rejects.toThrow();
+  });
+
+  it.each([true, false])("suspends the latest protected release on refresh and requires revalidation to resume (onDemand=%s)", async onDemand => {
+    const prior = await publish("1.0.0");
+    const blocked = await publish("1.1.0");
+    const settings = mapping({ keepVersions: ["1.1.0"], onDemand });
+    document = { schemaVersion: 1, revision: 1, ...settings };
+    const app = await start();
+    const before = (await app.inject(metadata)).json().versions["1.1.0"];
+    const url = new URL(before.dist.tarball).pathname;
+    expect((await app.inject(url)).rawPayload).toEqual(blocked.bytes);
+    const count = calls.length;
+    refresh(2, { ...settings, ...suspension });
+    for (const path of [url, standard("1.1.0")]) {
+      for (const method of ["GET", "HEAD"] as const) expect((await app.inject({ url: path, method })).statusCode).toBe(404);
+    }
+    const available = await listed(app, ["1.0.0"]);
+    expect((await app.inject(metadata)).json()["dist-tags"].latest).toBe("1.0.0");
+    expect((await app.inject(available("1.0.0"))).rawPayload).toEqual(prior.bytes);
+    expect(calls.slice(count).some(call => call.pathname.endsWith("/assets/" + blocked.id))).toBe(false);
+    const reason = await runExplain([name + "@1.1.0"], root);
+    expect(reason.exitCode).toBe(1);
+    expect(reason.lines.join(" ")).toContain("Defect under investigation");
+    offline = true;
+    const restarted = await start();
+    expect((await restarted.inject(url)).statusCode).not.toBe(200);
+    await listed(restarted, ["1.0.0"]);
+    offline = false;
+    refresh(3, settings);
+    expect((await app.inject(url)).rawPayload).toEqual(blocked.bytes);
+    expect(calls.slice(count).some(call => call.pathname.endsWith("/assets/" + blocked.id))).toBe(true);
+  });
+
+  it.each([reservation, mapping({ assetPattern: "*.tgz" })])("revokes prior GitHub access even when the source changes with the suspension (%j)", async next => {
+    await publish("1.1.0");
+    const app = await start();
+    const url = (await listed(app, ["1.1.0"]))("1.1.0");
+    expect((await app.inject(url)).statusCode).toBe(200);
+    refresh(2, { ...next, ...suspension });
+    expect((await app.inject(url)).statusCode).toBe(404);
+    rateLimited = true;
+    refresh(3, mapping());
+    expect((await app.inject(url)).statusCode).toBe(404);
+    expect((await app.inject(standard("1.1.0"))).statusCode).toBe(404);
+  });
+
+  it("does not discover startup-only releases when only the suspension reason changes", async () => {
+    await publish("1.0.0");
+    document = { schemaVersion: 1, revision: 1, ...mapping(), ...suspension };
+    const app = await start();
+    await publish("1.2.0");
+    const before = calls.length;
+    refresh(2, { ...mapping(), suspendedVersions: { [name]: { "1.1.0": { reason: "New reason" } } } });
+    await listed(app, ["1.0.0"]);
+    expect(calls.slice(before)).toHaveLength(1);
+    expect((await runExplain([name + "@1.1.0"], root)).lines.join(" ")).toContain("New reason");
+  });
+
+  it("keeps a suspended digest pinned even if the GitHub asset is replaced before resumption", async () => {
+    const first = await publish("1.1.0");
+    const app = await start();
+    const url = (await listed(app, ["1.1.0"]))("1.1.0");
+    refresh(2, { ...mapping(), ...suspension });
+    expect((await app.inject(url)).statusCode).toBe(404);
+    first.bytes = Buffer.concat([first.bytes, Buffer.alloc(4)]);
+    refresh(3, mapping());
+    expect((await app.inject(url)).statusCode).toBe(404);
+    expect((await app.inject(metadata)).statusCode).toBe(404);
+  });
+
+  it("fails closed when a local-only suspension cannot revoke the previous GitHub cache", async () => {
+    document = { schemaVersion: 1, revision: 1, ...reservation };
+    const app = await start();
+    const file = releaseCacheFile(await resolveStartCommandOptions([], root));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, "not a release database");
+    refresh(2, { ...reservation, ...suspension });
+    expect((await app.inject(metadata)).statusCode).toBe(503);
+    expect(calls.every(url => url.pathname.includes("/team/policy/"))).toBe(true);
+  });
+
+  it("blocks a previously indexed local archive through a shared scope and restores the original after review", async () => {
+    const manual = await publish("1.1.0");
+    await configure({ localDir: path.dirname(manual.file) });
+    document = { schemaVersion: 1, revision: 1, ...reservation };
+    const app = await start();
+    const url = (await listed(app, ["1.1.0"]))("1.1.0");
+    refresh(2, { ...reservation, ...suspension });
+    expect((await app.inject(metadata)).statusCode).toBe(404);
+    for (const method of ["HEAD", "GET"] as const) {
+      const response = await app.inject({ method, url });
+      expect(response.statusCode).toBe(403);
+      expect(response.body).not.toContain("Defect");
+    }
+    refresh(3, reservation);
+    expect((await app.inject(url)).rawPayload).toEqual(manual.bytes);
+  });
+
   it("reserves the exact name, preserves explicit versions and explains the cached source without network access", async () => {
     const kept = await publish("0.5.0");
     await publish("1.0.0");
@@ -138,6 +251,74 @@ describe("GitHub Releases from a shared policy", () => {
     expect(denied.exitCode).toBe(1);
     expect(denied.lines.join("\n")).toMatch(/BLOCK Version outside/);
     expect(calls).toHaveLength(before);
+  });
+
+  it("does not label a different cached policy at the same revision as applied", async () => {
+    document = { schemaVersion: 1, revision: 1, ...mapping(), ...suspension };
+    const app = await start();
+    const address = await app.listen({ host: "127.0.0.1", port: 0 });
+    const flags = ["--port", new URL(address).port];
+    vi.stubEnv("MIOPA_POLICY_CACHE_DIR", path.join(root, "restored-policy"));
+    document = { schemaVersion: 1, revision: 1, ...mapping(),
+      suspendedVersions: { [name]: { "1.0.0": { reason: "Other decision" } } } };
+    await runUpdatePolicy([], root);
+    const result = await runStatus([...flags, "--json"], root);
+    expect(JSON.parse(result.lines[0])).toMatchObject({ delivery: "ACTIVE", exitCode: 1,
+      policy: { state: "DIFFERENT", appliedRevision: 1, cachedRevision: 1, appliedSuspensions: 1 } });
+    expect((await runStatus(flags, root)).lines.join(" ")).toContain("[cached] " + name + "@1.0.0 Other decision");
+  });
+
+  it("compares the actual live revision with cache-only updates without refreshing GitHub or exposing reasons over HTTP", async () => {
+    const body = await publish("1.1.0");
+    const app = await start();
+    const address = await app.listen({ host: "127.0.0.1", port: 0 });
+    const flags = ["--port", new URL(address).port];
+    async function status(code: number) {
+      const count = calls.length;
+      const result = await runStatus([...flags, "--json"], root);
+      expect(result.exitCode, result.lines[0]).toBe(code);
+      expect(result.lines[0]).not.toMatch(/test-token|team\/packages|fixture-/);
+      expect(calls).toHaveLength(count);
+      return JSON.parse(result.lines[0]);
+    }
+    expect(await status(0)).toMatchObject({ delivery: "ACTIVE", policy: { state: "MATCH", appliedRevision: 1 },
+      github: { packages: 1, cachedVersions: 1, archiveBytes: body.bytes.length, versions: [
+        { name, version: "1.1.0", checkedAt: new Date(now).toISOString(), graceUntil: new Date(now + 72 * 3_600_000).toISOString() }
+      ] } });
+    document = { schemaVersion: 1, revision: 2, ...mapping(), ...suspension };
+    await runUpdatePolicy([], root);
+    expect((await status(1)).policy).toMatchObject({ state: "DIFFERENT", appliedRevision: 1, cachedRevision: 2,
+      appliedSuspensions: 0, cachedSuspensions: [{ name, version: "1.1.0", reason: "Defect under investigation" }] });
+    now += 60_000;
+    expect((await status(1)).delivery).toBe("REFRESH_DUE");
+    expect((await app.inject(metadata)).statusCode).toBe(404);
+    expect(await status(0)).toMatchObject({ policy: { state: "MATCH", appliedRevision: 2, appliedSuspensions: 1 },
+      github: { cachedVersions: 0 } });
+    expect((await runStatus(flags, root)).lines.join(" ")).toContain(name + "@1.1.0 Defect under investigation");
+    const url = "/-/miopa/status";
+    const headers = { "x-miopa-status": "1" };
+    for (const input of [{ url }, { url, headers, remoteAddress: "192.0.2.1" }, { url, headers: { ...headers, origin: "http://localhost" } },
+      { url, headers: { ...headers, "x-forwarded-for": "127.0.0.1" } }]) {
+      expect((await app.inject(input)).statusCode).toBe(404);
+    }
+    const response = await app.inject({ url, headers, remoteAddress: "127.0.0.1" });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.body).not.toMatch(/widget|Defect|team|token/);
+    offline = true;
+    now += 60_000;
+    await app.inject(metadata);
+    expect((await status(1)).policy.offline).toBe(true);
+    offline = false;
+    refresh(3, { ...mapping(), suspendedVersions: { [name]: {} } });
+    expect((await app.inject(metadata)).statusCode).toBe(503);
+    expect(await status(2)).toMatchObject({ delivery: "SUSPENDED", policy: { state: "UNAVAILABLE" } });
+    refresh(4, mapping());
+    await listed(app, ["1.1.0"]);
+    expect((await status(0)).policy.appliedRevision).toBe(4);
+    await app.close();
+    apps.delete(app);
+    expect(await status(2)).toMatchObject({ delivery: "UNCONFIRMED", policy: { state: "CACHED_ONLY", appliedRevision: null } });
   });
 
   it("applies the cached release source to offline checks and explicit metadata refresh", async () => {

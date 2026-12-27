@@ -23,6 +23,14 @@ Validate a proposed file before merging it. Compare revisions against the base c
 - `miopa check --policy-file <path>` evaluates a candidate in place of the cached shared document. It uses the same workstation settings, routing, local archives and registry checks as a normal check. The simulation stays offline by default. After reviewing the proposed sources, add `--check-github` to inspect release listings, `--check-npm` to look up public npm release dates, or both. Use `--fresh-github` to include live listings and check an empty GitHub archive cache. Use `policy diff` to check the revision against Git.
 - `miopa policy diff --base <ref> --projects <path>` compares both policy revisions against each named lockfile independently. A project that cannot be read is an error even if other projects have no findings. Project labels appear in the report. Lockfile paths and registry credentials do not.
 
+### Temporary suspension of internal versions
+
+The delivery contract covers three related problems.
+
+1. Operators need to stop one exact version without removing the GitHub release or releasing the package name. Only a shared GitHub mapping or a shared `local` assignment may carry a suspension. Apply the rule before choosing the latest version, honoring retention, or serving a manual archive. Keep digest history. Require a new policy revision to resume delivery.
+2. Operators need to locate affected locks and review possible replacements before rollout. Keep policy comparisons offline. Report locked versions as blocked even if a compatible replacement might exist. Never edit projects or install a substitute.
+3. A downloaded policy can differ from the one a running process enforces. Report the running revision separately from a cached document and never claim that a cache refresh proves activation. Keep status local to the workstation and exclude credentials.
+
 ### Retiring internal names
 
 GitHub release mappings and `local` package sources reserve names. Keep a portable record of retired names in the policy so that a new workstation also knows about them. The workstation keeps its previous reservations when a later document omits them. Only an explicit `unreserve` entry may release a reservation. A scope and an exact name are separate reservations. An unavailable GitHub source never authorizes a registry fallback. A successful startup also reserves exact names from `--local-dir` on that workstation. Removing the directory setting does not clear them. Remove the files before using `unreserve` locally. A shared policy cannot release a workstation reservation.
@@ -144,6 +152,27 @@ When another mapping uses the same repository, Miopa checks asset listings for t
 
 Omit `--file` to read `miopa.policy.json` or start revision 1 if it is missing. An existing policy must be valid and remain unexpired through generation. The proposal increments its revision. Exit code 0 emits the complete candidate on standard output. Exit code 2 reports a failure on standard error and leaves standard output empty. Redirect to a different file. The command never edits or publishes the source policy. `--keep-latest 5` only prints a workstation hint on standard error. Merge the field into `sharedPolicy` on each workstation if the same retention count should apply to all shared mappings.
 
+## Preview and recover from a suspension
+
+1. Upgrade every workstation and CI runner to a version supporting `suspendedVersions`. Add the [shared policy entry](./README.md#suspend-one-internal-version) and increment the revision. Use an exact lower-case name assigned by this document to GitHub Releases or `local`. The inner object must have at least one canonical SemVer key without a build suffix, range or leading `v`. Each value has exactly one field, `reason`, a nonblank string of at most 240 UTF-16 code units without controls, formatting characters or line separators.
+2. Run `policy validate` and `policy diff --base origin/main --projects ./miopa.projects.json` offline. Review `VERSION_SUSPENDED`, `VERSION_RESUMED` and `SUSPENSION_REASON_CHANGED`. A newly denied lock changes to `BLOCK suspended`. Reasons themselves stay out of the diff and HTTP responses.
+3. Run `miopa release impact @team/widget@1.4.2 --projects ./miopa.projects.json --policy-file ./miopa.policy.json --json`. This adds a hypothetical suspension to the supplied policy in memory. Omit the policy flag for the original offline usage check. With a policy, only matched GitHub packages trigger listing requests. Shared `local` sources also support exact prerelease versions with `--policy-file`. Check the manual archive inventory for replacements. No remote archive, sidecar body or npm registry request is needed.
+4. Check each `IMPACT` project's `recovery` entries. Each includes a known dependency path and a suggestion. Paths show one shortest known route to a parent, with up to 64 package steps. Miopa follows `requires` in npm v1 locks, including hoisted copies, and distinguishes pnpm snapshots with different peer dependencies. Partial locks can show just the target. Miopa tries the highest permitted listed version satisfying each recorded range first. It checks the configured asset pattern, listing digest and startup selection, excluding all suspended versions. If only an incompatible candidate is available, `satisfiesRange` is false. An unknown requirement omits the field. A resolved pnpm snapshot by itself provides no range. A listed candidate might still fail archive, peer or transitive checks. Always re-resolve and verify the resulting lock before rollout.
+5. The simulation reports `simulation: true` and `policyRevision`. Exit 0 means no matching registry use, 1 means potential use even with a compatible replacement, and 2 means invalid input or an incomplete check. A failed GitHub lookup preserves matches and adds `recoveryError`. A lock alone cannot prove the actual upstream.
+
+Roll out the reviewed policy normally. Each new request after activation uses the new revision. The stop takes precedence over retention, on-demand lookup, cached bytes and manually registered archives. Startup selects the highest remaining eligible version. An empty index and unknown GitHub URLs return 404. Direct access to an indexed suspended manual archive returns 403 (`MIOPA_VERSION_SUSPENDED`). Shared GitHub names still reject manual overrides. A suspension does not release name reservations or modify GitHub. Previously downloaded copies can outlive a suspension.
+
+Only remove the suspension in a higher revision after review. On suspension Miopa discards cached GitHub bodies, metadata and offline grants for that name and version across all previous source mappings in this configuration. It keeps the digest history for each mapping. A changed archive at that version remains unacceptable. Recheck permissions, availability, hashes and project locks. Editing only the reason does not resynchronize startup-only mappings.
+
+## Inspect a running instance
+
+`miopa status [--server-dir <dir>] [--config <path>] [--port <port>] [--json]` checks the configured local listener and reads the cache without applying changes, extending deadlines or contacting GitHub. Use the server's environment and configuration. The port override supports a server started with `--port`. The HTTP probe uses numeric loopback only. It reports operational state, counts, revision, timestamps and opaque identifiers for comparing configuration and policy content. The CLI reads details from the local store. Keep the report private.
+
+- `delivery` is `ACTIVE`, `REFRESH_DUE`, `SUSPENDED` (global policy failure) or `UNCONFIRMED`. Individual suspensions can coexist with active delivery.
+- `policy.state` is `NONE` without a shared policy, `MATCH` for the same revision and document bytes, `DIFFERENT` when either differs, `CACHED_ONLY` without a matching running instance, or `UNAVAILABLE` without a usable policy cache. Compare `appliedRevision`, `cachedRevision` and `appliedSuspensions`. Only interpret `cachedSuspensions` as active when the state is `MATCH` and delivery is `ACTIVE`. If a restored cache has different content at the same revision, check the source and use a higher revision to correct it. `checkedAt` and `validUntil` refer to the server. `cachedAt` and `cachedUntil` refer to the saved copy.
+- `github` reports the configured mappings, compressed archive and metadata payload sizes in bytes, and per-archive check and grace times in UTC. Counts exclude digest-only history and unrelated cache files. These are storage statistics. Use `miopa check --check-github` to confirm access.
+- Exit 0 means the live check succeeded, including when specific versions are intentionally blocked. Exit 1 flags a policy difference, an offline policy, a pending check or a global stop. Exit 2 takes precedence for invalid input, an unavailable cache or an unconfirmed server.
+
 ## Review a policy change
 
 Run these commands from the policy checkout before publishing a revision.
@@ -216,6 +245,7 @@ Use `reasonCode` in automation. Read `reason` (or `error`) and `suggestions` for
 
 | Code | Next step |
 | --- | --- |
+| `VERSION_SUSPENDED` | Run `miopa explain name@version`. Update the lock to a verified replacement or wait for a reviewed resumption. |
 | `INVALID_OPTIONS`, `PROJECT_LIST_INVALID` | Review the command options, URLs and project list before rerunning the check. |
 | `POLICY_EXPIRED` | Obtain a current candidate and rerun the check. A project in progress loses its partial results and subsequent projects get the same error. |
 | `GITHUB_NOT_RETAINED` | Run `--fresh-github` to check the asset listing before considering changes. |

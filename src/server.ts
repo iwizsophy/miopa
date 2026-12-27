@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { randomUUID } from "node:crypto";
 import semver from "semver";
 
+import { loopback, statusId, statusPath } from "./status-probe";
 import { managedRuntime } from "./policy-runtime";
 import type { EffectiveOptions } from "./policy-document";
 import { comparePin, registryRules } from "./registry-rules";
@@ -280,6 +281,7 @@ function sendMiopaError(
     | "MIOPA_INVALID_REQUEST"
     | "MIOPA_INVALID_TARBALL_REQUEST"
     | "MIOPA_TARBALL_BLOCKED"
+    | "MIOPA_VERSION_SUSPENDED"
     | "MIOPA_LOCAL_TARBALL_NOT_FOUND"
     | "MIOPA_LOCAL_PACKAGE_NOT_FOUND"
     | "MIOPA_SOURCE_RESTRICTED"
@@ -639,7 +641,9 @@ async function sendLocalMetadata(
   request: FastifyRequest, reply: FastifyReply, runtime: RuntimeContext, requestId: string, packageName: string
 ): Promise<void> {
   const releases = runtime.releaseCache.get(packageName);
-  const archives = releases ? await releases.metadata() : runtime.localPackages.byName.get(packageName);
+  const indexed = releases ? await releases.metadata() : runtime.localPackages.byName.get(packageName);
+  const blocked = runtime.options.suspendedVersions?.[packageName];
+  const archives = blocked && indexed ? new Map([...indexed].filter(([version]) => !blocked[version])) : indexed;
   const audit = {
     mode: runtime.mode, package: packageName, requestId, requestPath: getRequestPath(request),
     requestedSpec: null, upstream: "local", userAgent: getRequestUserAgent(request), version: null
@@ -679,8 +683,14 @@ async function sendLocalTarball(
     userAgent: getRequestUserAgent(request),
     version: archive?.manifest.version ?? null
   };
+  if (archive && runtime.options.suspendedVersions?.[packageName]?.[archive.manifest.version]) {
+    sendMiopaError(reply.header("cache-control", "no-store"), requestId, runtime.options, 403,
+      "MIOPA_VERSION_SUSPENDED", "blocked", "Internal version suspended by shared policy.");
+    logEvent(runtime, { ...audit, event: "tarball_blocked", reason: "version suspended", statusCode: 403 });
+    return;
+  }
   if (!archive) {
-    sendMiopaError(reply, requestId, runtime.options, 404, "MIOPA_LOCAL_TARBALL_NOT_FOUND",
+    sendMiopaError(reply.header("cache-control", "no-store"), requestId, runtime.options, 404, "MIOPA_LOCAL_TARBALL_NOT_FOUND",
       "not found", "Local tarball is not in the current index.");
     logEvent(runtime, { ...audit, event: "tarball_blocked", reason: "unknown local tarball", statusCode: 404 });
     return;
@@ -1105,6 +1115,17 @@ async function prepareServer(options: StartCommandOptions, listen: boolean): Pro
     if (manager && (!manager.restrictWrites || request.method === "GET" || request.method === "HEAD")) return;
     await handler(request, reply);
     return reply;
+  });
+  // This endpoint works during a policy outage too. Only return operational
+  // counters. Detailed reasons are read locally by the CLI.
+  const id = statusId(options);
+  app.get(statusPath, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    if (!manager || !loopback(request.raw.socket.remoteAddress) || request.headers["x-miopa-status"] !== "1" ||
+        request.headers.origin || request.headers.forwarded || request.headers["x-forwarded-for"]) {
+      return reply.code(404).send();
+    }
+    return { id, ...manager.status() };
   });
   app.all("/", handler);
   app.all("/*", handler);

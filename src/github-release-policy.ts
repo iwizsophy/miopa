@@ -1,3 +1,4 @@
+import type { SuspendedVersions } from "./policy-document";
 import picomatch from "picomatch";
 import semver from "semver";
 import { isInstallablePackageName } from "./package-name";
@@ -13,7 +14,11 @@ export type GitHubReleaseRule = {
   offlineGraceHours?: number;
 };
 
-export type ReleasePolicy = Required<GitHubReleaseRule> & { name: string; matchesAsset: (name: string) => boolean };
+export type ReleasePolicy = Required<GitHubReleaseRule> & {
+  name: string;
+  matchesAsset: (name: string) => boolean;
+  suspended?: ReadonlySet<string>;
+};
 
 function validRange(value: unknown): value is string {
   return typeof value === "string" && !!value.trim() && semver.validRange(value) !== null;
@@ -24,7 +29,7 @@ export function validRepository(repository: unknown): repository is string {
     ![".", ".."].includes(repository.split("/")[1]);
 }
 
-export function releasePolicies(input: unknown): Map<string, ReleasePolicy> {
+export function releasePolicies(input: unknown, suspendedVersions?: SuspendedVersions): Map<string, ReleasePolicy> {
   const rules = new Map<string, ReleasePolicy>();
   if (input === undefined) return rules;
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Expected an object for githubReleases.");
@@ -53,7 +58,10 @@ export function releasePolicies(input: unknown): Map<string, ReleasePolicy> {
       throw new Error("offlineGraceHours must be an integer from 0 to 72 for " + key);
     }
     const matchesAsset = picomatch(assetPattern, { windows: false, nocase: false, nonegate: true });
-    rules.set(name, { name, repository: repository.toLowerCase(), assetPattern, versionRange, keepLatest,
+    // An edit to the explanatory note alone must not trigger a new startup sync.
+    const suspended = suspendedVersions && Object.hasOwn(suspendedVersions, name)
+      ? new Set(Object.keys(suspendedVersions[name])) : undefined;
+    rules.set(name, { name, ...(suspended && { suspended }), repository: repository.toLowerCase(), assetPattern, versionRange, keepLatest,
       // Retention and policy comparisons must agree across processes.
       keepVersions: [...new Set<string>(keepVersions)].sort(), onDemand, revalidateIntervalMinutes, offlineGraceHours, matchesAsset });
   }
@@ -72,7 +80,7 @@ export function protectedVersion(rule: ReleasePolicy, version: string): boolean 
 
 export function eligibleRelease(rule: ReleasePolicy, version: string): boolean {
   const parsed = semver.parse(version);
-  if (!parsed || parsed.version !== version || parsed.prerelease.length) return false;
+  if (rule.suspended?.has(version) || !parsed || parsed.version !== version || parsed.prerelease.length) return false;
   return semver.satisfies(parsed, rule.versionRange) || protectedVersion(rule, version);
 }
 
@@ -85,6 +93,7 @@ export function standardReleaseVersion(rule: ReleasePolicy, suffix: string): str
 }
 
 export function retainedVersions(rule: ReleasePolicy, versions: string[]): Set<string> {
+  versions = versions.filter(version => !rule.suspended?.has(version));
   const protectedSet = new Set(versions.filter(version => protectedVersion(rule, version)));
   const tracking = versions.filter(version => !protectedSet.has(version) && semver.satisfies(version, rule.versionRange));
   return new Set([...protectedSet, ...tracking.sort(semver.rcompare).slice(0, rule.keepLatest)]);
@@ -101,6 +110,7 @@ export function releaseCandidates(rule: ReleasePolicy, tags: ReleaseTag[]) {
 }
 
 export function startupTags(rule: ReleasePolicy, tags: ReleaseTag[]): ReleaseTag[] {
+  tags = tags.filter(tag => !rule.suspended?.has(tag.version));
   const latest = semver.maxSatisfying(tags.map(tag => tag.version), rule.versionRange);
   return tags.filter(tag => tag.version === latest || protectedVersion(rule, tag.version));
 }

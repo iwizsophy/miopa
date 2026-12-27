@@ -28,9 +28,11 @@ export async function runExplain(args: string[], cwd: string) {
   try {
     const { status, checks } = await registryCheck.evaluate(name, version, source);
     const release = routing.releases.get(name);
-    const outside = release && options.sharedReleaseNames?.has(name) && !eligibleRelease(release, version);
+    const suspension = options.suspendedVersions?.[name]?.[version];
+    if (suspension) checks.Suspension = "BLOCK " + suspension.reason;
+    const outside = !suspension && release && options.sharedReleaseNames?.has(name) && !eligibleRelease(release, version);
     if (outside) checks.GitHub = "BLOCK Version outside the shared GitHub release policy.";
-    const result = outside ? "BLOCK" : status === "PASS" || status === "WARN" ? "ALLOW" : status;
+    const result = suspension || outside ? "BLOCK" : status === "PASS" || status === "WARN" ? "ALLOW" : status;
     const fields = {
       Package: name + "@" + version,
       Source: typeof source === "string" ? source : source.origin,

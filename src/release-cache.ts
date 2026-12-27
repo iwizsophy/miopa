@@ -7,6 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { ReleaseAccess } from "./release-access";
 import { defaultConfigName } from "./config";
 import { retainedVersions, type ReleasePolicy } from "./github-release-policy";
+import type { SuspendedVersions } from "./policy-document";
 import type { StartCommandOptions } from "./types";
 
 export function releaseCacheFile(options: StartCommandOptions): string {
@@ -26,7 +27,7 @@ export function sourceKey(rule: ReleasePolicy): string {
 }
 
 function retentionPolicy(rule: ReleasePolicy): string {
-  return JSON.stringify([rule.versionRange, rule.keepLatest, rule.keepVersions, rule.onDemand]);
+  return JSON.stringify([rule.versionRange, rule.keepLatest, rule.keepVersions, rule.onDemand, [...(rule.suspended ?? [])].sort()]);
 }
 
 export function sha256(bytes: Buffer): string {
@@ -174,6 +175,23 @@ export class ReleaseCache {
 
   // Register before the first network request. A slow or still-running older
   // gate must not overwrite the retention decisions of a new configuration.
+  // A suspension follows the package even if the same revision switches
+  // repositories, changes the pattern, or moves it to a manual local source.
+  // Revoke old offline grants and bodies, keeping the immutable digest pins.
+  revokeSuspended(suspensions: SuspendedVersions): void {
+    const rows = this.db.prepare(`SELECT source, version FROM release_checks
+      UNION SELECT source, version FROM archives WHERE bytes IS NOT NULL
+      UNION SELECT source, version FROM metadata`).all();
+    for (const row of rows) {
+      const key = String(row.source);
+      const [name, repository] = JSON.parse(key);
+      const version = String(row.version);
+      if (Object.hasOwn(suspensions, name) && Object.hasOwn(suspensions[name], version)) {
+        this.access.restrict(repository, true, key, version);
+      }
+    }
+  }
+
   activate(rule: ReleasePolicy): void {
     this.db.prepare(`INSERT INTO retention VALUES (?, ?) ON CONFLICT(source)
       DO UPDATE SET policy = excluded.policy WHERE policy <> excluded.policy`).run(sourceKey(rule), retentionPolicy(rule));

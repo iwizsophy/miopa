@@ -24,6 +24,7 @@ const suggestions = {
   GITHUB_CACHE_INVALID: ["Check access to the Miopa release cache and its integrity history before retrying."],
   GITHUB_CACHE_MISS: ["Run miopa check --check-github to check remote availability before starting Miopa online."],
   GITHUB_RECHECK: ["Check GitHub credentials and start Miopa online to revalidate the cached release."],
+  VERSION_SUSPENDED: ["Review the shared suspension. Update the dependency and lockfile to an approved version or wait for a reviewed resumption."],
   GITHUB_POLICY_BLOCK: ["Compare the locked version with the approved versionRange and keepVersions. Choose a permitted stable version."],
   GITHUB_NOT_RETAINED: ["Run miopa check --fresh-github to confirm the archive listing and review startup selection."],
   GITHUB_NOT_SELECTED: [

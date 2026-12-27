@@ -2,6 +2,7 @@
 import { resolveGenerateAllowlistCommandOptions, resolveStartCommandOptions } from "./config";
 import { generateAllowlist } from "./generate-allowlist";
 import { startServer } from "./server";
+import { runStatus, statusUsage } from "./status";
 import { runUpdatePolicy, updatePolicyUsage } from "./update-policy";
 import { policyAddUsage } from "./policy-add";
 import { policyRetireUsage } from "./policy-retire";
@@ -21,6 +22,7 @@ function printUsage(): void {
   console.error(`Usage:
   miopa start [--config <path>] [--mode <record|enforce|through>] [--host <host>] [--port <port>] [--local-dir <folder>] [--allowlist <path>] [--log-file <path>] [--upstream-registry <url>] [--expose-request-id-header]
   ${updatePolicyUsage}
+  ${statusUsage}
   ${policyValidateUsage}
   ${policyAddUsage}
   ${policyRetireUsage}
@@ -48,7 +50,7 @@ async function main(): Promise<void> {
       (addPolicy && rest.length === 3 && rest[1] === "github" && ["--help", "-h"].includes(rest[2])) ||
       (command === "release" && rest.length === 2 && ["verify", "impact"].includes(rest[0]) && ["--help", "-h"].includes(rest[1])) ||
       (command === "policy" && rest.length === 2 && ["validate", "diff", "retire", "add"].includes(rest[0]) && ["--help", "-h"].includes(rest[1])) ||
-      (["start", "policy", "release", "generate-allowlist", "generate-metadata", "refresh", "import", "update-policy", "update-osv", "explain", "scan", "check", "diff"].includes(command) &&
+      (["start", "status", "policy", "release", "generate-allowlist", "generate-metadata", "refresh", "import", "update-policy", "update-osv", "explain", "scan", "check", "diff"].includes(command) &&
         rest.length === 1 && ["--help", "-h"].includes(rest[0]))) {
     printUsage();
     if (command === "release" && rest[0] === "verify") {
@@ -60,6 +62,18 @@ async function main(): Promise<void> {
   Both options may read GitHub. Neither downloads remote tarballs or runs package scripts.
   If the target tag is observed, its files must match. Project findings include before.status and after.status.
   Exit 0 for success or warnings, 1 for failures, reviews or new losses, 2 for incomplete checks.`);
+    }
+    if (command === "release" && rest[0] === "impact") {
+      console.error(`
+  By default, inspect lockfiles offline. --policy-file simulates a suspension under a trusted policy.
+  For GitHub mappings, inspect release and asset listings for possible replacements. No archive downloads.
+  Exit 0 for no known use, 1 for affected locks, 2 for incomplete checks.`);
+    }
+    if (command === "status") {
+      console.error(`
+  Compare the running instance on loopback with this configuration's saved policy and cache.
+  --json   Include delivery state, applied and cached revisions, suspensions and offline deadlines.
+  Exit 0 for active delivery, 1 for pending changes, offline policy or a global stop, 2 for an incomplete check.`);
     }
     if (command === "check") {
       console.error(`
@@ -125,13 +139,13 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "explain" || command === "doctor" || command === "scan" || command === "check" || command === "diff" || command === "policy" || command === "release") {
+  if (command === "status" || command === "explain" || command === "doctor" || command === "scan" || command === "check" || command === "diff" || command === "policy" || command === "release") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
       console.log(doctorUsage);
       return;
     }
     try {
-      const run = { explain: runExplain, doctor: runDoctor, scan: runScan, check: runCheck, diff: runDiff, policy: runPolicyReview, release: runReleaseVerify }[command];
+      const run = { status: runStatus, explain: runExplain, doctor: runDoctor, scan: runScan, check: runCheck, diff: runDiff, policy: runPolicyReview, release: runReleaseVerify }[command];
       const report = command === "release" && rest[0] === "impact"
         ? await runReleaseImpact(rest.slice(1), cwd) : await run(rest, cwd);
       if ("workstation" in report && report.workstation) {

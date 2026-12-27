@@ -75,6 +75,17 @@ describe("miopa check --policy-file", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it("identifies locally and remotely suspended versions without reading the network or disclosing notes", async () => {
+    await config({});
+    await lock("lib", "manual");
+    const stop = { [version]: { reason: "SECRET" } };
+    await candidate({ githubReleases, packageSources: { manual: "local" }, suspendedVersions: { lib: stop, manual: stop } });
+    const report = await json(1, ...preview, "--fresh-github");
+    expect(report.packages).toHaveLength(2);
+    for (const row of report.packages) expect(row).toMatchObject({ status: "BLOCK", reasonCode: "VERSION_SUSPENDED" });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("requires explicit permission to send a newly public name to npm for an age check", async () => {
     await candidate({ security: { releaseAge: { minimumDays: 1 } } });
     for (const flags of [[], ["--check-github"], ["--fresh-github"]]) {
