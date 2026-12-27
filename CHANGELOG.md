@@ -2,11 +2,11 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.13.0
 
-- Preview a workspace configuration, local allowlist and client registry with `miopa init`. Use `--write` to create new files only. Miopa rejects npm global mode and unrelated project roots.
-- Locate registry overrides with `miopa doctor --plan` and see which routes would still bypass Miopa or require review after editing.
-- Run `miopa doctor --setup` before the first sync to check the client, live policy, GitHub listings, locked versions and local server status. All three commands support `--json`.
+- Preview an `enforce` configuration, an empty local allowlist and the workspace `.npmrc` with `miopa init`. Use `--policy owner/repo` to include a shared policy. Only `--write` creates files. Miopa stops if a target already exists, npm selects global mode or the project root is unrelated to the selected directory.
+- Use `miopa doctor --plan` to identify registry overrides and see suggested fixes. The plan also lists routes that would still bypass Miopa or need review after the changes. It leaves files untouched.
+- Run `miopa doctor --setup` before the first sync to check the client, registry settings, locked versions and local server status. For GitHub sources, Miopa checks the live policy and release listings without downloading archives. Use `--require-running` to require a response from the server. All three commands support `--json`.
 
 ## 0.12.0
 
@@ -128,11 +128,11 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.13.0
 
-- `miopa init` で、ワークスペースの設定案、許可リスト、利用側のレジストリ設定を確認できます。`--write` を付けるとファイルを新規作成します。既存ファイルは上書きしません。npm のグローバルモードや、対象のプロジェクトと無関係なルートを検出すると処理を中止します。
-- `miopa doctor --plan` で、取得先を決めた設定と修正案を確認できます。修正後も Miopa を経由しない経路や、確認が必要な項目も分かります。
-- `miopa doctor --setup` で、初回同期前にクライアント、GitHub 上の共有ポリシーと配布状況、固定バージョン、Miopa の稼働状況をまとめて調べられます。三つのコマンドはすべて `--json` に対応しています。
+- `miopa init` で、`enforce` モードの設定、空のローカル許可リスト、ワークスペースの `.npmrc` を作成前に確認できます。`--policy owner/repo` で共有ポリシーを指定できます。Miopa は `--write` を付けたときだけファイルを作成します。作成先に既存のファイルがある場合や、npm がグローバルモードや対象外のプロジェクトを選んだ場合は、作成を中止します。
+- `miopa doctor --plan` で、レジストリの指定を上書きしている設定と修正案を確認できます。修正後も Miopa を経由しない取得経路や、確認が必要な項目も表示します。ファイルは変更しません。
+- `miopa doctor --setup` で、初回同期前にクライアント、レジストリ設定、ロックファイルに固定したバージョン、Miopa の稼働状況をまとめて調べられます。GitHub を使う場合は、アーカイブをダウンロードせずに、GitHub 上の共有ポリシーやリリース一覧を確認します。`--require-running` を付けると、Miopa の応答を確認できない場合にエラーになります。三つのコマンドはすべて `--json` に対応しています。
 
 ### 0.12.0
 
