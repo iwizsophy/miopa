@@ -32,7 +32,7 @@ export async function runPolicyReview(args: string[], cwd: string) {
     error = "Cannot read policy. Check the file path, UTF-8 encoding and 1 MiB limit.";
     const text = await (git ? git.after(file) : readReviewFile(file, policyReadOptions));
     if (text === undefined) throw new Error();
-    error = "Invalid shared policy. Check the schema, duplicate keys, revision, expiration, sources, security and allowlist.";
+    error = "Invalid shared policy. Check the schema, duplicate keys, revision, expiration, sources, suspensions, security and allowlist.";
     const next = await parsePolicy(text);
     if (next.expiresAt && Date.parse(next.expiresAt) <= Date.now()) {
       return inspectionError(args, "Shared policy has expired.");

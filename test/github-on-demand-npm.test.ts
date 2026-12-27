@@ -76,7 +76,7 @@ function checkTree(cwd: string) {
   }
 }
 
-function serveReleases(releases: Awaited<ReturnType<typeof makeRelease>>[]) {
+function serveReleases(releases: Awaited<ReturnType<typeof makeRelease>>[], policy?: () => object) {
   const assetLookups: string[] = [];
   const jsonDownloads: string[] = [];
   const downloads: string[] = [];
@@ -84,6 +84,7 @@ function serveReleases(releases: Awaited<ReturnType<typeof makeRelease>>[]) {
   vi.stubGlobal("fetch", async (input: URL, init: RequestInit) => {
     const url = new URL(input);
     if (url.origin === "https://api.github.com" && new Headers(init.headers).get("authorization") === "Bearer fixture-token") {
+      if (policy && url.pathname === "/repos/team/policy/contents/miopa.policy.json") return Response.json(policy());
       const catalog = releases.filter(release => url.pathname === release.endpoint);
       if (catalog.length) return Response.json(catalog.map(release => release.tag));
       for (const release of releases) {
@@ -106,6 +107,64 @@ function serveReleases(releases: Awaited<ReturnType<typeof makeRelease>>[]) {
   });
   return { assetLookups, jsonDownloads, downloads, unexpected };
 }
+
+it.each(["npm", "pnpm"] as const)("%s rejects a frozen suspended dependency but installs the previous permitted version on a clean solve", async manager => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "miopa-pause-"));
+  let app: Awaited<ReturnType<typeof createServer>> | undefined;
+  try {
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("USERPROFILE", root);
+    vi.stubEnv("GH_TOKEN", "fixture-token");
+    vi.stubEnv("MIOPA_RELEASE_CACHE_DIR", path.join(root, "gate-cache"));
+    vi.stubEnv("MIOPA_POLICY_CACHE_DIR", path.join(root, "policy-cache"));
+    const releases = await Promise.all(["1.0.0", "1.1.0"].map((v, i) => makeRelease(root, i + 1, core, v)));
+    let revision = 1;
+    const { downloads, unexpected } = serveReleases(releases, () => ({
+      schemaVersion: 1, revision, githubReleases: {
+        [core]: { repository: "framework/core", assetPattern: "core-*.tgz", versionRange: "1.x", onDemand: true }
+      }, ...(revision === 2 && { suspendedVersions: { [core]: { "1.1.0": { reason: "Defect" } } } })
+    }));
+    const options = await resolveStartCommandOptions(["--mode", "through"], root);
+    app = await createServer({ ...options, sharedPolicy: { repository: "team/policy", refreshMinutes: 1 } });
+    const registry = await app.listen({ host: "127.0.0.1", port: 0 });
+    const file = manager === "npm" ? "package-lock.json" : "pnpm-lock.yaml";
+    const fresh = async () => {
+      const dir = await mkdtemp(path.join(root, "client-"));
+      await writeFile(path.join(dir, "package.json"), JSON.stringify({ private: true, dependencies: { [core]: "^1.0.0" } }));
+      return dir;
+    };
+    const installed = async (dir: string) => JSON.parse(await readFile(path.join(dir, "node_modules", core, "package.json"), "utf8")).version;
+    const first = await fresh();
+    await install(manager, first, registry);
+    expect(await installed(first)).toBe("1.1.0");
+    const lock = await readFile(path.join(first, file), "utf8");
+    const control = await fresh();
+    await writeFile(path.join(control, file), lock);
+    await install(manager, control, registry, true);
+    expect(await installed(control)).toBe("1.1.0");
+    const replay = await fresh();
+    await writeFile(path.join(replay, file), lock);
+    downloads.length = 0;
+    revision++;
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+    // pnpm can reject the missing metadata before requesting the tarball.
+    await expect(install(manager, replay, registry, true)).rejects.toThrow(
+      manager === "npm" ? /E404/ : /ERR_PNPM_(TARBALL_URL_MISMATCH|FETCH_404)/
+    );
+    expect(await readFile(path.join(replay, file), "utf8")).toBe(lock);
+    const solved = await fresh();
+    await install(manager, solved, registry);
+    expect(await installed(solved)).toBe("1.0.0");
+    expect(downloads).not.toContain(core + "@1.1.0");
+    expect(unexpected).toEqual([]);
+  } finally {
+    await app?.close();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
 
 it("lists paired versions with npm view before fresh name-only and pinned installs", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "miopa-view-"));

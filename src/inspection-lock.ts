@@ -23,6 +23,13 @@ export type LockedPackage = {
   kind: "registry" | "external" | "local";
 };
 
+// Optional graph evidence for impact analysis. Keep untrusted requirements
+// and locations internal. Ordinary lockfile inspections need no graph.
+export type LockEdge = {
+  parent?: LockedPackage; child: LockedPackage; alias: string; requirement?: string;
+  parentContext?: string; childContext?: string;
+};
+
 type Entry = Record<string, unknown>;
 type LockPurpose = "scan" | "inspection" | "generation";
 const groups = ["dependencies", "devDependencies", "optionalDependencies"];
@@ -74,7 +81,7 @@ function npmLocation(parent: string, dependency: string, packages: Entry): strin
   }
 }
 
-function npmEntries(lock: Entry, purpose: LockPurpose): LockedPackage[] {
+function npmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): LockedPackage[] {
   const inspect = purpose !== "scan";
   const rows: LockedPackage[] = [];
   function visit(installed: string, location: string, entry: Entry, direct: boolean) {
@@ -130,6 +137,7 @@ function npmEntries(lock: Entry, purpose: LockPurpose): LockedPackage[] {
               throw new Error();
             }
             row.direct ||= direct;
+            edges?.push({ parent: installed.get(key), child: row, alias, requirement: spec });
             // An explicit tarball URL bypasses registry selection even if the host
             // and the locked version are indistinguishable from a registry entry.
             if (nonRegistry.test(spec) && !workspace.test(spec)) {
@@ -150,15 +158,39 @@ function npmEntries(lock: Entry, purpose: LockPurpose): LockedPackage[] {
     }
   }
 
-  const pending = [{ dependencies: object(lock.dependencies), prefix: "" }];
+  const installedEdges: LockEdge[] = [];
+  const requirements = new Map<LockedPackage, Entry>();
+  const pending: { dependencies: Entry; prefix: string; parent?: LockedPackage }[] =
+    [{ dependencies: object(lock.dependencies), prefix: "" }];
   while (pending.length) {
-    const { dependencies, prefix } = pending.pop()!;
+    const { dependencies, prefix, parent } = pending.pop()!;
     for (const [dep, value] of Object.entries(dependencies)) {
       const entry = object(value);
       const location = prefix + "node_modules/" + dep;
       visit(dep, location, entry, !prefix);
-      if (entry.dependencies !== undefined) pending.push({ dependencies: object(entry.dependencies), prefix: location + "/" });
+      const child = rows[rows.length - 1];
+      if (edges) {
+        installedEdges.push({ parent, child, alias: child.alias ?? child.name });
+        if (entry.requires !== undefined) requirements.set(child, object(entry.requires));
+      }
+      if (entry.dependencies !== undefined) pending.push({ dependencies: object(entry.dependencies), prefix: location + "/", parent: child });
     }
+  }
+  if (edges) {
+    // In npm v1 the physical tree alone loses hoisted dependencies. Prefer
+    // recorded requirements and fall back to placement for incomplete locks.
+    const installed = Object.fromEntries(rows.map(row => [row.location, row]));
+    const referenced = new Set<LockedPackage>();
+    for (const [parent, requires] of requirements) {
+      for (const [dep, value] of Object.entries(requires)) {
+        const location = npmLocation(parent.location, dep, installed);
+        if (!location) continue;
+        const child = installed[location];
+        referenced.add(child);
+        edges.push({ parent, child, alias: name(dep), requirement: value === "" ? "*" : string(value).trim() });
+      }
+    }
+    for (const edge of installedEdges) if (!referenced.has(edge.child)) edges.push(edge);
   }
   return rows;
 }
@@ -166,6 +198,12 @@ function npmEntries(lock: Entry, purpose: LockPurpose): LockedPackage[] {
 // Peer suffixes identify installation contexts, not different package archives.
 function baseKey(key: string) {
   return key.split("(", 1)[0].replace(/^\//, "").replace(/(^|[/@])(\d+\.\d+\.\d+[^_/@]*)_.+$/, "$1$2");
+}
+
+// Deduplicate archives, but keep different peer resolutions apart when
+// following paths through pnpm snapshots (including older "_" suffixes).
+function pnpmContext(row: LockedPackage, key: string) {
+  return row.location + key.replace(/^\//, "").slice(baseKey(key).length);
 }
 
 function pnpmPackage(key: string, entry: Entry, fallback?: string, inspect = true): LockedPackage {
@@ -200,7 +238,7 @@ function pnpmPackage(key: string, entry: Entry, fallback?: string, inspect = tru
   };
 }
 
-function pnpmEntries(lock: Entry, inspect: boolean): LockedPackage[] {
+function pnpmEntries(lock: Entry, inspect: boolean, edges?: LockEdge[]): LockedPackage[] {
   if (!["string", "number"].includes(typeof lock.lockfileVersion) || !/^(?:5|6|9)(?:\.\d+)?$/.test(String(lock.lockfileVersion))) throw new Error();
   if (lock.packages === undefined && lock.importers === undefined && !groups.some(key => key in lock)) throw new Error();
   const packages = lock.packages === undefined ? [] : Object.entries(object(lock.packages));
@@ -223,7 +261,7 @@ function pnpmEntries(lock: Entry, inspect: boolean): LockedPackage[] {
     return saved;
   }
   for (const [key, value] of packages) record(key, object(value));
-  function references(raw: unknown, direct: boolean) {
+  function references(raw: unknown, direct: boolean, parentKey?: string) {
     const importer = object(raw);
     const specifiers = importer.specifiers === undefined ? {} : object(importer.specifiers);
     for (const group of groups) {
@@ -256,6 +294,13 @@ function pnpmEntries(lock: Entry, inspect: boolean): LockedPackage[] {
           const binding = JSON.stringify([alias, routeSpec, external]);
           names.set(binding, { alias, direct: direct || !!names.get(binding)?.direct, routeSpec, external });
           bindings.set(row, names);
+          if (edges && !external) {
+            const parent = parentKey ? indexed.get(baseKey(parentKey))?.[0] : undefined;
+            if (direct || parent) edges.push({
+              parent, child: row, alias, requirement: spec || undefined, childContext: pnpmContext(row, key),
+              parentContext: parent && parentKey ? pnpmContext(parent, parentKey) : undefined
+            });
+          }
         }
       }
     }
@@ -271,9 +316,9 @@ function pnpmEntries(lock: Entry, inspect: boolean): LockedPackage[] {
     } else if (inspect && scriptFlag(snapshot)) {
       for (const row of targets) row.hasInstallScript = true;
     }
-    references(snapshot, false);
+    references(snapshot, false, key);
   }
-  if (inspect) for (const [, value] of packages) references(value, false);
+  if (inspect) for (const [key, value] of packages) references(value, false, key);
   return [...rows.values()].flatMap(row => {
     const names = bindings.get(row);
     if (!names) return [row];
@@ -287,20 +332,20 @@ function pnpmEntries(lock: Entry, inspect: boolean): LockedPackage[] {
 export const invalidLockfile = "Invalid, unreadable or unsupported lockfile. Expected an npm or pnpm lockfile.";
 
 // Use the same identities for scans, preflight checks and allowlist generation.
-export function lockRecords(file: string, content: string, purpose: LockPurpose): LockedPackage[] {
+export function lockRecords(file: string, content: string, purpose: LockPurpose, edges?: LockEdge[]): LockedPackage[] {
   const extension = extname(file).toLowerCase();
-  if (extension === ".json") return npmEntries(object(parsePolicyJson(content)), purpose);
+  if (extension === ".json") return npmEntries(object(parsePolicyJson(content)), purpose, edges);
   if (extension !== ".yaml" && extension !== ".yml") throw new Error();
   const doc = parseDocument(content);
   if (doc.errors.length || doc.warnings.length) throw new Error();
-  return pnpmEntries(object(doc.toJS()), purpose !== "scan");
+  return pnpmEntries(object(doc.toJS()), purpose !== "scan", edges);
 }
 
 export function parseInspectionLock(
-  file: string, content: string, purpose: "inspection" | "generation" = "inspection"
+  file: string, content: string, purpose: "inspection" | "generation" = "inspection", edges?: LockEdge[]
 ): LockedPackage[] {
   try {
-    const records = lockRecords(file, content, purpose);
+    const records = lockRecords(file, content, purpose, edges);
     for (const row of records) {
       if (row.version !== undefined ? !exact(row.version) : row.kind === "registry") throw new Error();
       if (row.registry !== undefined) {

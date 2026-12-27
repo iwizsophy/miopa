@@ -136,7 +136,7 @@ export async function checkPolicyHistory(options: StartCommandOptions, revision:
   } finally { db.close(); }
 }
 
-async function readSnapshot(options: StartCommandOptions): Promise<Snapshot> {
+export async function readSnapshot(options: StartCommandOptions): Promise<Snapshot> {
   const db = await database(options, true);
   try {
     db.exec("BEGIN");

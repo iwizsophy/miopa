@@ -749,6 +749,52 @@ miopa release impact @team/widget@1.4.2 --projects ./miopa.projects.json --json
 
 Specify one exact stable version. Use the same project list to find exact name and version matches offline, including transitive packages and alias targets. `IMPACT` means potential use. A lockfile alone cannot establish the upstream behind a proxy. `OK` means no matching registry dependency in that lockfile. `UNKNOWN` means the check failed. Exit codes are 0 for no matches, 1 for any match and 2 for invalid input or any unknown project, even if other projects matched. The report covers only the supplied projects and never deletes anything.
 
+### Suspend one internal version
+
+Upgrade all clients first. Older clients reject unknown policy fields. Keep the GitHub release and the existing source assignment. Add `suspendedVersions` to the shared policy and increase `revision`. Keep all unrelated rules. This example pauses only `@team/widget@1.4.2`.
+
+```json
+{
+  "schemaVersion": 1,
+  "revision": 42,
+  "githubReleases": {
+    "@team/widget": {
+      "repository": "team/widgets",
+      "assetPattern": "widget-*.tgz",
+      "versionRange": "1.x",
+      "onDemand": true
+    }
+  },
+  "suspendedVersions": {
+    "@team/widget": { "1.4.2": { "reason": "Investigating a data loss report" } }
+  }
+}
+```
+
+Use lowercase package names assigned in this document to GitHub Releases or to `local` (including a local scope). Specify an exact normalized version and a nonblank one-line reason of up to 240 UTF-16 code units. Keep credentials out of reasons. Public npm still uses `security.denylist`.
+
+```sh
+miopa policy validate --file ./miopa.policy.json
+miopa policy diff --base origin/main --projects ./miopa.projects.json
+miopa release impact @team/widget@1.4.2 --projects ./miopa.projects.json --policy-file ./miopa.policy.json --json
+```
+
+Review the policy source before passing `--policy-file` to `release impact`. Miopa simulates stopping that version even if the policy does not yet list it as suspended. For a shared `local` assignment you can also simulate an exact prerelease version. For a matching GitHub package it reads release and asset listings, without fetching archives or changing the lock. A candidate is a suggestion. If the lock pins 1.4.2, a frozen install still needs that exact version. Update the dependency or its parent as needed, regenerate the lock and run `miopa check --fresh-github`. See the [recovery guide](./POLICY.md#preview-and-recover-from-a-suspension).
+
+Once each Miopa instance accepts the revision, it omits 1.4.2 from metadata and `latest` and refuses old URLs, cached copies and manual archives. The rule overrides `keepVersions` and on-demand downloads. Other approved versions remain eligible. Miopa never falls back to the public registry. Offline clients may still be on the prior policy. Miopa cannot recall installed copies or clear npm and pnpm caches.
+
+To resume, remove that version, remove the package key if no suspensions remain, and increase `revision` again. For GitHub sources, Miopa must confirm availability again before serving the release, even if the source changed during suspension. Publish fixes under a new version.
+
+### Confirm the running policy
+
+```sh
+miopa status
+miopa status --server-dir ./gate --port 4873 --json
+miopa explain @team/widget@1.4.2
+```
+
+Run `status` on the same machine with the server's configuration. It compares the revision and contents of the live and saved policies and shows suspension reasons, check times, deadlines and cached archive and metadata sizes. `DIFFERENT` means the revision or contents differ. If the numbers match, check the policy source and cache location. Publish corrections under a higher revision. `update-policy` refreshes the saved copy. The server applies changes on its next poll or restart. `CACHED_ONLY` cannot confirm live enforcement. Treat names and reasons in terminal output as internal information. See [status fields and exit codes](./POLICY.md#inspect-a-running-instance).
+
 ## Logging
 
 - JSON Lines

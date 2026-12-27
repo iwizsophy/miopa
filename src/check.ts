@@ -104,6 +104,8 @@ async function inspectPackage(row: LockedPackage, context: Context): Promise<Dec
       }
       return { source: "github", ...await github.inspect(rule, version, integrity, hash) };
     }
+    if (routing.suspendedVersions?.[name]?.[version]) return { status: "BLOCK", source: "local",
+      ...advice("VERSION_SUSPENDED"), reason: "Internal version suspended by shared policy." };
     if (!archive) return { status: "MISSING", source: "local", ...advice("LOCAL_ARCHIVE_MISSING"),
       reason: "No local archive for this version." };
     if (suffix && archive.pathname !== "/" + name + suffix) {

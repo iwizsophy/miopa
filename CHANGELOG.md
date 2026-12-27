@@ -2,6 +2,12 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Pause exact internal versions with `suspendedVersions` in the shared policy. Upgrade clients before rollout. Older versions reject unknown fields. Pauses override retention, on-demand downloads and manual archives. Use a higher revision to resume.
+- Review suspensions with `miopa policy diff`. Use `miopa release impact --policy-file` with a target and project list to trace locked dependencies and review replacement candidates from GitHub listings. Existing offline usage checks keep their behavior.
+- Use `miopa status` to compare the revision and contents of active and cached policies, review suspensions and inspect GitHub cache sizes and offline deadlines. The local status probe omits package names and reasons.
+
 ## 0.11.0
 
 - `miopa release verify --check-dependencies` now follows transitive internal dependencies through GitHub Releases metadata. Include a matching `.tgz.metadata.json` with each archive and grant read access to the mapped repositories.
@@ -114,6 +120,12 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- 共有ポリシーの `suspendedVersions` で社内パッケージの配信をバージョンごとに停止できます。保持設定、要求時の取得、手動登録より停止を優先します。解除するときも `revision` を増やしてください。古い Miopa は未知の項目を拒否するため、設定を追加する前に各端末と CI で Miopa を更新してください。
+- `miopa policy diff` で停止と解除の影響を確認できます。`miopa release impact` に対象のバージョンとプロジェクト一覧を指定し、`--policy-file` を付けると依存経路と代替候補を調べられます。GitHub Releases を使う場合はリリースと添付ファイルの一覧を参照します。既定の検査は引き続きオフラインで実行できます。
+- `miopa status` で適用中と保存済みの共有ポリシーのリビジョンと内容が一致するか確認できます。停止したバージョン、GitHub のキャッシュの容量、オフラインで使える期限も表示します。状態確認用の HTTP 応答にはパッケージ名や停止理由を含めません。
 
 ### 0.11.0
 

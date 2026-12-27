@@ -90,6 +90,10 @@ export async function checkReleaseDependencies(projection: ReleaseProjection,
           continue;
         }
         edge.range = parsed;
+        if (doc.suspendedVersions?.[edge.name]?.[parsed]) {
+          results.push(finding(edge, problem("FAIL", "VERSION_SUSPENDED", "Required version suspended by shared policy.")));
+          continue;
+        }
         const rule = rules.get(edge.name);
         if (!rule) {
           results.push(finding(edge, problem("REVIEW", "DEPENDENCY_SOURCE_REVIEW", "No GitHub mapping. Check the assigned source separately.")));
@@ -124,6 +128,8 @@ export async function checkReleaseDependencies(projection: ReleaseProjection,
       const matching = tags.filter(tag => semver.satisfies(tag.version, range));
       const issue = matching.some(tag => eligibleRelease(rule, tag.version))
         ? problem("FAIL", "GITHUB_NOT_SELECTED", "No matching version selected at startup.")
+        : matching.some(tag => rule.suspended?.has(tag.version))
+          ? problem("FAIL", "VERSION_SUSPENDED", "Matching version suspended by shared policy.")
         : matching.length ? problem("FAIL", "GITHUB_POLICY_BLOCK", "Matching versions outside the release policy.")
           : problem("FAIL", "GITHUB_RELEASE_MISSING", "No matching published release.");
       results.push(finding(edge, issue));

@@ -16,7 +16,7 @@ async function refreshPackage(rule: ReleasePolicy, client: GitHubReleases, cache
   const key = sourceKey(rule);
   const checked = await catalog.validation.list(client, "refresh");
   if (!rule.onDemand) {
-    const versions = [...cache.entries(key).keys()].filter(version => cache.access.available(key, version)).length;
+    const versions = [...cache.entries(key).keys()].filter(version => !rule.suspended?.has(version) && cache.access.available(key, version)).length;
     return { name: rule.name, versions, archives: 0 };
   }
   const tags = releaseCandidates(rule, checked);

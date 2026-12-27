@@ -119,6 +119,9 @@ Miopa は上流の設定に従ってリクエストを転送する。ローカ�
 
 - 共有の `packageSources` には 14.2 節を適用する。ローカルの個別指定で共有のスコープ全体の配布元を変更するなど、配布元が競合する設定は拒否する。端末で `local` に指定したスコープ内の名前を共有のレジストリに割り当てるには、端末でもその名前に同じレジストリを明示する。
 - 共有の `githubReleases` は 14.3 節に従う。保持件数は端末ごとに `sharedPolicy.keepLatest` で指定する。共有ファイルの各パッケージに `keepLatest` を指定することはできない。
+- 任意の `suspendedVersions` には共有の `githubReleases` または `local` に割り当てたパッケージ名を小文字で指定する。スコープで予約した名前も対象とする。各パッケージの値は正規化した SemVer のバージョン番号をキーとするオブジェクトとし、キーを一つ以上指定する。ビルド情報は付けない。バージョンごとの値は `reason` だけを持つオブジェクトとする。理由は空白だけではない 1 行の文字列とし、UTF-16 で 240 コード単位を上限とする。制御文字、書式制御文字、行区切り文字、段落区切り文字は認めない。
+- 配信停止は `keepVersions`、`onDemand`、手動登録より優先する。Miopa は起動時の取得対象と `latest` を選ぶ前に停止したバージョンを候補から外す。バージョン一覧に含めず、保存済みの URL による `GET` と `HEAD` にも本体を返さない。名前の予約と配布元ごとのダイジェストの履歴は保持する。同じ設定で過去に使った配布元も含め、対象の名前とバージョンに対応する GitHub のキャッシュから本体とメタデータを削除し、オフラインでの利用許可を取り消す。解除後に GitHub Releases から配信するには GitHub で再確認する。理由だけの変更では配布元の再同期を行わない。
+- `policy diff` はバージョンごとに `VERSION_SUSPENDED`、`VERSION_RESUMED`、`SUSPENSION_REASON_CHANGED` を報告する。ロックファイルが停止対象を指定したときの判定は `BLOCK suspended` とする。`check` と `release verify` は停止に該当する場合に `VERSION_SUSPENDED` を使い、`explain` は停止理由を表示する。
 - 共有の `allowlist` は 11 節と同じ `packages` を持つオブジェクトとする。レジストリのパッケージ名として使えないキーや大文字を含むキーは拒否する。省略すれば共有の許可リストによる制限はなく、`{"packages": {}}` なら上流からの取得はすべて拒否する。`enforce` ではローカルと共有の両方の許可が必要である。固定値が競合する設定は拒否する。
 - `security` の対象は 7.4 節の公開 npm に限る。どちらかの緊急ブロックリストに一致すれば取得を拒否する。公開後の待機期間は例外をそれぞれの設定に適用してから長い方を使う。例えばローカルの 7 日間の待機を免除しても、共有側でそのバージョンに 3 日間の待機を定めていれば 3 日間待つ。
 - OSV の照合はどちらかで有効なら実施する。有効な設定のうち `block` を `warn` より優先し、更新間隔とデータの有効期間はそれぞれ短い方を使う。共有側では `security.malware.historyDays` を指定できない。
@@ -478,6 +481,8 @@ miopa generate-metadata dist/core-1.6.0.tgz
 miopa release verify ./dist --tag v1.6.0 --repository company/framework-core --policy-file ./miopa.policy.json --json
 miopa release verify ./dist --tag v1.6.0 --repository company/framework-core --policy-file ./miopa.policy.json --check-dependencies --projects ./miopa.projects.json --json
 miopa release impact @team/widget@1.4.2 --projects ./miopa.projects.json --json
+miopa release impact @team/widget@1.4.2 --projects ./miopa.projects.json --policy-file ./miopa.policy.json --json
+miopa status --json
 miopa policy add github company/framework-core --version-range "2.x" --package @framework/core
 miopa refresh
 miopa refresh @framework/core --config ./miopa.config.json
@@ -768,9 +773,13 @@ JSON の `dependencies` には経路と候補ごとに結果を出力する。`d
 
 ### 15.17 `release impact`
 
-`miopa release impact <package@version> --projects <path> [--json]` は削除を予定する安定版の影響を調べる。15.14 節と同じ一覧から各プロジェクトのロックファイルを読み、レジストリ経由の依存先を対象に、間接依存や別名の参照先も含めて名前とバージョンを照合する。配布元は確定できないため、一致したプロジェクトを影響の候補として数える。通信や削除は行わない。
+`miopa release impact <package@version> --projects <path> [--policy-file <path>] [--json]` は指定したバージョンの配信を停止した場合の影響を調べる。原則として安定版を一つ指定する。`--policy-file` で指定した共有ポリシーの `local` に割り当てたパッケージに限り、プレリリースも指定できる。15.14 節と同じ一覧から各プロジェクトのロックファイルを読み、レジストリ経由の依存先を対象に、間接依存や別名の参照先も含めて名前とバージョンを照合する。配布元は確定できないため、一致したプロジェクトを影響の候補として数える。既定ではオフラインで検査する。ファイルは変更しない。
 
 一覧の順に `projects` に結果を示し、`summary` に総数、該当数、確認できなかった件数を示す。該当なしは `OK`、一致は `IMPACT`、検査できない場合は `UNKNOWN` として残りの検査を続ける。終了コードは全件が `OK` なら `0`、一致があれば `1` とする。入力の誤りや未確認のプロジェクトがあれば `2` を優先する。
+
+共有ポリシーを `--policy-file` で指定した場合、対象のバージョンを停止したものとして扱い、`simulation: true` と `policyRevision` を返す。GitHub Releases を使う場合、該当する依存先のリリース一覧と添付ファイルの一覧を調べる。起動時の選択条件または要求時の取得条件を適用し、停止対象を除いて条件を満たすバージョンを新しい順に調べる。本体やメタデータのファイルは取得しない。
+
+`recovery` には依存経路、対応案、確認できた場合は代替候補と依存条件への適合判定を含める。経路は親への既知の最短経路の一つを使い、末尾の 64 段階まで示す。npm のロックファイル形式 1 では `requires` を参照し、上位の階層にある依存先も調べる。pnpm では同じバージョンでもピア依存が異なる経路を区別する。元の指定が分からなければ `satisfiesRange` を省略する。候補があっても `IMPACT` は変えない。GitHub での確認が完了しなければ `recoveryError` と終了コード `2` を返す。
 
 ### 15.18 `policy add github`
 
@@ -781,6 +790,14 @@ JSON の `dependencies` には経路と候補ごとに結果を出力する。`d
 同じリポジトリの既存の配布設定と対象範囲が重なる場合は、既存の `keepVersions` を含めて両方が対象とする公開済みの安定版を調べる。タグが重複する場合、一つの設定に複数のアーカイブが一致する場合、複数の設定が同じアーカイブに一致する場合は変更案を出力しない。処理中に共有ポリシーの有効期限が切れた場合も出力しない。
 
 生成した配布設定では `onDemand` を有効にする。既存の配布設定や予約の解除と競合する場合は変更案を出力しない。`--keep-latest` は端末用の `sharedPolicy.keepLatest` の設定例を標準エラー出力に表示する。ファイルの変更や GitHub への書き込みは行わない。終了コードは成功時に `0`、失敗時に `2` とする。失敗時は標準出力を空にし、エラーを標準エラー出力に書き出す。
+
+### 15.19 `status`
+
+`miopa status [--server-dir <dir>] [--config <path>] [--port <port>] [--json]` は稼働中の Miopa と保存済みの設定を同じ端末で照合する。共有ポリシーや配布物の更新は行わない。サーバーは専用ヘッダーを付けたループバックからの `GET /-/miopa/status` に稼働状態を返す。パッケージ名や理由、認証情報は応答に含めない。CLI は手元の保存内容から停止理由とキャッシュの統計を取得する。
+
+`delivery` は稼働中なら `ACTIVE`、更新待ちなら `REFRESH_DUE`、配信全体を停止した場合は `SUSPENDED`、確認できない場合は `UNCONFIRMED` とする。`policy.state` は共有設定がなければ `NONE`、適用中と保存済みのポリシーのリビジョンと本文のハッシュが両方とも一致すれば `MATCH`、どちらかが異なれば `DIFFERENT`、保存済みの内容だけ確認できれば `CACHED_ONLY`、有効な保存内容がなければ `UNAVAILABLE` とする。
+
+正常時の終了コードは `0` とし、個別のバージョンの停止だけでは変更しない。共有ポリシーの不一致、更新待ち、共有ポリシーのオフライン利用、配信全体の停止は `1` とする。入力に誤りがある場合、稼働中のサーバーや必要な保存内容を確認できない場合は `2` を優先する。
 
 ## 16. エラー
 
@@ -798,6 +815,7 @@ JSON の `dependencies` には経路と候補ごとに結果を出力する。`d
 | 配布元の制限で転送できない操作 | HTTP `403` |
 | 指定レジストリに接続できない、または取得先が指定範囲外 | HTTP `502` |
 | 指定されたローカルアーカイブの URL が索引にない | HTTP `404` |
+| 手動登録したアーカイブの URL にアクセスし、対象のバージョンが共有ポリシーで停止されていた | HTTP `403`（`MIOPA_VERSION_SUSPENDED`） |
 | 登録済みのローカルアーカイブを読み取れない | HTTP `502` |
 | 上流のエラーをそのまま転送する場合 | 上流のステータスと本文 |
 | Miopa がリクエストを処理できない | HTTP `400` |
