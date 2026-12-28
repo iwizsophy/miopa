@@ -26,6 +26,29 @@ function mismatch(reason: string): Result {
   return { status: "BLOCK", ...advice("GITHUB_INTEGRITY_MISMATCH"), reason };
 }
 
+export async function listedFiles(db: DatabaseSync | undefined, rule: ReleasePolicy, tag: ReleaseTag, client: GitHubReleases, verify: boolean) {
+  const { version } = tag;
+  const assets = await client.assets(rule.repository, tag);
+  let files: ReleaseFiles;
+  try {
+    files = rule.onDemand || verify ? releaseFiles(rule, version, assets) : { archive: selectAsset(rule, version, assets) };
+  } catch (error) {
+    if (error instanceof MissingReleaseArchive) throw error;
+    throw new InvalidAssets();
+  }
+  const key = sourceKey(rule);
+  const cached = db?.prepare("SELECT digest FROM archives WHERE source = ? AND version = ?").get(key, version);
+  if (cached && cached.digest !== files.archive.digest) throw new ListingConflict("Published GitHub archive differs from the recorded digest");
+  if (files.metadata && db?.prepare(`SELECT 1 FROM metadata_mismatches
+    WHERE source = ? AND version = ? AND archiveDigest = ? AND digest = ?`)
+    .get(key, version, files.archive.digest, files.metadata.digest)) {
+    throw new ListingConflict("GitHub release metadata previously failed archive verification");
+  }
+  const missing = db?.prepare("SELECT assetId FROM missing_archives WHERE source = ? AND version = ?").get(key, version);
+  if (missing?.assetId === files.archive.id) await client.confirmArchive(rule.repository, files.archive);
+  return files;
+}
+
 // A client caches paginated tag and asset listings. Scope it to one invocation
 // and one credential. Each project still checks its own cache, policy and locks.
 export class CheckGitHubClients {
@@ -139,7 +162,7 @@ export class GitHubCheck {
 
       // Even a cache-only version may have been withdrawn or replaced. Check
       // its listing before identifying startup selection as the cause.
-      const files = await this.listedFiles(rule, tag, client, this.verifyArchives);
+      const files = await listedFiles(this.db, rule, tag, client, this.verifyArchives);
       const asset = files.archive;
       if (integrity !== undefined && !compatibleLockIntegrity(integrity, asset.digest, hash)) {
         return mismatch("Lockfile integrity is invalid or conflicts with the GitHub digest or archive URL");
@@ -176,30 +199,6 @@ export class GitHubCheck {
     }
   }
 
-  private async listedFiles(rule: ReleasePolicy, tag: ReleaseTag, client: GitHubReleases, verify: boolean) {
-    const { version } = tag;
-    const assets = await client.assets(rule.repository, tag);
-    let files: ReleaseFiles;
-    try {
-      files = rule.onDemand || verify ? releaseFiles(rule, version, assets) : { archive: selectAsset(rule, version, assets) };
-    } catch (error) {
-      if (error instanceof MissingReleaseArchive) throw error;
-      throw new InvalidAssets();
-    }
-    const key = sourceKey(rule);
-    const db = this.db;
-    const cached = db?.prepare("SELECT digest FROM archives WHERE source = ? AND version = ?").get(key, version);
-    if (cached && cached.digest !== files.archive.digest) throw new ListingConflict("Published GitHub archive differs from the recorded digest");
-    if (files.metadata && db?.prepare(`SELECT 1 FROM metadata_mismatches
-      WHERE source = ? AND version = ? AND archiveDigest = ? AND digest = ?`)
-      .get(key, version, files.archive.digest, files.metadata.digest)) {
-      throw new ListingConflict("GitHub release metadata previously failed archive verification");
-    }
-    const missing = db?.prepare("SELECT assetId FROM missing_archives WHERE source = ? AND version = ?").get(key, version);
-    if (missing?.assetId === files.archive.id) await client.confirmArchive(rule.repository, files.archive);
-    return files;
-  }
-
   // A startup-only source commits all selected versions together. Inspect the
   // other listings once per rule, without downloading unlocked dependencies.
   private startupFailure(rule: ReleasePolicy, selected: ReleaseTag[], client: GitHubReleases, checked: string) {
@@ -216,7 +215,7 @@ export class GitHubCheck {
       if (version === checked) continue;
       if (!tag) return ambiguousStartup(version);
       try {
-        await this.listedFiles(rule, tag, client, false);
+        await listedFiles(this.db, rule, tag, client, false);
       } catch (error) {
         const failure = failureResult(error);
         return { ...failure, reason: "GitHub startup requires " + version + ": " + failure.reason };

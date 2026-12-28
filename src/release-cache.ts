@@ -22,7 +22,7 @@ export function releaseCacheFile(options: StartCommandOptions): string {
   return path.join(root, id, "releases.sqlite");
 }
 
-export function sourceKey(rule: ReleasePolicy): string {
+export function sourceKey(rule: Pick<ReleasePolicy, "name" | "repository" | "assetPattern">): string {
   return JSON.stringify([rule.name, rule.repository, rule.assetPattern]);
 }
 
