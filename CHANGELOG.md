@@ -2,11 +2,11 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.14.0
 
-- Use `miopa cache list` to see GitHub Releases cache usage by package, source and version, including earlier sources.
-- Preview cleanup with `miopa cache prune --projects ./miopa.projects.json`. Protect locked versions and check GitHub listings before removing unreferenced on-demand archives.
-- Check local integrity with `miopa cache verify` and preview recovery with `miopa cache repair`. Only `--apply` writes changes during cleanup or repair. Both operations preserve the original digest history.
+- Run `miopa cache list` to see GitHub Releases cache usage by package, source and version. It includes earlier sources and separates archive and metadata sizes from SQLite file sizes.
+- Preview cleanup with `miopa cache prune --projects ./miopa.projects.json`. List every consumer lockfile to protect referenced versions. Miopa also keeps `keepVersions` and the newest eligible cached archive per source by default. Use `--keep-latest` to change the count. Only unused archives with a matching GitHub listing and an on-demand route are candidates.
+- Check stored archives and metadata offline with `miopa cache verify`. Preview recovery with `miopa cache repair`. Both cleanup and repair require `--apply` to write changes. Repair checks downloads against the recorded SHA-256 and preserves access deadlines.
 
 ## 0.13.0
 
@@ -134,11 +134,11 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.14.0
 
-- `miopa cache list` で、GitHub Releases のキャッシュの容量をパッケージ、配布元、バージョンごとに確認できます。以前の配布元も集計します。
-- `miopa cache prune --projects ./miopa.projects.json` で削除候補を確認できます。ロックファイルで参照するバージョンを保護し、未使用の本体を要求時に再取得できるか GitHub の一覧で確認します。
-- `miopa cache verify` で保存したデータの整合性を検査し、`miopa cache repair` で復旧計画を確認できます。整理と復旧は `--apply` を付けたときだけ実行します。どちらも過去のハッシュ値を保持します。
+- `miopa cache list` で GitHub Releases のキャッシュ使用量をパッケージ、配布元、バージョンごとに確認できます。以前の配布元も集計し、本体とメタデータの容量を SQLite のファイルサイズと分けて表示します。
+- `miopa cache prune --projects ./miopa.projects.json` で削除候補を確認できます。参照中のバージョンを保護するため、利用する全プロジェクトのロックファイルを一覧に記載してください。Miopa は `keepVersions` の対象に加え、既定では配布元ごとに取得条件を満たす本体を新しい順に1件残します。件数は `--keep-latest` で変更できます。要求時に再取得する設定があり、GitHub の一覧でサイズと SHA-256 が一致した未使用の本体だけが削除候補になります。
+- `miopa cache verify` で保存した本体とメタデータをオフラインで検査し、`miopa cache repair` で復旧計画を確認できます。整理と復旧は `--apply` を付けたときだけ実行します。復旧時は取得した本体を記録済みの SHA-256 と照合し、利用期限は延長しません。
 
 ### 0.13.0
 
