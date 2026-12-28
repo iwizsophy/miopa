@@ -2,6 +2,12 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Use `miopa cache list` to see GitHub Releases cache usage by package, source and version, including earlier sources.
+- Preview cleanup with `miopa cache prune --projects ./miopa.projects.json`. Protect locked versions and check GitHub listings before removing unreferenced on-demand archives.
+- Check local integrity with `miopa cache verify` and preview recovery with `miopa cache repair`. Only `--apply` writes changes during cleanup or repair. Both operations preserve the original digest history.
+
 ## 0.13.0
 
 - Preview an `enforce` configuration, an empty local allowlist and the workspace `.npmrc` with `miopa init`. Use `--policy owner/repo` to include a shared policy. Only `--write` creates files. Miopa stops if a target already exists, npm selects global mode or the project root is unrelated to the selected directory.
@@ -127,6 +133,12 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- `miopa cache list` で、GitHub Releases のキャッシュの容量をパッケージ、配布元、バージョンごとに確認できます。以前の配布元も集計します。
+- `miopa cache prune --projects ./miopa.projects.json` で削除候補を確認できます。ロックファイルで参照するバージョンを保護し、未使用の本体を要求時に再取得できるか GitHub の一覧で確認します。
+- `miopa cache verify` で保存したデータの整合性を検査し、`miopa cache repair` で復旧計画を確認できます。整理と復旧は `--apply` を付けたときだけ実行します。どちらも過去のハッシュ値を保持します。
 
 ### 0.13.0
 
