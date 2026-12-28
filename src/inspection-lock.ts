@@ -31,7 +31,9 @@ export type LockEdge = {
 };
 
 type Entry = Record<string, unknown>;
-type LockPurpose = "scan" | "inspection" | "generation";
+type LockPurpose = "scan" | "inspection" | "generation" | "prune";
+const aliasTarget = /^npm:((?:@[^/]+\/)?[^@]+)(?:@.*)?$/;
+const httpSource = /^https?:/i;
 const groups = ["dependencies", "devDependencies", "optionalDependencies"];
 const nonRegistry = /^(?:file:|link:|workspace:|git[+:]|git@[^:]+:|ssh:|github:|gitlab:|bitbucket:|https?:)/i;
 const workspace = /^(?:link|workspace):/i;
@@ -106,6 +108,7 @@ function npmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): Lock
     if (lock.lockfileVersion !== 2 && lock.lockfileVersion !== 3) throw new Error();
     const packages = object(lock.packages);
     const installed = new Map<string, LockedPackage>();
+    const requestedNames = purpose === "prune" ? new Map<LockedPackage, string>() : undefined;
     const linkedProjects = new Set<string>();
     for (const [key, value] of Object.entries(packages)) {
       const entry = object(value);
@@ -118,7 +121,8 @@ function npmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): Lock
       }
     }
     // Legacy dependencies can omit origins. Prefer installed records whenever present.
-    if (installed.size || lock.dependencies === undefined) {
+    // Pruning also needs to check root references when both indices are empty.
+    if (installed.size || lock.dependencies === undefined || purpose === "prune") {
       for (const [key, value] of Object.entries(packages)) {
         const entry = object(value);
         const direct = !installed.has(key);
@@ -133,6 +137,8 @@ function npmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): Lock
             if (!row) {
               // A linked project's own dependencies can be outside this lock.
               // Generate from installed records, keeping preflight checks strict.
+              // Even an absent optional install can explicitly name a cached tarball.
+              if (purpose === "prune" && httpSource.test(spec)) throw new Error();
               if (!inspect || group === "optionalDependencies" || (direct && key !== "" && linkedProjects.has(key))) continue;
               throw new Error();
             }
@@ -144,13 +150,39 @@ function npmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): Lock
               row.kind = "external";
               row.resolved ??= spec;
             }
-            const target = /^npm:((?:@[^/]+\/)?[^@]+)(?:@.*)?$/.exec(spec);
+            const target = aliasTarget.exec(spec);
+            // A hoisted install can have multiple incoming requests. Do not let
+            // an alias silently rename a plain registry request (or vice versa).
+            if (requestedNames && !nonRegistry.test(spec)) {
+              const requested = target ? name(target[1]) : alias;
+              const previous = requestedNames.get(row);
+              if (previous && previous !== requested) throw new Error();
+              requestedNames.set(row, requested);
+            }
             if (target && name(target[1]) !== alias) {
               if (row.alias && row.name !== name(target[1])) throw new Error();
               row.name = name(target[1]);
               row.clientName = row.name === target[1] ? undefined : target[1];
               row.alias = alias;
             }
+          }
+        }
+      }
+      if (purpose === "prune" && lock.dependencies !== undefined) {
+        // npm v2 nests workspace children under links in its legacy tree.
+        // Compare archive identities, since the installed paths may differ.
+        const legacy = npmEntries({ dependencies: lock.dependencies }, "inspection");
+        if (!installed.size && legacy.length) throw new Error();
+        const releases = new Set(rows.filter(row => row.kind === "registry").map(row => row.name + "@" + row.version));
+        const downloads = new Set(rows.filter(row => row.kind !== "local").map(row => row.resolved));
+        for (const row of legacy) {
+          if (row.kind === "registry" && !releases.has(row.name + "@" + row.version)) throw new Error();
+          // Explicit tarballs occupy the legacy version field. Compare
+          // differing URLs by release, just as for direct requirements.
+          if (row.kind === "external" && row.resolved && httpSource.test(row.resolved) && !downloads.has(row.resolved)) {
+            const child = installed.get(row.location);
+            if (!child || child.kind === "local") throw new Error();
+            edges?.push({ child, alias: row.alias ?? row.name, requirement: row.resolved });
           }
         }
       }
@@ -184,7 +216,10 @@ function npmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): Lock
     for (const [parent, requires] of requirements) {
       for (const [dep, value] of Object.entries(requires)) {
         const location = npmLocation(parent.location, dep, installed);
-        if (!location) continue;
+        if (!location) {
+          if (purpose === "prune") throw new Error();
+          continue;
+        }
         const child = installed[location];
         referenced.add(child);
         edges.push({ parent, child, alias: name(dep), requirement: value === "" ? "*" : string(value).trim() });
@@ -206,10 +241,12 @@ function pnpmContext(row: LockedPackage, key: string) {
   return row.location + key.replace(/^\//, "").slice(baseKey(key).length);
 }
 
+const pnpmNamedKey = /^((?:@[^/@]+\/)?[^/@:]+)@(.+)$/;
+
 function pnpmPackage(key: string, entry: Entry, fallback?: string, inspect = true): LockedPackage {
   const source = entry.resolution === undefined ? {} : object(entry.resolution);
   const bare = baseKey(key);
-  const explicit = /^((?:@[^/@]+\/)?[^/@:]+)@(.+)$/.exec(bare);
+  const explicit = pnpmNamedKey.exec(bare);
   const target = explicit && nonRegistry.test(explicit[2]) ? explicit[2] : nonRegistry.test(bare) ? bare : undefined;
   // Legacy pnpm can prefix a package key with the registry host.
   const prefix = /^([^/@:]+\.[^/@:]+(?::\d+)?)\/(.+)$/.exec(bare);
@@ -238,7 +275,8 @@ function pnpmPackage(key: string, entry: Entry, fallback?: string, inspect = tru
   };
 }
 
-function pnpmEntries(lock: Entry, inspect: boolean, edges?: LockEdge[]): LockedPackage[] {
+function pnpmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): LockedPackage[] {
+  const inspect = purpose !== "scan";
   if (!["string", "number"].includes(typeof lock.lockfileVersion) || !/^(?:5|6|9)(?:\.\d+)?$/.test(String(lock.lockfileVersion))) throw new Error();
   if (lock.packages === undefined && lock.importers === undefined && !groups.some(key => key in lock)) throw new Error();
   const packages = lock.packages === undefined ? [] : Object.entries(object(lock.packages));
@@ -253,6 +291,15 @@ function pnpmEntries(lock: Entry, inspect: boolean, edges?: LockEdge[]): LockedP
     const saved = rows.get(identity) ?? row;
     saved.hasInstallScript ||= row.hasInstallScript;
     rows.set(identity, saved);
+    if (purpose === "prune" && saved.kind === "external") {
+      // A transitive tarball may appear only in the key. Preserve that
+      // request for comparison when the resolution names another URL.
+      const bare = baseKey(key);
+      const requested = pnpmNamedKey.exec(bare)?.[2] ?? bare;
+      if (httpSource.test(requested) && requested !== saved.resolved) {
+        edges?.push({ child: saved, alias: saved.name, requirement: requested });
+      }
+    }
     for (const alias of new Set(fallback ? [row.location] : [baseKey(key), row.location])) {
       const values = indexed.get(alias) ?? [];
       if (!values.includes(saved)) values.push(saved);
@@ -294,10 +341,11 @@ function pnpmEntries(lock: Entry, inspect: boolean, edges?: LockEdge[]): LockedP
           const binding = JSON.stringify([alias, routeSpec, external]);
           names.set(binding, { alias, direct: direct || !!names.get(binding)?.direct, routeSpec, external });
           bindings.set(row, names);
-          if (edges && !external) {
+          if (edges && (!external || (purpose === "prune" && httpSource.test(external)))) {
             const parent = parentKey ? indexed.get(baseKey(parentKey))?.[0] : undefined;
             if (direct || parent) edges.push({
-              parent, child: row, alias, requirement: spec || undefined, childContext: pnpmContext(row, key),
+              parent, child: external ? { ...row, kind: "external", resolved: row.resolved ?? external } : row,
+              alias, requirement: spec || undefined, childContext: pnpmContext(row, key),
               parentContext: parent && parentKey ? pnpmContext(parent, parentKey) : undefined
             });
           }
@@ -338,14 +386,23 @@ export function lockRecords(file: string, content: string, purpose: LockPurpose,
   if (extension !== ".yaml" && extension !== ".yml") throw new Error();
   const doc = parseDocument(content);
   if (doc.errors.length || doc.warnings.length) throw new Error();
-  return pnpmEntries(object(doc.toJS()), purpose !== "scan", edges);
+  return pnpmEntries(object(doc.toJS()), purpose, edges);
 }
 
 export function parseInspectionLock(
-  file: string, content: string, purpose: "inspection" | "generation" = "inspection", edges?: LockEdge[]
+  file: string, content: string, purpose: "inspection" | "generation" | "prune" = "inspection", edges?: LockEdge[]
 ): LockedPackage[] {
   try {
+    if (purpose === "prune") edges ??= [];
     const records = lockRecords(file, content, purpose, edges);
+    // One conflicting alias or a shared npm install reached through both
+    // registry and URL requirements could hide a reference during pruning.
+    if (purpose === "prune") for (const { requirement, child } of edges!) {
+      if (!requirement) continue;
+      const target = aliasTarget.exec(requirement);
+      if (target && name(target[1]) !== child.name) throw new Error();
+      if (child.kind === "external" && (target || semver.validRange(requirement))) throw new Error();
+    }
     for (const row of records) {
       if (row.version !== undefined ? !exact(row.version) : row.kind === "registry") throw new Error();
       if (row.registry !== undefined) {

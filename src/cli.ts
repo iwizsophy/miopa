@@ -2,6 +2,7 @@
 import { resolveGenerateAllowlistCommandOptions, resolveStartCommandOptions } from "./config";
 import { generateAllowlist } from "./generate-allowlist";
 import { startServer } from "./server";
+import { cacheUsage, runCache } from "./cache-command";
 import { runStatus, statusUsage } from "./status";
 import { runUpdatePolicy, updatePolicyUsage } from "./update-policy";
 import { policyAddUsage } from "./policy-add";
@@ -24,6 +25,7 @@ function printUsage(): void {
   miopa start [--config <path>] [--mode <record|enforce|through>] [--host <host>] [--port <port>] [--local-dir <folder>] [--allowlist <path>] [--log-file <path>] [--upstream-registry <url>] [--expose-request-id-header]
   ${updatePolicyUsage}
   ${statusUsage}
+  ${cacheUsage}
   ${policyValidateUsage}
   ${policyAddUsage}
   ${policyRetireUsage}
@@ -48,6 +50,11 @@ async function main(): Promise<void> {
   const cwd = process.cwd();
   const addPolicy = command === "policy" && rest[0] === "add";
 
+  if (command === "cache" && (rest.length === 1 || rest.length === 2 && ["list", "prune", "verify", "repair"].includes(rest[0])) &&
+      ["--help", "-h"].includes(rest.at(-1)!)) {
+    console.log(cacheUsage);
+    return;
+  }
   if (!command || ["--help", "-h", "help"].includes(command) ||
       (addPolicy && rest.length === 3 && rest[1] === "github" && ["--help", "-h"].includes(rest[2])) ||
       (command === "release" && rest.length === 2 && ["verify", "impact"].includes(rest[0]) && ["--help", "-h"].includes(rest[1])) ||
@@ -141,13 +148,13 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command === "init" || command === "status" || command === "explain" || command === "doctor" || command === "scan" || command === "check" || command === "diff" || command === "policy" || command === "release") {
+  if (command === "cache" || command === "init" || command === "status" || command === "explain" || command === "doctor" || command === "scan" || command === "check" || command === "diff" || command === "policy" || command === "release") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
       console.log(command === "init" ? initUsage : doctorUsage);
       return;
     }
     try {
-      const run = { init: runInit, status: runStatus, explain: runExplain, doctor: runDoctor, scan: runScan, check: runCheck, diff: runDiff, policy: runPolicyReview, release: runReleaseVerify }[command];
+      const run = { cache: runCache, init: runInit, status: runStatus, explain: runExplain, doctor: runDoctor, scan: runScan, check: runCheck, diff: runDiff, policy: runPolicyReview, release: runReleaseVerify }[command];
       const report = command === "release" && rest[0] === "impact"
         ? await runReleaseImpact(rest.slice(1), cwd) : await run(rest, cwd);
       if ("workstation" in report && report.workstation) {
