@@ -23,6 +23,10 @@ function isProject(value: unknown): value is Project {
 export async function readProjects(file: string): Promise<Project[]> {
   const text = await readReviewFile(file, policyReadOptions);
   if (!text) throw new Error();
+  return parseProjects(text);
+}
+
+export function parseProjects(text: string): Project[] {
   const list = parsePolicyJson(text);
   if (!list || typeof list !== "object" || Object.keys(list).length !== 1 || !("projects" in list) ||
       !Array.isArray(list.projects) || !list.projects.length || !list.projects.every(isProject)) throw new Error();

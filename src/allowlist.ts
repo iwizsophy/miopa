@@ -42,6 +42,10 @@ export function isPinIntegrity(value: unknown): value is string {
   return bytes.length * 8 === Number(match[1]) && bytes.toString("base64") === match[2];
 }
 
+export class PinConflictError extends Error {
+  constructor(readonly key: string, message: string) { super(message); }
+}
+
 function approvedDigests(name: string, entry: AllowlistPackageEntry): Map<string, string> {
   const approvals = new Map<string, string>();
   for (const rule of [...(entry.manual ?? []), ...entry.generated]) {
@@ -259,7 +263,7 @@ export function buildGeneratedAllowlist(
       const digest = integrities.get(key);
       const approvedDigest = approved.get(version);
       if (digest !== undefined && approvedDigest !== undefined && digest !== approvedDigest) {
-        throw new Error("Lockfile integrity differs from the approved pin for " + key + ". Review the archive before changing the pin.");
+        throw new PinConflictError(key, "Lockfile integrity differs from the approved pin for " + key + ". Review the archive before changing the pin.");
       }
       return { ...previous.get(version), kind: "pin", value: version, ...(digest !== undefined && { integrity: digest }) };
     });

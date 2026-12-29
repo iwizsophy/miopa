@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { resolveGenerateAllowlistCommandOptions, resolveStartCommandOptions } from "./config";
-import { generateAllowlist } from "./generate-allowlist";
+import { resolveStartCommandOptions } from "./config";
+import { allowlistUsage, runGenerateAllowlist } from "./allowlist-command";
 import { startServer } from "./server";
+import { runInstall, runUsage } from "./run-install";
 import { cacheUsage, runCache } from "./cache-command";
 import { runStatus, statusUsage } from "./status";
 import { runUpdatePolicy, updatePolicyUsage } from "./update-policy";
@@ -23,6 +24,7 @@ import { refreshUsage, runRefresh } from "./refresh-metadata";
 function printUsage(): void {
   console.error(`Usage:
   miopa start [--config <path>] [--mode <record|enforce|through>] [--host <host>] [--port <port>] [--local-dir <folder>] [--allowlist <path>] [--log-file <path>] [--upstream-registry <url>] [--expose-request-id-header]
+  ${runUsage}
   ${updatePolicyUsage}
   ${statusUsage}
   ${cacheUsage}
@@ -35,7 +37,7 @@ function printUsage(): void {
   ${scanUsage}
   ${checkUsage}
   ${diffUsage}
-  miopa generate-allowlist [--logs <path>] [--lockfile <path>] [--out <path>]
+  ${allowlistUsage}
   ${generateMetadataUsage}
   ${releaseVerifyUsage}
   ${releaseImpactUsage}
@@ -84,6 +86,14 @@ async function main(): Promise<void> {
   --json   Include delivery state, applied and cached revisions, suspensions and offline deadlines.
   Exit 0 for active delivery, 1 for pending changes, offline policy or a global stop, 2 for an incomplete check.`);
     }
+    if (command === "generate-allowlist") {
+      console.error(`
+  --projects         Combine trusted npm and pnpm lockfiles. Use --plan, then --apply <planId>.
+  --plan             Show generated pin changes and local/shared decisions without writing files.
+  --apply <planId>   Recheck the same inputs and save only the reviewed update.
+  --policy-file      Use a trusted policy file instead of the saved policy for the review.
+  --json             Print one plan or error object for automation.`);
+    }
     if (command === "check") {
       console.error(`
   --fresh-github   Compare live GitHub availability with an empty archive cache. Cannot be used offline.
@@ -93,6 +103,15 @@ async function main(): Promise<void> {
   Example: miopa check --projects ./miopa.projects.json --server-dir ./gate --fresh-github --json`);
     }
     process.exitCode = 0;
+    return;
+  }
+
+  if (command === "run") {
+    if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
+      console.log(runUsage + "\n  Start a private loopback listener, check the selected lockfiles, then run the frozen install.\n  A failed or incomplete check stops the install even with a warm client cache.");
+      return;
+    }
+    process.exitCode = await runInstall(rest, cwd);
     return;
   }
 
@@ -124,9 +143,11 @@ async function main(): Promise<void> {
   }
 
   if (command === "generate-allowlist") {
-    const options = resolveGenerateAllowlistCommandOptions(rest, cwd);
-    const result = await generateAllowlist(options);
-    console.error(`Generated allowlist at ${options.outPath} (${Object.keys(result.packages).length} packages).`);
+    const { lines, exitCode } = await runGenerateAllowlist(rest, cwd);
+    if (rest.includes("--json") || (!exitCode && (rest.includes("--plan") || rest.some(value => value.startsWith("--apply"))))) {
+      console.log(lines.join("\n"));
+    } else console.error(lines.join("\n"));
+    process.exitCode = exitCode;
     return;
   }
 

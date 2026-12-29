@@ -1,4 +1,4 @@
-import { loadAllowlist, getPackageEntry, evaluatePackageVersion, hasPassRule, pinnedIntegrity } from "./allowlist";
+import { loadAllowlist, getPackageEntry, evaluatePackageVersion, hasPassRule, pinnedIntegrity, PinConflictError } from "./allowlist";
 import type { Allowlist } from "./types";
 import type { EffectiveOptions } from "./policy-document";
 
@@ -30,7 +30,9 @@ export class RegistryRules {
           this.pinned.add(name);
           if (list === shared) {
             const existing = pinnedIntegrity(local, name, rule.value);
-            if (existing && existing !== rule.integrity) throw new Error("Conflicting registry integrity pins.");
+            if (existing && existing !== rule.integrity) {
+              throw new PinConflictError(name + "@" + rule.value, "Conflicting registry integrity pins.");
+            }
           }
         }
       }

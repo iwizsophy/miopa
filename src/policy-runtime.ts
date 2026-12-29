@@ -40,7 +40,7 @@ async function closeRuntime(runtime: RuntimeContext, keep?: RuntimeContext) {
 }
 
 export async function managedRuntime(raw: StartCommandOptions, initialize: (o: EffectiveOptions) => Promise<RuntimeContext>,
-  beforeActivation?: () => Promise<void>) {
+  beforeActivation: (runtime: RuntimeContext) => Promise<void>) {
   const options = await workstationNames(raw);
   const interval = options.sharedPolicy && policySource(options.sharedPolicy).refreshMinutes * 60_000;
   let snapshot: Awaited<ReturnType<typeof updatePolicy>> | undefined;
@@ -49,7 +49,7 @@ export async function managedRuntime(raw: StartCommandOptions, initialize: (o: E
   // can be released. A failed bind follows the normal preparation failure path.
   async function prepare(effective: EffectiveOptions) {
     current = await initialize(effective);
-    await beforeActivation?.();
+    await beforeActivation(current);
   }
   try {
     if (interval) {

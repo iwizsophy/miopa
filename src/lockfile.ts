@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { isPinIntegrity } from "./allowlist";
+import { isPinIntegrity, PinConflictError } from "./allowlist";
 import { parseInspectionLock, type LockedPackage } from "./inspection-lock";
 
 export { derivePackageNameFromPackagePath, extractPackageNameFromPnpmPackageKey } from "./lockfile-names";
@@ -20,7 +20,7 @@ function pinDigest(key: string, integrity: string, seen: Map<string, string>): s
     // Copies may agree on the strongest digest but contradict another claim.
     const identity = algorithm + ":" + key;
     if (seen.has(identity) && seen.get(identity) !== token) {
-      throw new Error("Conflicting lockfile integrity values for " + key);
+      throw new PinConflictError(key, "Conflicting lockfile integrity values for " + key);
     }
     seen.set(identity, token);
     digests.set(algorithm, token);
@@ -28,29 +28,30 @@ function pinDigest(key: string, integrity: string, seen: Map<string, string>): s
   return digests.get("sha512") ?? digests.get("sha384") ?? digests.get("sha256");
 }
 
-function collect(rows: LockedPackage[], integrities?: Map<string, string>): Map<string, Set<string>> {
-  const observed = new Map<string, Set<string>>();
-  const seen = new Map<string, string>();
+function collect(rows: LockedPackage[], observed: Map<string, Set<string>>, pins?: {
+  integrities: Map<string, string>; seen: Map<string, string>
+}) {
   for (const { name, version, kind, integrity } of rows) {
     if (kind !== "registry" || !version) continue;
     const versions = observed.get(name) ?? new Set<string>();
     versions.add(version);
     observed.set(name, versions);
-    if (!integrities || !integrity) continue;
+    if (!pins || !integrity) continue;
+    const { integrities, seen } = pins;
     const key = name + "@" + version;
     const digest = pinDigest(key, integrity, seen);
     if (!digest) continue;
     if (integrities.has(key) && integrities.get(key) !== digest) {
-      throw new Error("Conflicting lockfile integrity values for " + key);
+      throw new PinConflictError(key, "Conflicting lockfile integrity values for " + key);
     }
     integrities.set(key, digest);
   }
   return observed;
 }
 
-async function readVersions(file: string, format: string, integrities?: Map<string, string>) {
+async function readVersions(file: string, format: string) {
   const content = (await readFile(file, "utf8")).replace(/^\uFEFF/, "");
-  return collect(parseInspectionLock(format, content, "generation"), integrities);
+  return collect(parseInspectionLock(format, content, "generation"), new Map());
 }
 
 export async function collectVersionsFromNpmLockfile(lockfilePath: string): Promise<Map<string, Set<string>>> {
@@ -73,8 +74,14 @@ export async function collectVersionsFromLockfile(lockfilePath: string): Promise
   return readVersions(lockfilePath, formatFor(lockfilePath));
 }
 
-export async function collectPinCandidates(lockfilePath: string) {
+// Keep every algorithm claim across files, not just each file's strongest
+// digest. Release each parsed project after merging it into this accumulator.
+export function pinCandidates() {
+  const versions = new Map<string, Set<string>>();
   const integrities = new Map<string, string>();
-  const versions = await readVersions(lockfilePath, formatFor(lockfilePath), integrities);
-  return { versions, integrities };
+  const seen = new Map<string, string>();
+  return {
+    versions, integrities,
+    add(rows: LockedPackage[]) { collect(rows, versions, { integrities, seen }); }
+  };
 }
