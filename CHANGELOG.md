@@ -2,7 +2,7 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.15.0
 
 - Run `miopa run -- npm ci` or `miopa run -- pnpm install --frozen-lockfile` to start a temporary listener, check the locked dependencies and install in one command. The preflight runs even when the client has cached every package. A busy port no longer causes Miopa to truncate an existing audit log.
 - Preview generated pin changes with `miopa generate-allowlist --plan`. Review the effects of manual and shared rules and use `--apply <planId>` to save the reviewed update. Both steps support `--json`.
@@ -140,7 +140,7 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.15.0
 
 - `miopa run -- npm ci` または `miopa run -- pnpm install --frozen-lockfile` で、一時サーバーの起動から依存関係の検査、インストール、停止までを実行できます。クライアントのキャッシュに全パッケージがあっても検査します。ポートが使用中の場合は既存の監査ログを上書きしません。
 - `miopa generate-allowlist --plan` で、許可リストの変更点と、手動ルールや共有ポリシーを考慮した結果を確認できます。更新案を保存するには `--apply <planId>` を指定します。確認と保存の両方で `--json` を使えます。
