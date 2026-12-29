@@ -101,7 +101,7 @@ npm ls is-number
 Miopa は起動後にロックファイルを検査し、npm の実行が終わると停止します。
 最後のコマンドで `is-number@7.0.0` と表示されれば、インストールは成功です。`miopa explain is-number@6.0.0` を実行すると、別のバージョンを拒否した理由と `BLOCK` が表示されます。この場合の終了コードは 1 です。
 
-pnpm のプロジェクトで `pnpm-lock.yaml` の内容を確認し、許可リストを用意した場合は `miopa run -- pnpm install --frozen-lockfile` を使います。
+pnpm を使う場合は、[`pnpm-lock.yaml` の形式](./docs/getting-started.ja.md#pnpm-のロックファイル形式を確認する)と許可リストを確認してから `miopa run -- pnpm install --frozen-lockfile` を実行します。
 繰り返しインストールするときは、別の端末で `miopa start` を実行して起動したままにできます。
 [一時起動の手順](./docs/getting-started.ja.md#一時起動してインストールする)で通常の起動との違いを確認できます。
 

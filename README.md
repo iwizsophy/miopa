@@ -102,7 +102,7 @@ npm ls is-number
 Miopa starts a listener, checks the lockfile, runs npm and stops the listener.
 The last command should show `is-number@7.0.0`. To see why another version is blocked, run `miopa explain is-number@6.0.0`. Expect `BLOCK` and exit code 1.
 
-For a pnpm project with a reviewed `pnpm-lock.yaml` and an allowlist, use `miopa run -- pnpm install --frozen-lockfile`.
+For pnpm, [check the format of `pnpm-lock.yaml`](./docs/getting-started.md#check-the-pnpm-lockfile-format) and review the allowlist before running `miopa run -- pnpm install --frozen-lockfile`.
 For repeated installs, use `miopa start` and leave it running in a separate terminal.
 [Compare the two workflows](./docs/getting-started.md#check-and-install-with-a-temporary-registry).
 

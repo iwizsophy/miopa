@@ -6,6 +6,7 @@ For a short example with a new project, use the [quick start](../README.md#quick
 
 - [Installation](#installation)
 - [Set up an existing project](#set-up-an-existing-project)
+- [Check the pnpm lockfile format](#check-the-pnpm-lockfile-format)
 - [Record traffic and apply an allowlist](#record-traffic-and-apply-an-allowlist)
 - [Check and install with a temporary registry](#check-and-install-with-a-temporary-registry)
 
@@ -96,6 +97,14 @@ miopa doctor --setup --check-npm --require-running
 
 Use one of `--plan`, `--setup` or `--check-github` at a time. `--setup` covers the entire project. The setup and plan checks leave files and caches unchanged. Exit codes reflect current conditions, even when proposed edits would resolve every finding. Code 0 means no blocking findings in the checks performed, 1 means action is needed, and 2 means a required check could not finish. Use `--json` with `init`, `doctor --plan` or `doctor --setup` for automation.
 
+## Check the pnpm lockfile format
+
+Miopa reads one YAML document per `pnpm-lock.yaml`. A workspace can have separate lockfiles for individual projects. Each file must contain a single document.
+
+For example, with `"packageManager": "pnpm@12.23.0"` in `package.json`, pnpm 12.23.0 can write two documents to the same file. One describes the package manager and the other describes the project. Look for a second top-level `lockfileVersion` after a line containing `---`. A single `---` at the start of the file is valid.
+
+In this case, `miopa check` reports `LOCKFILE_INVALID`, `generate-allowlist` reports `GENERATION_FAILED`, and `miopa run` stops before starting pnpm. All three commands exit with code 2. Keep both documents intact. If your project requires this format, Miopa cannot check its lockfile.
+
 ## Record traffic and apply an allowlist
 
 1. **Record a package install.** Start the server in the directory where you want to keep the log and allowlist.
@@ -156,7 +165,7 @@ Omit `--server-dir` when the server files are in the current directory. Use `--p
 
 Point the client's default registry and the routes for locked packages at the exact numeric loopback URL (for example `registry=http://127.0.0.1:4873/`). The host must be `127.0.0.1` or `::1`. Stop any existing listener first. The command leaves `.npmrc` and lockfiles alone. Only the two frozen commands above are supported. Append `--ignore-scripts` to either command to request that the client skip lifecycle scripts.
 
-Miopa disables Corepack downloads and automatic pinning for the child. For pnpm it also requests that the client skip `.pnpmfile` hooks and automatic toolchain downloads. Use a normal `pnpm-lock.yaml` (including one per workspace member if configured). Branch-specific lockfiles and disabled lockfiles are unsupported.
+Miopa disables Corepack downloads and automatic pinning for the child. For pnpm it also requests that the client skip `.pnpmfile` hooks and automatic toolchain downloads. Use a [supported `pnpm-lock.yaml`](#check-the-pnpm-lockfile-format). Branch-specific lockfiles and disabled lockfiles are unsupported.
 
 Miopa starts its own listener using normal startup policy, archive sync and logging settings. As with `start`, a configured audit log is overwritten on startup in `enforce` and `record`. Use a separate log or save the previous copy first. It checks the selected workspace locks against the active rules and checks GitHub listings for GitHub dependencies. A `REMOTE` result confirms a listing. It does not verify the archive bytes. A warning or a listed archive can proceed. Exit 1 stops an install for a block, missing version or bypass. Exit 2 indicates incomplete checks, changed inputs, startup or execution errors. On success, Miopa runs the client, closes the listener and returns the client's exit code. Miopa also stops the child and closes the listener when it handles `SIGINT` (130) or `SIGTERM` (143).
 

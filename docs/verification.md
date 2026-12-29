@@ -13,7 +13,7 @@ Use `check` to inspect the locked versions in one or more projects. Use `diff` t
 
 ## Check locked versions before installing
 
-Run `miopa check` in the consuming project before `npm ci` or `pnpm install --frozen-lockfile`. Miopa reads the installed client's settings and checks the route and download policy for each locked version, including transitive dependencies. You can run it with the server stopped.
+Run `miopa check` in the consuming project before `npm ci` or `pnpm install --frozen-lockfile`. Miopa reads the installed client's settings and checks the route and download policy for each locked version, including transitive dependencies. You can run it with the server stopped. For pnpm, [check the lockfile format](./getting-started.md#check-the-pnpm-lockfile-format) first.
 
 If you use a shared policy, a regular check needs a valid saved copy. On a new machine, run `miopa update-policy` in the server directory (`../gate` here) first. [The setup check](./getting-started.md#check-a-new-workstation-or-ci-runner) reads the policy without saving it.
 
