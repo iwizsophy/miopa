@@ -8,6 +8,9 @@ import {
 } from "./github-release-policy";
 import { inspectArchive } from "./local-packages";
 import { compatibleLockIntegrity, matchesLockIntegrity } from "./lock-integrity";
+import { savedProof } from "./release-access";
+import { AttestationError } from "./release-attestation";
+import { attestedRelease, cachedEvidence, matchesProof } from "./release-evidence";
 import { releaseCacheFile, sha256, sourceKey } from "./release-cache";
 import { compareMetadata, decodeMetadata, releaseFiles, type ReleaseFiles } from "./release-metadata";
 import type { StartCommandOptions } from "./types";
@@ -26,12 +29,13 @@ function mismatch(reason: string): Result {
   return { status: "BLOCK", ...advice("GITHUB_INTEGRITY_MISMATCH"), reason };
 }
 
-export async function listedFiles(db: DatabaseSync | undefined, rule: ReleasePolicy, tag: ReleaseTag, client: GitHubReleases, verify: boolean) {
+type ListedFiles = ReleaseFiles & { attested?: Awaited<ReturnType<typeof attestedRelease>> };
+export async function listedFiles(db: DatabaseSync | undefined, rule: ReleasePolicy, tag: ReleaseTag, client: GitHubReleases, verify: boolean): Promise<ListedFiles> {
   const { version } = tag;
   const assets = await client.assets(rule.repository, tag);
   let files: ReleaseFiles;
   try {
-    files = rule.onDemand || verify ? releaseFiles(rule, version, assets) : { archive: selectAsset(rule, version, assets) };
+    files = rule.requireAttestation || rule.onDemand || verify ? releaseFiles(rule, version, assets) : { archive: selectAsset(rule, version, assets) };
   } catch (error) {
     if (error instanceof MissingReleaseArchive) throw error;
     throw new InvalidAssets();
@@ -46,13 +50,25 @@ export async function listedFiles(db: DatabaseSync | undefined, rule: ReleasePol
   }
   const missing = db?.prepare("SELECT assetId FROM missing_archives WHERE source = ? AND version = ?").get(key, version);
   if (missing?.assetId === files.archive.id) await client.confirmArchive(rule.repository, files.archive);
-  return files;
+  if (!rule.requireAttestation) return files;
+  const attested = await attestedRelease(client, rule, tag, files);
+  const prior = db && savedProof(db, key, version);
+  if (prior && (!matchesProof(prior, tag, files) || prior.commit !== attested.proof.commit)) {
+    throw new AttestationError("GITHUB_ATTESTATION_INVALID");
+  }
+  return { ...files, attested };
 }
 
 // A client caches paginated tag and asset listings. Scope it to one invocation
 // and one credential. Each project still checks its own cache, policy and locks.
 export class CheckGitHubClients {
   private readonly clients = new Map<string, GitHubReleases>();
+  readonly downloads?: Map<string, Result>;
+
+  constructor(preview = false) {
+    // Reuse only completed byte comparisons, never the archive buffers.
+    if (preview) this.downloads = new Map();
+  }
 
   async resolve() {
     const client = new GitHubReleases(await githubToken());
@@ -72,7 +88,7 @@ export class GitHubCheck {
 
   constructor(private readonly options: StartCommandOptions, private readonly online: boolean,
     private readonly verifyArchives = false, private readonly freshGithub = false,
-    private readonly clients: Pick<CheckGitHubClients, "resolve"> = new CheckGitHubClients()) {}
+    private readonly clients: Pick<CheckGitHubClients, "resolve" | "downloads"> = new CheckGitHubClients()) {}
 
   private async database() {
     if (this.db) return this.db;
@@ -135,7 +151,11 @@ export class GitHubCheck {
           return { status: "ERROR", ...advice("GITHUB_RECHECK"), reason: "GitHub cache requires online verification" };
         }
         if (!saved || sha256(saved) !== cached?.digest) return mismatch("Cached archive differs from its recorded digest");
-        return verifyBytes(rule, version, saved, integrity, hash, "Cached archive verified locally");
+        const descriptor = rule.requireAttestation && cachedEvidence(db!, rule, version, String(cached.digest));
+        if (rule.requireAttestation && !descriptor) {
+          return { status: "BLOCK", ...advice("GITHUB_RECHECK"), reason: "No usable cached GitHub release attestation" };
+        }
+        return verifyBytes(rule, version, saved, integrity, hash, "Cached archive verified locally", descriptor || undefined);
       }
 
       const tags = await client.tags(rule.repository);
@@ -164,12 +184,15 @@ export class GitHubCheck {
       // its listing before identifying startup selection as the cause.
       const files = await listedFiles(this.db, rule, tag, client, this.verifyArchives);
       const asset = files.archive;
-      if (integrity !== undefined && !compatibleLockIntegrity(integrity, asset.digest, hash)) {
+      const descriptor = files.attested?.archive;
+      const expected = descriptor && Buffer.from(descriptor.integrity.slice(7), "base64").toString("base64url");
+      if ((hash && expected && hash !== expected) ||
+          (integrity !== undefined && !compatibleLockIntegrity(integrity, asset.digest, expected ?? hash))) {
         return mismatch("Lockfile integrity is invalid or conflicts with the GitHub digest or archive URL");
       }
       // Startup commits the selection atomically. If an update would evict a
       // resident version, its current availability also depends on that batch.
-      const checkBatch = this.freshGithub && !rule.onDemand && (onFirstStart || (retained && !onWorkstation));
+      const checkBatch = (this.freshGithub || rule.requireAttestation) && !rule.onDemand && (onFirstStart || (retained && !onWorkstation));
       const failure = checkBatch ? await this.startupFailure(rule, selected, client, version) : undefined;
       if (failure && (!retained || failure.status === "ERROR" || failure.reasonCode === "GITHUB_ACCESS_DENIED")) {
         // A failed permission check cannot establish current access.
@@ -182,18 +205,36 @@ export class GitHubCheck {
         if (!saved || sha256(saved) !== cached?.digest) return mismatch("Cached archive differs from its recorded digest");
         if (saved.length !== asset.size) return mismatch("Cached archive size differs from the GitHub listing");
         current = await verifyBytes(rule, version, saved, integrity, hash,
-          "GitHub release and cached archive verified");
+          "GitHub release and cached archive verified", descriptor);
         if (current.status !== "PASS") return current;
       }
       if (this.freshGithub && !onFirstStart) return { ...notSelected, currentStatus: current.status };
       if (failure) return { ...failure, currentStatus: current.status };
       if (!needsDownload) return this.freshGithub ? { ...remote, currentStatus: current.status } : current;
 
+      // The stricter view always checks its own attestation and metadata
+      // first. Only reuse an identical unretained download across the two
+      // views or projects with the same credential and lock constraints.
+      const downloads = !retained && this.clients.downloads;
+      const id = downloads && JSON.stringify([client.credential, key, version, tag.id, asset.id, asset.name, asset.size,
+        asset.digest, files.metadata?.id, files.metadata?.digest, files.metadata?.size, integrity, hash]);
+      if (downloads && id) {
+        const verified = downloads.get(id);
+        if (verified) return verified;
+      }
       // Never let a valid download mask corrupt bytes retained by this workstation.
       const downloaded = await client.download(rule.repository, asset);
       if (retained && (!saved || !downloaded.equals(saved))) return mismatch("GitHub download differs from the retained archive");
-      const metadata = files.metadata && await client.download(rule.repository, files.metadata);
-      return verifyBytes(rule, version, downloaded, integrity, hash, "Downloaded GitHub archive verified", files, metadata);
+      const metadata = !descriptor && files.metadata ? await (this.clients.downloads
+        ? client.publishedMetadata(rule.repository, files.metadata) : client.download(rule.repository, files.metadata)) : undefined;
+      let published = descriptor;
+      if (metadata) {
+        try { published = decodeMetadata(metadata, rule, version, files.archive, "published"); }
+        catch { return mismatch("GitHub release metadata is invalid or disagrees with the archive"); }
+      }
+      const result = await verifyBytes(rule, version, downloaded, integrity, hash, "Downloaded GitHub archive verified", published, true);
+      if (downloads && id && result.status === "PASS") downloads.set(id, result);
+      return result;
     } catch (error) {
       return failureResult(error);
     }
@@ -225,6 +266,9 @@ export class GitHubCheck {
 }
 
 function failureResult(error: unknown): Result {
+  if (error instanceof AttestationError) {
+    return { status: error.incomplete ? "ERROR" : "BLOCK", ...advice(error.code), reason: error.message };
+  }
   if (error instanceof MissingReleaseArchive) return { status: "MISSING", ...advice("GITHUB_ARCHIVE_MISSING"), reason: "GitHub release archive missing" };
   if (error instanceof InvalidAssets) {
     return { status: "BLOCK", ...advice("GITHUB_ASSETS_INVALID"), reason: "Invalid or ambiguous GitHub release assets" };
@@ -247,19 +291,19 @@ function failureResult(error: unknown): Result {
 }
 
 async function verifyBytes(rule: ReleasePolicy, version: string, bytes: Buffer, integrity: string | undefined,
-  hash: string | undefined, reason: string, files?: ReleaseFiles, metadata?: Buffer): Promise<Result> {
+  hash: string | undefined, reason: string, published?: ReturnType<typeof decodeMetadata>, downloaded = false): Promise<Result> {
   if (integrity !== undefined && !matchesLockIntegrity(bytes, integrity)) {
     return mismatch("GitHub archive does not match lockfile integrity");
   }
-  const archive = await inspectArchive("GitHub Releases", bytes, files ? "release" : "local").catch(() => undefined);
+  const archive = await inspectArchive("GitHub Releases", bytes, downloaded ? "release" : "local").catch(() => undefined);
   if (!archive || archive.manifest.name !== rule.name || archive.manifest.version !== version) {
     return mismatch("Invalid GitHub archive or unexpected package name or version");
   }
   if (hash !== undefined && !archive.pathname.endsWith("/" + hash + ".tgz")) {
     return mismatch("GitHub archive does not match the hash in the locked URL");
   }
-  if (metadata && files) {
-    try { compareMetadata(decodeMetadata(metadata, rule, version, files.archive, "published"), archive); }
+  if (published) {
+    try { compareMetadata(published, archive); }
     catch { return mismatch("GitHub release metadata is invalid or disagrees with the archive"); }
   }
   return { status: "PASS", reason };

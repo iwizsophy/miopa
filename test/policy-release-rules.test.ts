@@ -57,3 +57,15 @@ it("rejects overlapping registry routes and duplicate workstation releases regar
   expect(applyPolicy(options, await document(mapping, { packageSources })).packageSources)
     .toMatchObject({ "@team/sdk": "local" });
 });
+
+it("requires attestations when either the workstation or the shared release requires them", async () => {
+  for (const local of [true, false]) {
+    for (const remote of [true, false]) {
+      const doc = await document({ pkg: { ...rule, requireAttestation: remote } });
+      const effective = applyPolicy({ ...options, sharedPolicy: { ...options.sharedPolicy!, requireAttestation: local } }, doc);
+      expect(releasePolicies(effective.githubReleases).get("pkg")?.requireAttestation).toBe(local || remote);
+      expect(doc.githubReleases!.pkg.requireAttestation).toBe(remote);
+    }
+  }
+  expect(() => policySource({ repository: "a/b", requireAttestation: "true" as any })).toThrow(/requireAttestation/);
+});

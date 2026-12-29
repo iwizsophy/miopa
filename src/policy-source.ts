@@ -1,4 +1,5 @@
 import { githubToken, hasRateLimitMessage } from "./github-releases";
+import { PolicySignatureError, policyTrust, verifyPolicySignature, type SignedPolicy } from "./policy-signature";
 
 export type SharedPolicySource = {
   repository: string;
@@ -7,13 +8,16 @@ export type SharedPolicySource = {
   refreshMinutes?: number;
   maxAgeHours?: number;
   keepLatest?: number;
+  requireSignature?: boolean;
+  requireAttestation?: boolean;
+  trustedKeys?: string[];
 };
 
 export const maxPolicyBytes = 1024 * 1024;
 
 export function policySource(source: SharedPolicySource) {
   if (!source || typeof source !== "object" || Array.isArray(source) ||
-      Object.keys(source).some(key => !["repository", "path", "ref", "refreshMinutes", "maxAgeHours", "keepLatest"].includes(key))) {
+      Object.keys(source).some(key => !["repository", "path", "ref", "refreshMinutes", "maxAgeHours", "keepLatest", "requireSignature", "trustedKeys", "requireAttestation"].includes(key))) {
     throw new Error("Invalid sharedPolicy settings.");
   }
   const { repository, path = "miopa.policy.json", ref, refreshMinutes = 5, maxAgeHours = 24 } = source;
@@ -27,11 +31,14 @@ export function policySource(source: SharedPolicySource) {
       !Number.isInteger(maxAgeHours) || maxAgeHours < 1 || maxAgeHours > 72) {
     throw new Error("sharedPolicy requires refreshMinutes 1–60 and maxAgeHours 1–72.");
   }
-  const { keepLatest } = source;
+  const { keepLatest, requireAttestation } = source;
+  if (requireAttestation !== undefined && typeof requireAttestation !== "boolean") {
+    throw new Error("sharedPolicy.requireAttestation must be a boolean.");
+  }
   if (keepLatest !== undefined && (!Number.isSafeInteger(keepLatest) || keepLatest < 1)) {
     throw new Error("sharedPolicy.keepLatest must be a positive integer.");
   }
-  return { repository: repository.toLowerCase(), path, ref, refreshMinutes, maxAgeHours, keepLatest };
+  return { repository: repository.toLowerCase(), path, ref, refreshMinutes, maxAgeHours, keepLatest, requireAttestation, ...policyTrust(source) };
 }
 
 export class PolicyOffline extends Error {
@@ -50,11 +57,59 @@ export class PolicyResponseError extends Error {
   }
 }
 
-export async function fetchPolicy(source: ReturnType<typeof policySource>, diagnosis?: { token: string | undefined }): Promise<string> {
-  const url = new URL("https://api.github.com/repos/" + source.repository + "/contents/" + source.path);
-  if (source.ref) url.searchParams.set("ref", source.ref);
-  const headers = new Headers({ accept: "application/vnd.github.raw+json", "user-agent": "miopa", "cache-control": "no-cache" });
+type Source = ReturnType<typeof policySource>;
+type Auth = { token: string | undefined };
+export type PolicyDownload = { body: string; proof?: SignedPolicy };
+
+export async function fetchPolicy(source: Source, diagnosis?: Auth): Promise<string> {
+  return (await downloadPolicy(source, diagnosis)).body;
+}
+
+export async function downloadPolicy(source: Source, diagnosis?: Auth): Promise<PolicyDownload> {
+  const candidate = await readRemotePolicy(source, diagnosis, !!source.requireSignature);
+  return { body: candidate.body, proof: source.requireSignature ? await candidate.verify() : undefined };
+}
+
+// A preview can compare both decisions on one immutable body. A normal
+// unsigned read retains its original one-request path and cannot be verified.
+export async function readRemotePolicy(source: Source, diagnosis: Auth | undefined, pinCommit: boolean) {
+  const root = "https://api.github.com/repos/" + source.repository;
   const token = diagnosis ? diagnosis.token : await githubToken();
+  const request = (url: URL, accept: string) => requestPolicy(url, accept, token, !!diagnosis);
+  let commit: string | undefined;
+  if (pinCommit) {
+    const ref = encodeURIComponent(source.ref ?? "HEAD");
+    const sha = await request(new URL(root + "/commits/" + ref), "application/vnd.github.sha");
+    if (!/^[0-9a-f]{40}\n?$/.test(sha)) throw new Error("Cannot resolve the GitHub policy commit.");
+    commit = sha.trim();
+  }
+  const content = (path: string) => {
+    const url = new URL(root + "/contents/" + path);
+    const ref = commit ?? source.ref;
+    if (ref) url.searchParams.set("ref", ref);
+    return request(url, "application/vnd.github.raw+json");
+  };
+  const body = await content(source.path);
+  return {
+    body,
+    async verify(): Promise<SignedPolicy> {
+      if (!commit) throw new Error("Resolve the policy commit before signature verification.");
+      if (!source.trustedKeys?.length) throw new PolicySignatureError("POLICY_KEY_MISSING");
+      let signature: string;
+      try { signature = await content(source.path + ".sig"); }
+      catch (error) {
+        if (error instanceof PolicyResponseError && [404, 410].includes(error.status)) {
+          throw new PolicySignatureError("POLICY_SIGNATURE_MISSING");
+        }
+        throw error;
+      }
+      return { commit, signature: verifyPolicySignature(source, body, signature) };
+    }
+  };
+}
+
+async function requestPolicy(url: URL, accept: string, token: string | undefined, diagnosis: boolean) {
+  const headers = new Headers({ accept, "user-agent": "miopa", "cache-control": "no-cache" });
   if (token) {
     if (/[^\x21-\x7e]/.test(token)) throw new Error("Invalid GitHub credential.");
     headers.set("authorization", "Bearer " + token);

@@ -1,11 +1,12 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { resolveInspectionBase, resolveInspectionOptions } from "./config";
-import { prepareGitHubDiagnosis, diagnoseReleases } from "./doctor-github";
+import { prepareGitHubDiagnosis, diagnoseReleases, doctorPreview } from "./doctor-github";
 import { runSetup } from "./doctor-setup";
 import { inspectionError } from "./inspection";
 import { routeFinding, routePlan, planLines, type RouteFinding } from "./doctor-plan";
 import type { EffectiveOptions } from "./policy-document";
+import { PolicySignatureError } from "./policy-signature";
 import { ClientRootError, inspectClient, object, requireObject, type Manager, type InspectedClient } from "./doctor-client";
 import { clientRegistry, httpUrl, lockedRoute, registryUrl } from "./client-routing";
 import { manifestInputs, overrideInputs, parseDependencySpec, readDoctorLock, type DependencyInput } from "./doctor-inputs";
@@ -15,14 +16,18 @@ import { extractTarballPackageName, isRegistryPackageName } from "./package-name
 import { localTarballMarker } from "./local-packages";
 import { hasInvalidArchiveMarker, isWithinRegistry, loadRegistryRouting, matchPackageSelector, matchPackageSource, registryTarballMarker } from "./package-sources";
 
-export const doctorUsage = "miopa doctor [package] [--project <dir>] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--manager npm|pnpm] [--registry <url>] [--check-github | --plan [--json] | --setup [--check-npm] [--require-running] [--json]]";
+export const doctorUsage = "miopa doctor [package] [--project <dir>] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--manager npm|pnpm] [--registry <url>] [--check-github [--preview-verification [--json]] | --plan [--json] | --setup [--check-npm] [--require-running] [--json]]";
 
 export async function runDoctor(args: string[], cwd: string): Promise<{ lines: string[]; exitCode: number }> {
-  if (!args.some(arg => ["--plan", "--setup", "--json", "--check-npm", "--require-running"].includes(arg))) return diagnose(args, cwd, () => {});
+  if (!args.some(arg => ["--preview-verification", "--plan", "--setup", "--json", "--check-npm", "--require-running"].includes(arg))) return diagnose(args, cwd, () => {});
   let failure = doctorUsage;
   try {
     return await diagnose(args, cwd, message => { failure = message; });
   } catch (error) {
+    if (error instanceof PolicySignatureError && args.includes("--preview-verification")) {
+      return doctorPreview({ authSource: "not checked", exitCode: 1,
+        lines: ["BLOCK [" + error.code + "] " + error.message] }, args.includes("--json"));
+    }
     return inspectionError(args, advice(error, failure));
   }
 }
@@ -46,6 +51,10 @@ function advice(error: unknown, fallback: string) {
   if (message.startsWith("Cannot find npm ") || message.startsWith("Cannot find pnpm ")) {
     return "Install the selected package manager and check PATH or select --manager npm or --manager pnpm.";
   }
+  if (message.includes("requireAttestation")) return "Set requireAttestation to true or false.";
+  if (message.includes("sharedPolicy.trustedKeys") || message.includes("sharedPolicy.requireSignature")) {
+    return "Set sharedPolicy.requireSignature to a boolean and supply distinct trustedKeys (base64 Ed25519 SPKI public keys).";
+  }
   if (message.includes("sharedPolicy")) return "Check sharedPolicy.repository (owner/repo), path, ref and refresh settings.";
   if (message.startsWith("Invalid JSON in ")) return "Check Miopa configuration JSON syntax and the selected --config file.";
   return fallback;
@@ -55,13 +64,14 @@ async function diagnose(args: string[], cwd: string, stage: (message: string) =>
   const { positionals, values, tokens } = parseArgs({ args, tokens: true, allowPositionals: true, options: {
     project: { type: "string" }, "server-dir": { type: "string" }, config: { type: "string" },
     "gate-url": { type: "string" }, manager: { type: "string" }, registry: { type: "string" },
-    "check-github": { type: "boolean" }, plan: { type: "boolean" }, json: { type: "boolean" },
+    "check-github": { type: "boolean" }, "preview-verification": { type: "boolean" }, plan: { type: "boolean" }, json: { type: "boolean" },
     setup: { type: "boolean" }, "require-running": { type: "boolean" }, "check-npm": { type: "boolean" }
   } });
   const focus = positionals[0];
   const flags = tokens.flatMap(t => t.kind === "option" ? [t.name] : []);
   if (new Set(flags).size !== flags.length || [values.plan, values.setup, values["check-github"]].filter(Boolean).length > 1 ||
-      (values.json && !values.plan && !values.setup) || (values.setup && focus !== undefined) ||
+      (values["preview-verification"] && !values["check-github"]) ||
+      (values.json && !values.plan && !values.setup && !values["preview-verification"]) || (values.setup && focus !== undefined) ||
       (!values.setup && (values["check-npm"] || values["require-running"]))) throw new Error(doctorUsage);
   if (positionals.length > 1 || (focus !== undefined && !isRegistryPackageName(focus))) throw new Error(doctorUsage);
   if (values.manager && values.manager !== "npm" && values.manager !== "pnpm") throw new Error("--manager must be npm or pnpm.");
@@ -87,8 +97,8 @@ async function diagnose(args: string[], cwd: string, stage: (message: string) =>
   }
   stage("Check Miopa configuration, package sources and reservations. For a shared policy, run miopa update-policy first.");
   const online = values["check-github"]
-    ? await prepareGitHubDiagnosis(await resolveInspectionBase(cwd, values, client.root)) : undefined;
-  if (online && !online.setup) return online;
+    ? await prepareGitHubDiagnosis(await resolveInspectionBase(cwd, values, client.root), false, !!values["preview-verification"]) : undefined;
+  if (online && !online.setup) return values["preview-verification"] ? doctorPreview(online, !!values.json) : online;
   const options = online?.setup?.options ?? await resolveInspectionOptions(cwd, values, client.root);
   const serverDir = options.cwd;
   const routing = online?.setup?.routing ?? await loadRegistryRouting(options);
@@ -99,6 +109,7 @@ async function diagnose(args: string[], cwd: string, stage: (message: string) =>
   stage("Check registry URLs, dependency names and source assignments in the client, lockfile and Miopa settings.");
   const evaluate = (input: InspectedClient) => diagnoseRoutes(input, locks, options, routing, gates, focus);
   const { findings, notes, selection, issues } = evaluate(client);
+  if (online && values["preview-verification"]) return doctorPreview(online, !!values.json, selection, issues);
   if (values.plan) {
     const plan = routePlan(client, gates[0].href, issues, input => evaluate(input).issues);
     const exitCode = issues.length ? 1 : 0;

@@ -10,6 +10,7 @@ import { policyDigest } from "../src/policy-store";
 
 const gh = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ execFile: gh }));
+vi.mock("../src/github-cli", () => ({ githubCli: async () => path.resolve("mock-bin/gh") }));
 
 const gate = "http://127.0.0.1:4873/";
 const repo = "team/packages";
@@ -156,7 +157,8 @@ describe("miopa doctor --check-github", () => {
     gh.mockImplementationOnce((_file, _args, _options, done) => done(null, { stdout: token + "\n" }));
     expect(await diagnose(0)).toContain("GitHub CLI");
     expect(gh).toHaveBeenCalledTimes(1);
-    expect(gh.mock.calls[0].slice(0, 2)).toEqual(["gh", ["auth", "token", "--hostname", "github.com"]]);
+    expect(gh.mock.calls[0].slice(0, 2)).toEqual([path.resolve("mock-bin/gh"), ["auth", "token", "--hostname", "github.com"]]);
+    expect(gh.mock.calls[0][2].cwd).toBe(path.resolve("mock-bin"));
     expect(paths()).toEqual([policyPath, listing, assets(1)]);
     for (const [, init] of fetcher.mock.calls) {
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + token);

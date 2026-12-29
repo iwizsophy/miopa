@@ -10,6 +10,11 @@ import type { NpmConfig, StartCommandOptions } from "./types";
 export type PackageSource = "local" | URL;
 export type PackageSources = ReadonlyMap<string, PackageSource>;
 export class RegistrySourceError extends Error {}
+export class AttestationLocalError extends Error {
+  constructor(readonly packageName: string) {
+    super("Local archive conflicts with a required GitHub release attestation: " + packageName);
+  }
+}
 
 const MAX_REGISTRY_REDIRECTS = 10;
 export const registryTarballMarker = "/-/miopa-registry/";
@@ -98,6 +103,11 @@ export function assertSharedArchives(options: EffectiveOptions, local: LocalPack
   for (const name of options.sharedReleaseNames ?? []) {
     if (local.byName.has(name)) throw new Error("Local archive conflicts with a shared GitHub release: " + name);
   }
+  for (const [name, mapping] of Object.entries(options.githubReleases ?? {})) {
+    if (mapping.requireAttestation && local.byName.has(name.toLowerCase())) {
+      throw new AttestationLocalError(name.toLowerCase());
+    }
+  }
 }
 
 export async function loadRegistryRouting(options: EffectiveOptions) {
@@ -147,7 +157,7 @@ export async function loadRegistryRouting(options: EffectiveOptions) {
       throw new Error("Remove the archive from localDir before using unreserve for its name.");
     }
   }
-  if (options.sharedReleaseNames?.size && (options.localDir || imports.length)) {
+  if (releases.size && (options.localDir || imports.length)) {
     assertSharedArchives(options, await loadArchives());
   }
   return { npmConfig, credentialVariables, packageSources: bindLocal(configured, releases.keys()), reassign, selfRegistryUrls,

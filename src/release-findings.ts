@@ -1,5 +1,6 @@
 import { advice, type CheckReasonCode } from "./check-advice";
 import { GitHubAccessError, GitHubIntegrityError, GitHubRateLimitError } from "./github-releases";
+import { AttestationError } from "./release-attestation";
 import { MissingReleaseArchive } from "./github-release-policy";
 
 const releaseAdvice = {
@@ -53,6 +54,7 @@ export function describe(item: Partial<Diagnostic>) {
 // Only controlled messages leave the process. Errors can contain auth headers,
 // redirected asset URLs or arbitrary response bodies.
 export function githubProblem(error: unknown): ReleaseProblem {
+  if (error instanceof AttestationError) return problem(error.incomplete ? "ERROR" : "FAIL", error.code, error.message);
   if (error instanceof MissingReleaseArchive) return problem("FAIL", "GITHUB_ARCHIVE_MISSING", "GitHub release archive missing.");
   if (error instanceof GitHubIntegrityError) {
     return problem("FAIL", "GITHUB_INTEGRITY_MISMATCH", "GitHub asset differs from its advertised size or digest.");

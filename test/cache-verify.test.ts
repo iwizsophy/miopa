@@ -10,6 +10,9 @@ import { cacheUsage, runCache } from "../src/cache-command";
 import { resolveStartCommandOptions } from "../src/config";
 import { GitHubReleases } from "../src/github-releases";
 import { inspectArchive } from "../src/local-packages";
+import { releasePolicies } from "../src/github-release-policy";
+import { ReleaseAccess } from "../src/release-access";
+import * as attestations from "../src/release-attestation";
 import { ReleaseCache, releaseCacheFile, sha256, sourceKey } from "../src/release-cache";
 import { policyDigest, policyFile } from "../src/policy-store";
 import { encodeMetadata } from "../src/release-metadata";
@@ -28,12 +31,14 @@ function asset(id: number, bytes: Buffer, suffix = "") {
   return { id, state: "uploaded", name: "tool-1.0.0.tgz" + suffix, size: bytes.length, digest: sha256(bytes) };
 }
 
-function github(archive = body, json: Buffer | null = meta, onDownload?: () => void) {
+const commit = "c5".repeat(20);
+function github(archive = body, json: Buffer | null = meta, onDownload?: () => void, immutable = false) {
   request.mockImplementation(async input => {
     const url = new URL(String(input));
     expect(url.host).toBe("api.github.com");
     const root = "/repos/team/dist/releases";
-    if (url.pathname === root) return Response.json([tag]);
+    if (url.pathname === root) return Response.json([{ ...tag, immutable }]);
+    if (immutable && url.pathname === "/repos/team/dist/commits/tags/" + tag.tag_name) return new Response(commit);
     if (url.pathname === root + "/1/assets") {
       return Response.json([asset(10, archive), ...(json ? [asset(11, json, ".metadata.json")] : [])]);
     }
@@ -127,6 +132,47 @@ it("detects damaged bytes, verifies a preview without downloads and restores onl
   expect(await inspect("repair", "--apply")).toMatchObject({ entries: [{ action: "RESTORED" }], restored: 1, exitCode: 0 });
   expect(row()).toEqual(before);
   expect(await inspect("verify")).toMatchObject({ exitCode: 0 });
+});
+
+it("repairs only a matching attested pair without issuing or extending an offline grant", async () => {
+  const settings = { [name]: { ...rule, requireAttestation: true } };
+  await writeFile(path.join(cwd, "miopa.config.json"), JSON.stringify({ githubReleases: settings }));
+  const strict = releasePolicies(settings).get(name)!;
+  const archive = asset(10, body);
+  const metadata = asset(11, meta, ".metadata.json");
+  const checked = Date.now() - 1000;
+  new ReleaseAccess(db).confirm(strict, key, version, checked, 0, new GitHubReleases(token).credential,
+    { repository: strict.repository, releaseId: tag.id, tag: tag.tag_name, commit, archive, metadata });
+  const original = row();
+  const proof = () => db.prepare("SELECT * FROM release_attestations").get();
+  const saved = proof();
+  db.prepare("UPDATE metadata SET bytes=?").run(broken);
+  const damaged = row();
+  const verify = vi.spyOn(attestations, "verifyReleaseStatement");
+  const downloads = () => request.mock.calls.map(([url]) => new URL(String(url)).pathname)
+    .filter(url => url.includes("/assets/")).map(url => url.split("/").pop());
+  try {
+    github(body, null, undefined, true);
+    expect(await inspect("repair", "--apply")).toMatchObject({ exitCode: 1, entries: [{ action: "SKIP", reason: "CONFLICT" }] });
+    expect(verify).not.toHaveBeenCalled();
+    expect(downloads()).toEqual([]);
+    expect(row()).toEqual(damaged);
+    github(body, meta, undefined, true);
+    const statement = { repository: strict.repository, tag: tag.tag_name, commit, id: String(tag.id),
+      files: new Map([archive, metadata].map(item => [item.name, item.digest])) };
+    verify.mockResolvedValueOnce({ ...statement, commit: "02".repeat(20) }).mockResolvedValue(statement);
+    expect(await inspect("repair", "--apply")).toMatchObject({ exitCode: 1, restored: 0 });
+    expect(row()).toEqual(damaged);
+    expect(downloads()).toEqual([]);
+    expect(await inspect("repair")).toMatchObject({ exitCode: 1, entries: [{ action: "RESTORE" }] });
+    expect(downloads()).toEqual(["11"]);
+    expect(row()).toEqual(damaged);
+    request.mockClear();
+    expect(await inspect("repair", "--apply")).toMatchObject({ exitCode: 0, restored: 1 });
+    expect(downloads()).toEqual(["11", "10"]);
+    expect(row()).toEqual(original);
+    expect(proof()).toEqual(saved);
+  } finally { verify.mockRestore(); }
 });
 
 it("repairs an evicted version's metadata from a legacy release without repopulating its body", async () => {

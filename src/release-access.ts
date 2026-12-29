@@ -1,5 +1,30 @@
+import { createHash } from "node:crypto";
+import semver from "semver";
+import type { ReleaseProof } from "./release-attestation";
 import type { DatabaseSync } from "node:sqlite";
 import type { ReleasePolicy } from "./github-release-policy";
+
+// The private SQLite cache is trusted local state. Bind a cached result to
+// its exact source and version and detect torn, stale or corrupted records.
+function checksum(key: string, version: string, body: string, checked: number, credential: string) {
+  return createHash("sha256").update(JSON.stringify([key, version, body, checked, credential])).digest("hex");
+}
+
+export function savedProof(db: DatabaseSync, key: string, version: string): ReleaseProof | undefined {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='release_attestations'").get()) return;
+  const row = db.prepare(`SELECT a.body, a.checksum, c.checked, c.credential FROM release_attestations a
+    JOIN release_checks c USING(source, version) WHERE a.source=? AND a.version=?`).get(key, version);
+  if (typeof row?.body !== "string" || typeof row.checked !== "number" || typeof row.credential !== "string" ||
+      row.checksum !== checksum(key, version, row.body, row.checked, row.credential)) return;
+  try {
+    const proof: ReleaseProof = JSON.parse(row.body);
+    if (proof.repository === JSON.parse(key)[1] && Number.isSafeInteger(proof.releaseId) && proof.releaseId > 0 &&
+        semver.valid(proof.tag) === version && /^[0-9a-f]{40}$/.test(proof.commit) &&
+        proof.metadata.name === proof.archive.name + ".metadata.json" &&
+        [proof.archive, proof.metadata].every(asset => /^sha256:[0-9a-f]{64}$/.test(asset.digest) &&
+          Number.isSafeInteger(asset.size) && asset.size > 0)) return proof;
+  } catch { /* Unusable records require fresh verification. */ }
+}
 
 // Keep authorization separate from both retention (keepLatest/keepVersions)
 // and the immutable digest history. A digest alone never grants offline use.
@@ -10,6 +35,10 @@ export class ReleaseAccess {
   constructor(private readonly db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS release_checks (
       source TEXT, version TEXT, checked INTEGER NOT NULL, expires INTEGER NOT NULL, suspended INTEGER NOT NULL, credential TEXT NOT NULL,
+      PRIMARY KEY(source, version)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS release_attestations (
+      source TEXT, version TEXT, body TEXT NOT NULL, checksum TEXT NOT NULL,
       PRIMARY KEY(source, version)
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS release_revisions (
@@ -38,6 +67,10 @@ export class ReleaseAccess {
     return this.db.prepare("SELECT version FROM release_checks WHERE source = ?").all(key).map(row => String(row.version));
   }
 
+  proof(key: string, version: string) {
+    return savedProof(this.db, key, version);
+  }
+
   available(key: string, version: string): boolean {
     const row = this.check(key, version);
     if (!row || row.suspended || row.credential !== this.credential) return false;
@@ -49,19 +82,34 @@ export class ReleaseAccess {
   due(rule: ReleasePolicy, key: string, version: string, now = Date.now()): boolean {
     const row = this.check(key, version);
     if (!row || row.suspended || row.credential !== this.credential) return true;
+    if (rule.requireAttestation && !this.proof(key, version)) return true;
     const age = now - Number(row.checked);
     return age < 0 || age >= rule.revalidateIntervalMinutes * 60_000 ||
       (row.expires !== row.checked && now >= Number(row.expires));
   }
 
-  confirm(rule: ReleasePolicy, key: string, version: string, checked: number, revision: number, credential: string): void {
-    // Reject an in-flight response that predates a revocation in another process.
-    const result = this.db.prepare(`INSERT INTO release_checks SELECT ?, ?, ?, ?, 0, ?
-      WHERE COALESCE((SELECT revision FROM release_revisions WHERE repository = ?), 0) = ?
-      ON CONFLICT(source, version) DO UPDATE SET checked = excluded.checked,
-        expires = excluded.expires, suspended = 0, credential = excluded.credential`)
-      .run(key, version, checked, checked + rule.offlineGraceHours * 3_600_000, credential, rule.repository, revision);
-    if (!result.changes) throw new Error("GitHub release access changed during verification.");
+  confirm(rule: ReleasePolicy, key: string, version: string, checked: number, revision: number, credential: string,
+    proof?: ReleaseProof): void {
+    if (rule.requireAttestation && !proof) throw new Error("GitHub release attestation required.");
+    // Issue the access grant and attach its evidence together. An older gate
+    // configured without attestations cannot renew a verified offline grant.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db.prepare(`INSERT INTO release_checks SELECT ?, ?, ?, ?, 0, ?
+        WHERE COALESCE((SELECT revision FROM release_revisions WHERE repository = ?), 0) = ?
+        ON CONFLICT(source, version) DO UPDATE SET checked = excluded.checked,
+          expires = excluded.expires, suspended = 0, credential = excluded.credential`)
+        .run(key, version, checked, checked + rule.offlineGraceHours * 3_600_000, credential, rule.repository, revision);
+      if (!result.changes) throw new Error("GitHub release access changed during verification.");
+      if (proof) {
+        const body = JSON.stringify(proof);
+        this.db.prepare("INSERT OR REPLACE INTO release_attestations VALUES (?, ?, ?, ?)")
+          .run(key, version, body, checksum(key, version, body, checked, credential));
+      } else {
+        this.db.prepare("DELETE FROM release_attestations WHERE source=? AND version=?").run(key, version);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
   // Suspension is sticky across offline retries and restarts. Remove only
@@ -78,6 +126,7 @@ export class ReleaseAccess {
         this.db.prepare("UPDATE archives SET bytes = NULL WHERE bytes IS NOT NULL AND " + where).run(...args);
         this.db.prepare("DELETE FROM metadata WHERE " + where).run(...args);
         this.db.prepare("DELETE FROM release_checks WHERE " + where).run(...args);
+        this.db.prepare("DELETE FROM release_attestations WHERE " + where).run(...args);
         if (this.db.prepare("SELECT 1 FROM sqlite_temp_master WHERE name = 'snapshot'").get()) {
           this.db.prepare("DELETE FROM snapshot WHERE " + where).run(...args);
         }

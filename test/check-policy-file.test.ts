@@ -14,6 +14,7 @@ import { policyFile, updatePolicy } from "../src/policy-store";
 
 const gh = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ execFile: gh }));
+vi.mock("../src/github-cli", () => ({ githubCli: async () => path.resolve("mock-bin/gh") }));
 
 const file = "candidate-SECRET.json";
 const preview = ["--policy-file", file];
@@ -187,7 +188,8 @@ describe("miopa check --policy-file", () => {
     expect(result.simulation).toBe(true);
     if (flag === "--fresh-github") expect(result.packages[0].currentStatus).toBe("REMOTE");
     expect(gh).toHaveBeenCalledTimes(1);
-    expect(gh.mock.calls[0].slice(0, 2)).toEqual(["gh", ["auth", "token", "--hostname", "github.com"]]);
+    expect(gh.mock.calls[0].slice(0, 2)).toEqual([path.resolve("mock-bin/gh"), ["auth", "token", "--hostname", "github.com"]]);
+    expect(gh.mock.calls[0][2].cwd).toBe(path.resolve("mock-bin"));
     expect(fetcher.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual([
       "/repos/team/releases/releases", "/repos/team/releases/releases/9/assets"
     ]);

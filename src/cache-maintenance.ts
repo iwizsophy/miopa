@@ -7,6 +7,7 @@ import { eligibleRelease, MissingReleaseArchive, releaseCandidates, startupTags,
 import type { EffectiveOptions } from "./policy-document";
 import { fetchPolicy, policySource } from "./policy-source";
 import { policyDigest, readSnapshot } from "./policy-store";
+import { AttestationError } from "./release-attestation";
 import { sourceKey } from "./release-cache";
 import type { ReleaseFiles } from "./release-metadata";
 
@@ -45,7 +46,7 @@ export class CacheRemote {
       return { availability, client, files };
     } catch (error) {
       return { availability: error instanceof MissingReleaseArchive ? "MISSING" :
-        error instanceof GitHubIntegrityError ? "CONFLICT" : "UNKNOWN" };
+        error instanceof GitHubIntegrityError || (error instanceof AttestationError && !error.incomplete) ? "CONFLICT" : "UNKNOWN" };
     }
   }
 }

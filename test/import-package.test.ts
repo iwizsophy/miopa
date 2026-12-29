@@ -154,6 +154,20 @@ describe("local package imports", () => {
     await expect(start()).rejects.toThrow(registry);
   });
 
+  it("leaves no registration when a GitHub rule requires proof for the package name", async () => {
+    const rule = { repository: "example/tool", assetPattern: "tool-*.tgz", versionRange: "1.x", requireAttestation: true };
+    await writeFile(config, JSON.stringify({ githubReleases: { "@team/tool": rule } }));
+    const upstream = vi.fn(() => { throw new Error("Unexpected network request"); });
+    vi.stubGlobal("fetch", upstream);
+    for (const version of ["1.0.0", "2.0.0"]) {
+      const input = await pack("@Team/Tool", version);
+      await expect(runImport([input], gate)).rejects.toThrow("requiring GitHub release attestations: @team/tool");
+    }
+    await expect(readdir(store)).rejects.toHaveProperty("code", "ENOENT");
+    expect(upstream).not.toHaveBeenCalled();
+    expect(await runImport([await pack("@team/other")], gate)).toMatchObject({ created: true, name: "@team/other" });
+  });
+
   it("checks loose archives for conflicts and isolates registrations for different config files", async () => {
     const file = await pack();
     const loose = path.join(gate, "vendor");

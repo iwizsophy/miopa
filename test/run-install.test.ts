@@ -7,6 +7,8 @@ import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as manager from "../src/doctor-client";
 import * as installer from "../src/install-client";
+import { distribution } from "./distribution-fixture";
+import { runCheck } from "../src/check";
 import { runInstall } from "../src/run-install";
 
 const npm = ["--", "npm", "ci"];
@@ -120,6 +122,57 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
     expect(output()).toContain("ALLOWLIST_MISS");
     expect(output()).not.toContain("secret-");
   });
+
+  it.each([["npm", npm], ["pnpm", pnpm]] as const)(
+    "matches the preview and stops before real %s starts with warm caches and rejected evidence", async (client, args) => {
+      const { state, source, strict, integrity, paths, other, api } = await distribution(root, name);
+      const manifest = { name: "app", version, private: true, dependencies: { [name]: version } };
+      await file(project, "package.json", manifest);
+      const archive = name + "/-/" + name + "-" + version + ".tgz";
+      if (client === "npm") {
+        await lock({ "": manifest, ["node_modules/" + name]: { version, resolved: gate + archive, integrity } });
+      } else {
+        await rm(path.join(project, "package-lock.json"));
+        await file(project, "pnpm-lock.yaml", [
+          "lockfileVersion: '9.0'", "settings:", "  autoInstallPeers: true", "  excludeLinksFromLockfile: false",
+          "importers:", "  .:", "    dependencies:", "      " + name + ":", "        specifier: " + version,
+          "        version: " + version, "packages:", "  " + name + "@" + version + ":", "    resolution: {integrity: " + integrity + "}",
+          "snapshots:", "  " + name + "@" + version + ": {}", ""
+        ].join("\n"));
+      }
+      const preview = async () => {
+        await config({ sharedPolicy: source });
+        const report = await runCheck(["--server-dir", server, "--preview-verification", "--manager", client, "--json"], project);
+        await config({ sharedPolicy: strict });
+        return JSON.parse(report.lines[0]);
+      };
+      const invoke = () => run(...args, "--ignore-scripts");
+      const ok = await preview();
+      expect(ok).toMatchObject({ exitCode: 0, verification: { signature: "VERIFIED" },
+        packages: [{ name, version, source: "github", status: "REMOTE" }] });
+      expect(paths).not.toContain(api + "/assets/11");
+      expect(await invoke(), output()).toBe(ok.exitCode);
+      expect(paths).toContain(api + "/assets/11");
+      const installed = path.join(project, "node_modules", name, "package.json");
+      expect(JSON.parse(await readFile(installed, "utf8"))).toMatchObject({ name, version });
+      const install = vi.spyOn(installer, "install");
+      paths.length = 0;
+      state.commit = "f".repeat(40);
+      const bad = await preview();
+      expect(bad).toMatchObject({ exitCode: 1, packages: [{ currentStatus: "PASS", status: "BLOCK", reasonCode: "GITHUB_ATTESTATION_INVALID" }] });
+      expect(await invoke()).toBe(bad.exitCode);
+      expect(output()).toContain("GITHUB_ATTESTATION_INVALID");
+      state.signature = "invalid";
+      const denied = await preview();
+      expect(denied).toMatchObject({ exitCode: 1, packages: [{ reasonCode: "POLICY_SIGNATURE_INVALID" }] });
+      expect(await invoke()).toBe(denied.exitCode);
+      expect(output()).toContain("POLICY_SIGNATURE_INVALID");
+      expect(install).not.toHaveBeenCalled();
+      expect(paths).not.toContain(api + "/assets/11");
+      expect(other).toEqual([]);
+      expect(output()).not.toContain("secret-");
+      expect(JSON.parse(await readFile(installed, "utf8"))).toMatchObject({ name, version });
+    });
 
   it("passes through a real npm script exit and removes server credentials from the child", async () => {
     await file(project, "package.json", { name: "app", scripts: { postinstall: "node probe.cjs" } });

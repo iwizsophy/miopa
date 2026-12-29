@@ -8,7 +8,8 @@ import { resolveStartCommandOptions } from "../src/config";
 import { runStatus } from "../src/status";
 import { ReleaseCache, releaseCacheFile } from "../src/release-cache";
 import { statusId } from "../src/status-probe";
-import { startServer } from "../src/server";
+import { createServer as createGate, startServer } from "../src/server";
+import { distribution } from "./distribution-fixture";
 
 let cwd: string;
 beforeEach(async () => {
@@ -87,6 +88,43 @@ it("counts only active mappings, flags unverified copies and caps reported grace
     ] } });
   expect(result.lines[0]).not.toContain("private");
   expect((await runStatus([], cwd)).lines.join(" ")).toContain("widget@1.0.0 checked -, grace until - (restricted)");
+});
+
+it("reports an existing shared archive as restricted until a release proof has been verified", async () => {
+  const noNetwork = fetch;
+  vi.stubEnv("GH_TOKEN", "test-token");
+  const { source, doc, release, state, paths, verify } = await distribution(cwd, "widget");
+  try {
+    state.document = { ...doc, githubReleases: { widget: { ...release, onDemand: false } } };
+    const configure = (requireAttestation: boolean) => writeFile(path.join(cwd, "miopa.config.json"),
+      JSON.stringify({ mode: "through", host: "example.invalid", sharedPolicy: { ...source, requireSignature: true, requireAttestation } }));
+    const sync = async () => (await createGate(await resolveStartCommandOptions([], cwd))).close();
+    const inspect = async (restricted: boolean) => {
+      const requests = paths.length;
+      const result = await runStatus(["--json"], cwd);
+      expect(JSON.parse(result.lines[0])).toMatchObject({ policy: { state: "CACHED_ONLY" },
+        github: { packages: 1, cachedVersions: 1, versions: [{ name: "widget", version: "1.0.0", restricted }] } });
+      expect(result.lines[0]).not.toMatch(/test-token|example\/pkg|example\/policy/);
+      expect(paths).toHaveLength(requests);
+    };
+    await configure(false);
+    await sync();
+    await inspect(false);
+    await configure(true);
+    await inspect(true);
+    expect(verify).not.toHaveBeenCalled();
+    await sync();
+    await inspect(false);
+    expect(verify).toHaveBeenCalledOnce();
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(releaseCacheFile(await resolveStartCommandOptions([], cwd)));
+    try { db.exec("UPDATE release_attestations SET checksum = 'damaged'"); }
+    finally { db.close(); }
+    await inspect(true);
+  } finally {
+    verify.mockRestore();
+    vi.stubGlobal("fetch", noNetwork);
+  }
 });
 
 it("discards malformed, oversized, inconsistent and redirected responses", async () => {

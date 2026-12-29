@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { distribution } from "./distribution-fixture";
 import { runGenerateMetadata } from "../src/release-metadata";
 import { runReleaseVerify } from "../src/release-verify";
 
@@ -70,6 +71,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   const files = await readdir(root);
@@ -83,6 +85,31 @@ afterEach(async () => {
 });
 
 describe("release verify --projects", () => {
+  it("uses attested metadata for published releases and the local files for an unpublished proposal", async () => {
+    const { state, release, paths, api, verify: proof, integrity } = await distribution(path.join(root, "package"), core, "2.1.0");
+    await policy({ ...release, versionRange: "2.x", assetPattern: "*.tgz", requireAttestation: true });
+    await save("npm.json", { lockfileVersion: 3, packages: {
+      "node_modules/@team/core": { version: "2.1.0", integrity: "sha512-" + Buffer.alloc(64).toString("base64") }
+    } });
+    expect(integrity).not.toEqual("sha512-" + Buffer.alloc(64).toString("base64"));
+    const result = await verify(0);
+    expect(result.projects[0].packages[0]).toMatchObject({ change: "EXISTING",
+      before: { reasonCode: "GITHUB_INTEGRITY_MISMATCH" }, after: { reasonCode: "GITHUB_INTEGRITY_MISMATCH" } });
+    expect(result.projects[1].packages[0].change).toBe("UNCHANGED");
+    expect(proof).toHaveBeenCalledOnce();
+    expect(paths.filter(p => p === api + "/assets/12")).toHaveLength(1);
+    state.immutable = false;
+    expect((await verify(0)).projects[1].packages[0].after.reasonCode).toBe("GITHUB_ATTESTATION_MISSING");
+    state.immutable = true;
+    state.unavailable = true;
+    expect((await verify(2)).projects[1].packages[0].after.reasonCode).toBe("GITHUB_ATTESTATION_UNAVAILABLE");
+    state.unavailable = false;
+    state.commit = "1a".repeat(20);
+    expect((await verify(0)).projects[1].packages[0].after.reasonCode).toBe("GITHUB_ATTESTATION_INVALID");
+    expect(paths).not.toContain(api + "/assets/11");
+    expect(paths.join()).not.toContain("v2.2.0");
+  });
+
   it("finds cold-start regressions in npm and pnpm without changing locks or downloading bodies", async () => {
     const before = await readFile(path.join(root, "npm.json"));
     const report = await verify(1);

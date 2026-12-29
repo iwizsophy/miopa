@@ -12,7 +12,7 @@ import { parsePolicyJson } from "./policy-json";
 import { discoverMetadata, releaseFiles } from "./release-metadata";
 
 export const policyAddUsage = "miopa policy add github <owner/repo> --version-range <range> " +
-  "[--file <path>] [--asset-pattern <glob>] [--package <name>] [--keep-latest <count>]";
+  "[--file <path>] [--asset-pattern <glob>] [--package <name>] [--keep-latest <count>] [--require-attestation]";
 
 function inferPattern(file: string, version: string) {
   // Only generalize the version suffix of an ordinary npm pack filename.
@@ -68,7 +68,7 @@ export async function addGitHubPackage(args: string[], cwd: string) {
     const [source, repo, ...rest] = args;
     const flags = inspectionArgs(rest, {
       file: { type: "string" }, package: { type: "string" }, "asset-pattern": { type: "string" },
-      "version-range": { type: "string" }, "keep-latest": { type: "string" }
+      "version-range": { type: "string" }, "keep-latest": { type: "string" }, "require-attestation": { type: "boolean" }
     });
     const expected = flags.package?.toLowerCase();
     const versionRange = flags["version-range"];
@@ -93,6 +93,10 @@ export async function addGitHubPackage(args: string[], cwd: string) {
     error = "Expected one matching .tgz and its .tgz.metadata.json. Use --asset-pattern to select a single archive.";
     const { archive, metadata } = releaseFiles(rule, tag.version, assets);
     if (!metadata || /[\\/\x00-\x1f]/.test(archive.name)) throw new Error();
+    if (flags["require-attestation"]) {
+      error = "Could not verify the immutable GitHub release attestation. Check gh release verify and both assets.";
+      await client.attest(repository, tag, { archive, metadata });
+    }
     error = "Could not verify the release metadata. Check the package name, tag and asset hashes.";
     const bytes = await client.download(repository, metadata);
     const { name } = discoverMetadata(bytes, repository, tag.version, archive).manifest;
@@ -102,7 +106,8 @@ export async function addGitHubPackage(args: string[], cwd: string) {
     if (existing.has(name)) throw new Error();
     error = "Cannot infer a unique filename pattern. Specify --asset-pattern explicitly.";
     const assetPattern = pattern ?? inferPattern(archive.name, tag.version);
-    const mapping = { repository, assetPattern, versionRange, onDemand: true };
+    const mapping = { repository, assetPattern, versionRange, onDemand: true,
+      ...(flags["require-attestation"] && { requireAttestation: true }) };
     const generated = releasePolicies({ [name]: mapping }).get(name)!;
     if (releaseFiles(generated, tag.version, assets).archive.id !== archive.id) throw new Error();
 

@@ -104,7 +104,7 @@ miopa update-policy
 miopa start
 ```
 
-For a private repository, give the account or token read access to repository contents. Use the [same GitHub credentials as for Releases](./README.md#authenticate-to-a-private-release-repository). Miopa requests one file through the [GitHub Contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content). It does not follow redirects. It trusts the selected repository and GitHub's HTTPS response. It does not verify an independent policy signature.
+For a private repository, give the account or token read access to repository contents. Use the [same GitHub credentials as for Releases](./README.md#authenticate-to-a-private-release-repository). By default, Miopa trusts the selected repository over HTTPS and requests one file through the [GitHub Contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content). It rejects redirects. To require an independent signature, distribute the trusted public keys separately and enable verification in each workstation or CI configuration.
 
 | Setting | Meaning |
 | --- | --- |
@@ -114,8 +114,42 @@ For a private repository, give the account or token read access to repository co
 | `refreshMinutes` | Whole minutes between checks, 1–60. Defaults to 5. |
 | `maxAgeHours` | Maximum age since a successful online check, 1–72 whole hours. Defaults to 24. Offline use never resets this clock. |
 | `keepLatest` | Positive integer on the workstation, default 3. Retain this many recent versions per shared GitHub Releases package, plus those in `keepVersions`. |
+| `trustedKeys` | Optional nonempty array of distinct Ed25519 public keys encoded as canonical base64 of DER SubjectPublicKeyInfo (SPKI). Adding keys alone enables a preview without changing enforcement. |
+| `requireSignature` | Set to `true` to require a signature from any one of the configured keys. Defaults to `false`. |
+| `requireAttestation` | Set to `true` to require immutable release attestations for **all shared** GitHub mappings. Defaults to `false`. A per-package requirement still applies. Local mappings have their own settings. |
 
 Use letters, digits, dots, underscores, hyphens and slash-separated components in paths and refs. Avoid empty components, `.` and `..`. Use UTF-8 JSON without a BOM, at most 1 MiB. Use unique JSON keys. Set `schemaVersion` to 1 and `revision` to a positive safe integer. Increment the revision for **every** change, even whitespace changes and reversions. Supply at least one of `packageSources`, `githubReleases`, `security` or `allowlist`. To impose an absolute deadline, add a top-level `expiresAt` timestamp such as `2030-01-01T00:00:00Z`. Renew it in a higher revision before that date.
+
+## Sign and verify a shared policy
+
+Keep the signing key on a trusted publisher machine. Developers and CI consumers need only a public key. Never put the private key in a repository, policy or command argument. To generate a key pair with Node.js, run this once in a private directory **outside the checkout** with access limited to the signer. On Windows restrict the directory ACL. The command creates `policy-private.pem` without overwriting an existing file and prints only the public key.
+
+```sh
+node -e "const {privateKey,publicKey}=require('node:crypto').generateKeyPairSync('ed25519');require('node:fs').writeFileSync('policy-private.pem',privateKey.export({type:'pkcs8',format:'pem'}),{flag:'wx',mode:0o600});console.log(publicKey.export({type:'spki',format:'der'}).toString('base64'))"
+```
+
+From the policy checkout, review and validate the exact bytes that will be published. Replace the repository, key path and public key below. Keep Git from converting line endings after signing. For example, set `miopa.policy.json -text` in `.gitattributes` before preparing the file.
+
+```sh
+miopa policy validate --file miopa.policy.json
+miopa policy sign --repository company/npm-policy --key ../private/policy-private.pem
+miopa policy verify --repository company/npm-policy --public-key "<public-key>"
+```
+
+`sign` creates `miopa.policy.json.sig` next to the JSON and refuses to overwrite an existing file. Move the old signature aside before signing a replacement. Publish both files in the same commit. For a candidate called `next.json` that will be published at `config/team.json`, pass `--file next.json --path config/team.json` to both commands and publish `next.json.sig` as `config/team.json.sig`. Both commands accept `--json` and check the document format and expiry. They do not update a running server, fetch the repository or check workstation revision history. `policy validate`, `policy diff` and `--policy-file` alone do not authenticate a candidate.
+
+Miopa signs the UTF-8 bytes of `miopa-policy-v1`, the lowercase `owner/repo`, the case-sensitive repository path and the unmodified policy body, separated by one LF between fields. The signature file contains only the base64 Ed25519 signature, optionally followed by one LF or CRLF. Whitespace and line endings in the JSON matter. The Git commit is resolved at read time and is not part of the signed bytes.
+
+### Roll out verification
+
+1. Upgrade Miopa and distribute the public key independently of the policy repository. Set `sharedPolicy.trustedKeys` in `miopa.config.json` to an array containing that string. The remote document cannot set the trusted keys or turn off local requirements.
+2. Publish the signed policy. Run [the preview](./README.md#preview-verification-requirements) with the real project settings. Check the release evidence separately if you plan to require it.
+3. Set `sharedPolicy.requireSignature` to `true`, restart Miopa and run `miopa update-policy` for clients that use the saved policy. A previously unsigned cache cannot satisfy this requirement.
+
+For each signed update Miopa [resolves the configured ref](https://docs.github.com/en/rest/commits/commits#get-a-commit) and reads the JSON and its `.sig` at that same commit. It verifies the signature before using the document. A missing or rejected signature stops distribution under that policy. A temporary outage only allows a saved copy that still verifies with a currently trusted key, until the earlier of `maxAgeHours` and `expiresAt`. Offline checks never extend that deadline. A valid signature does not relax revision, reservation or expiry checks.
+
+To rotate a key, first distribute the old and new public keys together. Restart consumers, sign with the new private key, publish the pair of files and refresh clients online. If the body is byte-for-byte identical you can retain its revision. Then remove the old key and restart. An offline copy signed only by the removed key is no longer usable.
+
 
 ## Assign a GitHub release source
 
@@ -139,6 +173,8 @@ Use the following example in the shared document. Keep other controls from your 
 
 Use the same release settings as in the [local guide](./README.md#sync-npm-packages-from-github-releases-at-startup). `keepLatest` is the only release field reserved for the workstation. Set it under `sharedPolicy` in the local configuration. Each shared rule needs a repository, asset pattern and version range. `keepVersions` also admits matching stable versions outside the main range. `onDemand` defaults to false. A shared policy grants no GitHub credentials. Give each runner or developer read access to both the policy repository and the release repositories.
 
+Set `requireAttestation: true` in a shared mapping to require [post-publication verification](./README.md#verify-an-immutable-release) for that package. The workstation can additionally require verification of every shared mapping. The stricter setting wins. For a local mapping set the flag directly under `githubReleases`. Neither flag requires a shared policy signature unless `sharedPolicy.requireSignature` is also enabled.
+
 - Upgrade all clients before adding the field. Older clients reject unknown keys. Reserve the name or scope as `local` during migration, remove any matching local release rule or manual copy and restart after changing local settings.
 - To migrate a manual import, stop Miopa and back up the directory named after the config file with `.imports` appended. Identify each matching entry by the name in `registration.json`. Move its entire directory outside the imports directory, including the archive. Keeping backups inside the imports directory can prevent startup.
 - Names are case-insensitive. A shared mapping selects GitHub even if the workstation's npm scope points elsewhere. A conflicting registry assignment in `packageSources`, a local release rule for the same name, a loose archive or a manual import of any version prevents activation. New imports for that name are rejected.
@@ -154,6 +190,8 @@ miopa policy validate --file next.policy.json
 
 Use a trusted repository with a published stable release. The command reads the latest matching tag and the asset list, then checks the metadata size and SHA-256 before reading its manifest. It compares the archive name, size, GitHub digest and version with the metadata. It does not download the archive. Use `release verify` to check the actual files. The package name comes from metadata. The optional `--package` asserts the expected name.
 
+Add `--require-attestation` to verify the selected release with `gh release verify` and include `requireAttestation: true` in the generated rule. The command does not certify older tags. Use `doctor --check-github --preview-verification` to inspect all eligible versions under the proposed rollout once configured.
+
 One archive must match. Without `--asset-pattern`, a filename such as `core-2.1.0.tgz` becomes `core-*.tgz`. A simple fixed name such as `core.tgz` stays literal. For other filenames provide an explicit pattern. The generated rule uses `onDemand: true`. Existing mappings, conflicting registry assignments and explicit releases of that name are rejected. Inspect the resulting policy before adopting it, especially the selected repository and pattern. Use `doctor --check-github` after rollout to check workstation-specific conflicts.
 
 When another mapping uses the same repository, Miopa checks asset listings for the stable versions covered by both rules, including versions retained by `keepVersions`. Duplicate tags, multiple matches for one pattern or multiple mappings selecting the same archive stop generation. Older archives and metadata files are never downloaded during this check.
@@ -164,7 +202,7 @@ Omit `--file` to read `miopa.policy.json` or start revision 1 if it is missing. 
 
 1. Upgrade every workstation and CI runner to a version supporting `suspendedVersions`. Add the [shared policy entry](./README.md#suspend-one-internal-version) and increment the revision. Use an exact lower-case name assigned by this document to GitHub Releases or `local`. The inner object must have at least one canonical SemVer key without a build suffix, range or leading `v`. Each value has exactly one field, `reason`, a nonblank string of at most 240 UTF-16 code units without controls, formatting characters or line separators.
 2. Run `policy validate` and `policy diff --base origin/main --projects ./miopa.projects.json` offline. Review `VERSION_SUSPENDED`, `VERSION_RESUMED` and `SUSPENSION_REASON_CHANGED`. A newly denied lock changes to `BLOCK suspended`. Reasons themselves stay out of the diff and HTTP responses.
-3. Run `miopa release impact @team/widget@1.4.2 --projects ./miopa.projects.json --policy-file ./miopa.policy.json --json`. This adds a hypothetical suspension to the supplied policy in memory. Omit the policy flag for the original offline usage check. With a policy, only matched GitHub packages trigger listing requests. Shared `local` sources also support exact prerelease versions with `--policy-file`. Check the manual archive inventory for replacements. No remote archive, sidecar body or npm registry request is needed.
+3. Run `miopa release impact @team/widget@1.4.2 --projects ./miopa.projects.json --policy-file ./miopa.policy.json --json`. This adds a hypothetical suspension to the supplied policy in memory. Omit the policy flag for the original offline usage check. With a policy, only matched GitHub packages trigger listing requests. Shared `local` sources also support exact prerelease versions with `--policy-file`. Check the manual archive inventory for replacements. When the rule requires attestations, Miopa verifies the statement and downloads the published metadata before recommending a replacement. It skips that download for optional attestations. Neither case requires the archive body or a request to an npm registry.
 4. Check each `IMPACT` project's `recovery` entries. Each includes a known dependency path and a suggestion. Paths show one shortest known route to a parent, with up to 64 package steps. Miopa follows `requires` in npm v1 locks, including hoisted copies, and distinguishes pnpm snapshots with different peer dependencies. Partial locks can show just the target. Miopa tries the highest permitted listed version satisfying each recorded range first. It checks the configured asset pattern, listing digest and startup selection, excluding all suspended versions. If only an incompatible candidate is available, `satisfiesRange` is false. An unknown requirement omits the field. A resolved pnpm snapshot by itself provides no range. A listed candidate might still fail archive, peer or transitive checks. Always re-resolve and verify the resulting lock before rollout.
 5. The simulation reports `simulation: true` and `policyRevision`. Exit 0 means no matching registry use, 1 means potential use even with a compatible replacement, and 2 means invalid input or an incomplete check. A failed GitHub lookup preserves matches and adds `recoveryError`. A lock alone cannot prove the actual upstream.
 
@@ -199,7 +237,9 @@ If the base uses mixed-case allowlist keys, `policy diff` rejects it. Review the
 
 The review flags source changes, changes to allowlist permissions, extended or removed expiry and weaker emergency blocks, waiting periods or OSV controls. It also reports a new digest requirement on an already allowed version, as well as changes to or removal of an existing digest. Use the Git diff to review the exact values. The command omits registry URLs and hashes from its output.
 
-For `--lockfile`, supply a local npm or pnpm lockfile, even from a separate checkout. Both revisions are evaluated against the same locked versions. Only changed decisions for registry dependencies appear. `ALLOW` means the shared rules permit a version, `BLOCK` means they reject it and `REVIEW` marks a conditional result or a changed source, including changes to `onDemand` that can affect locked archive URLs. Public npm controls may depend on local routing, publication times or OSV data. The comparison excludes local allowlists, client settings, direct dependencies outside registry resolution, workspace links and bundled dependencies. It cannot establish that an archive exists. Run `miopa check` with the target configuration to inspect a project after deployment.
+For `--lockfile`, supply a local npm or pnpm lockfile, even from a separate checkout. Both revisions are evaluated against the same locked versions. Only changed decisions for registry dependencies appear. `ALLOW` means the shared rules permit a version, `BLOCK` means they reject it and `REVIEW` marks a conditional result or a changed source, including changes to `onDemand` that can affect locked archive URLs. Public npm controls may depend on local routing, publication times or OSV data. The comparison excludes local allowlists, client settings, direct dependencies outside registry resolution, workspace links and bundled dependencies. It cannot establish that an archive exists.
+
+For an eligible version, a shared rule with `requireAttestation: true` gives `REVIEW GitHub attestation` in place of `ALLOW GitHub`. Switching the requirement on or off marks affected projects as changed. It does not count them as newly blocked. Use [the online preview](./README.md#preview-verification-requirements) on the target workstation to check the actual release evidence.
 
 | Exit | Meaning |
 | --- | --- |
@@ -307,6 +347,6 @@ The on-disk SQLite cache is separate for each configuration path, repository, fi
 | Network outage, rate limit or GitHub server error | Startup and periodic checks may reuse a verified copy until the earlier of the two deadlines. An explicit update reports the failure. |
 | Access denied, missing file, invalid response, expired policy or rollback | Startup fails or the running server suspends delivery with HTTP 503 and `MIOPA_POLICY_UNAVAILABLE`. A rejected response prevents subsequent offline reuse. Check access and publish corrected content with a higher revision if needed. |
 | Conflicting sources or hashes | Resolve the conflict. A server with a local configuration change needs a restart. |
-| No usable cache for diagnostics | Run `miopa update-policy` from the server directory using the same configuration. Read-only diagnostics never download a replacement policy. |
+| No usable cache for diagnostics | Run `miopa update-policy` from the server directory using the same configuration. Online previews can inspect a remote policy without updating the local copy. |
 
 Avoid automating deletion of the cache to recover from an error. Restore the last approved policy under a new revision and let the server refresh. A fresh, valid response restores delivery automatically.
