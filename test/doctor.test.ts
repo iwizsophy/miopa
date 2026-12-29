@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -200,11 +200,28 @@ describe.sequential("doctor", () => {
     await writeFile(file, config + "packages: ['apps/*', 'libs/*', '!libs/excluded']\nsharedWorkspaceLockfile: false\n");
     const result = await inspectClient(path.join(client, "apps/web"), "pnpm");
     expect(result.manifests.map(m => m.data.name).sort()).toEqual(["consumer", "shared", "web"]);
-    expect(result.lockDirs.sort()).toEqual([client, path.join(client, "apps/web"), path.join(client, "libs/shared")]);
+    // pnpm can expand an 8.3 TEMP path on Windows while the caller keeps
+    // its original spelling. Check each physical member, including the root.
+    expect(result.lockDirs[0]).toBe(client);
+    const physicalRoot = await realpath(client);
+    const directories = await Promise.all(result.lockDirs.map(dir => realpath(dir)));
+    expect(directories.sort()).toEqual([physicalRoot, path.join(physicalRoot, "apps/web"), path.join(physicalRoot, "libs/shared")]);
     await expect(readFile(path.join(client, "node_modules/.pnpm-config/miopa-test-plugin/package.json")))
       .rejects.toMatchObject({ code: "ENOENT" });
     await writeFile(file, config + "include:\n  miopa-test-plugin: [minimumReleaseAge]\n");
     await expect(inspectClient(client, "pnpm")).rejects.toThrow("Could not read pnpm settings");
+  }, 15000);
+
+  it("does not expand an empty or invalid pnpm member selection to every subdirectory", async () => {
+    await mkdir(path.join(client, "other"));
+    await json(client, "other/package.json", { name: "other" });
+    const file = path.join(client, "pnpm-workspace.yaml");
+    const config = "configDependencies:\n  miopa-test-plugin: 1.0.0\n";
+    await writeFile(file, config + "packages: []\n");
+    const result = await inspectClient(client, "pnpm");
+    expect(result.manifests.map(m => m.data.name)).toEqual(["consumer"]);
+    await writeFile(file, config + "packages: ['   ']\n");
+    await expect(inspectClient(client, "pnpm")).rejects.toThrow("Invalid pnpm workspace packages");
   }, 15000);
 
   it("keeps workspace patterns in separate arguments or quoted environment variables on Windows", () => {

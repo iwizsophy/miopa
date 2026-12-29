@@ -81,6 +81,7 @@ describe("pnpm 12 boot and project documents", () => {
     expect(await matchesLockIntegrity(gzipSync(Buffer.from("different")), rows[1].integrity!)).toBe(false);
     expect(await matchesLockIntegrity(tar, rows[1].integrity!)).toBe(false);
     expect(matches({ tar: sri(tgz) })).toBe(false);
+    expect(matches({ tar: "unknown-digest" })).toBe(false);
     expect(compatibleLockIntegrity({ tar: sri(tar, "sha256") }, digest, hash)).toBe(true);
     expect(compatibleLockIntegrity({ tar: "sha512-invalid" }, digest, hash)).toBe(false);
   });
@@ -169,6 +170,8 @@ describe("pnpm 12 boot and project documents", () => {
     ["project dependencies on document root", stream(boot, { ...project, dependencies: {} })],
     ["misplaced importer", stream({ ...boot, importers: { other: boot.importers["."] } }, project)],
     ["mixed importer", stream({ ...boot, importers: { ".": { ...boot.importers["."], dependencies: {} } } }, project)],
+    ["invalid boot registry", stream({ ...boot, packages: { ...boot.packages,
+      "pnpm@12.23.0": { resolution: { registry: "file:///fixture" } } } }, project)],
     ["missing manager resolution", stream({ ...boot, packages: {} }, project)],
     ["bad config reference", stream({ ...boot, importers: { ".": { configDependencies: { config: 42 } } } }, project)],
     ["cross-document resolution", stream(boot, { ...project, packages: {}, snapshots: {},
