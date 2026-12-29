@@ -2,14 +2,14 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.16.0
 
-- Sign a shared policy with `miopa policy sign` and verify the exact bytes with `miopa policy verify`. Workstations can require an Ed25519 signature with `sharedPolicy.trustedKeys` and `requireSignature`. Offline checks respect key retirement and existing expiry limits.
-- Require an immutable GitHub release attestation for individual packages or all shared mappings with `requireAttestation`. Miopa checks both assets and the tag commit. With `onDemand` enabled, it defers new archive downloads until requested. The mapping generator also supports `--require-attestation`.
-- Compare current and required checks with `miopa doctor --check-github --preview-verification` or `miopa check --projects ./miopa.projects.json --preview-verification`. The preview leaves applied policy revisions, caches and access deadlines unchanged. Both requirements are off by default.
-- Start with the [quick start](./README.md#quick-start) and follow the task guides in English or Japanese. Both sets of guides ship in the npm archive.
-- Read [pnpm 12 lockfiles with two YAML documents](./docs/getting-started.md#check-the-pnpm-lockfile-format). Miopa checks the configuration packages and pinned pnpm version alongside project dependencies. `miopa diff` labels boot entries even when the project uses the same version.
-- Verify pnpm tar hashes with `miopa check --verify-archives`. Only hashes of the compressed `.tgz` become allowlist pins.
+- Use `miopa policy sign` and `miopa policy verify` to [sign and verify the exact bytes of a shared policy](./docs/shared-policy.md#sign-and-verify-a-shared-policy). Configure `sharedPolicy.trustedKeys` and enable `sharedPolicy.requireSignature` to require an Ed25519 signature. Offline checks use the currently trusted keys and respect both the policy and cache expiration dates.
+- Set `requireAttestation` for one package or all shared mappings to [verify immutable GitHub releases](./docs/github-releases.md#verify-an-immutable-release). Miopa checks the tag commit and the SHA-256 digests of the archive and its metadata. With `onDemand` enabled, Miopa waits for a request before downloading a new archive. The mapping generator accepts `--require-attestation`.
+- [Preview the impact of requiring verification](./docs/verification.md#preview-verification-requirements) before enabling either check. Run `miopa doctor --check-github --preview-verification` to inspect the sources. Run `miopa check --projects ./miopa.projects.json --preview-verification` to see which projects would be affected. Neither command changes the applied policy revision, caches or access deadlines. Both requirements are off by default.
+- Miopa reads [both YAML documents in pnpm 12 lockfiles](./docs/getting-started.md#check-the-pnpm-lockfile-format). It checks configuration packages and the pinned pnpm version alongside project dependencies. `miopa diff` identifies boot dependencies even when the project uses the same version.
+- `miopa check --verify-archives` now verifies pnpm hashes of uncompressed tar streams separately from hashes of compressed `.tgz` files. Only the latter can become [allowlist pins](./docs/allowlist.md).
+- The [quick start](./README.md#quick-start) links to task guides in English and Japanese. Both sets of guides ship in the npm package.
 
 ## 0.15.0
 
@@ -149,14 +149,14 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.16.0
 
-- 配布担当者は `miopa policy sign` で共有ポリシーに署名できます。受け取ったファイルを手元で検証するには `miopa policy verify` を使います。各端末で `sharedPolicy.trustedKeys` に公開鍵を登録し、`requireSignature` を有効にすると、オフラインでも現在の鍵で署名を検証できる有効期限内のポリシーだけを使います。
-- `requireAttestation` を有効にすると、Miopa は変更不可の GitHub リリースの証明を検証し、タグが指すコミットと二つの添付ファイルを照合します。パッケージごとに指定するか、共有ポリシーの配布設定すべてに適用できます。`onDemand` と併用すると、アーカイブ本体は要求を受けてから取得します。配布設定の生成時にも `--require-attestation` を指定できます。
-- `miopa doctor --check-github --preview-verification` と `miopa check --projects ./miopa.projects.json --preview-verification` で、現在の判定と検証を必須にした場合の判定を比較できます。適用済みのリビジョン、キャッシュ、利用期限は変更しません。既定の設定では署名もリリース証明も必須にしていません。
-- [クイックスタート](./README.ja.md#クイックスタート)と目的別ガイドに手順を整理しました。英語と日本語のガイドを npm のアーカイブにも同梱します。
-- [pnpm 12 が生成する二つの YAML 文書を含むロックファイル](./docs/getting-started.ja.md#pnpm-のロックファイル形式を確認する)に対応しました。プロジェクトの依存先に加え、設定用のパッケージや固定した pnpm のバージョンも検査します。`miopa diff` では、同じバージョンを両方で使っている場合も起動用のパッケージを区別できます。
-- `miopa check --verify-archives` で、pnpm が記録した展開後の tar のハッシュ値も検証できるようになりました。許可リストに固定するのは圧縮した `.tgz` のハッシュ値だけです。
+- 配布担当者は `miopa policy sign` で[共有ポリシーに署名](./docs/shared-policy.ja.md#共有ポリシーに署名する)できます。利用者は `miopa policy verify` で署名を検証できます。署名後に改行を変えただけでも検証に失敗します。Ed25519 署名を必須にするには、各端末で `sharedPolicy.trustedKeys` に公開鍵を登録し、`sharedPolicy.requireSignature` を有効にしてください。この設定では、現在の公開鍵で署名を検証でき、ポリシーとキャッシュがともに有効期限内の場合だけ、Miopa は保存済みのポリシーをオフラインで使用します。
+- `requireAttestation` を有効にすると、Miopa は[GitHub のリリース証明を検証](./docs/github-releases.ja.md#github-のリリース証明を検証する)し、リリースが変更不可であることとタグが指すコミットを確認します。アーカイブとメタデータは、それぞれの SHA-256 を証明に記載された値と照合します。パッケージごとに指定するか、共有ポリシーの配布設定すべてに適用できます。`onDemand` と併用すると、Miopa は要求を受けてからアーカイブ本体を取得します。配布設定の生成時にも `--require-attestation` を指定できます。
+- [検証を必須にした場合の影響](./docs/verification.ja.md#検証を必須にした場合の影響を調べる)を事前に確認できます。配布元を調べるには `miopa doctor --check-github --preview-verification` を使います。プロジェクトごとの影響は `miopa check --projects ./miopa.projects.json --preview-verification` で確認できます。どちらのコマンドも適用済みのリビジョン、キャッシュ、利用期限を変更しません。既定では署名もリリース証明も必須ではありません。
+- [pnpm 12 が生成する二つの YAML 文書を含むロックファイル](./docs/getting-started.ja.md#pnpm-のロックファイル形式を確認する)に対応しました。Miopa はプロジェクトの依存先に加え、設定用のパッケージや固定した pnpm のバージョンも検査します。`miopa diff` では、プロジェクトと起動用の設定で同じバージョンを使っていても、起動用の依存関係を区別できます。
+- `miopa check --verify-archives` で、pnpm が記録した tar のハッシュ値も検証できます。Miopa は圧縮した `.tgz` と展開後の tar を別々に照合します。[許可リスト](./docs/allowlist.ja.md)に固定できるのは `.tgz` のハッシュ値だけです。
+- [クイックスタート](./README.ja.md#クイックスタート)から目的別ガイドを参照できるようにしました。英語と日本語のガイドを npm パッケージにも同梱します。
 
 ### 0.15.0
 
