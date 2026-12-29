@@ -70,7 +70,7 @@ async function inspectFile(input: Awaited<ReturnType<typeof inputs>>, file: stri
     compareMetadata(decodeMetadata(metadata, rule, version, asset, "published"), archive);
     manifests.set(name, { manifest: archive.manifest, file, size: asset.size, digest: asset.digest,
       metadataDigest: sha256(metadata), metadataSize: metadata.length,
-      matchesIntegrity: compareLocks ? proposalIntegrity(bytes, asset.digest, archive.integrity) : undefined });
+      matchesIntegrity: compareLocks ? await proposalIntegrity(bytes, asset.digest, archive.integrity) : undefined });
     return { ...result, status: "PASS" };
   } catch {
     return { ...result, ...issue };

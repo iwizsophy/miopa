@@ -22,9 +22,13 @@
 | `range` | `^1.8.0` など、npm のバージョン範囲に一致するもの |
 | `pass` | 指定したパッケージのすべてのバージョン。固定したハッシュ値は有効 |
 
-`--lockfile` には `package-lock.json`、`npm-shrinkwrap.json`、[YAML 文書を一つだけ含む `pnpm-lock.yaml`](./getting-started.ja.md#pnpm-のロックファイル形式を確認する) のいずれかを指定します。
+`--lockfile` には `package-lock.json`、`npm-shrinkwrap.json`、[`pnpm-lock.yaml`](./getting-started.ja.md#pnpm-のロックファイル形式を確認する) のいずれかを指定します。
 
 `--logs` と `--lockfile` の両方を指定すると、Miopa は両方の入力に含まれるバージョンをまとめ、重複を除いて `generated` を更新します。監査ログのうち、上流からパッケージを取得した記録だけが対象です。ロックファイルは別に読み取るので、配布サーバー経由で取得したローカルパッケージも記載内容に応じて対象になります。`package.json` は入力に使えません。既存の `manual` と、Miopa が判定に使わない独自のプロパティは保持されます。設定ファイル、許可リスト、npm のロックファイルでは同じ JSON オブジェクト内でキーを重複させないでください。
+
+pnpm 12 のロックファイルに文書が二つある場合、Miopa は起動用とプロジェクト用の両方のパッケージを変更案に含めます。両方に同じ名前とバージョンがあれば、ルールを一つにまとめます。同じデータに対するハッシュ値が矛盾する場合は `PIN_CONFLICT` を表示し、許可リストを更新しません。
+
+[`lockfile.integrityTarget: tar` を設定した場合](https://pnpm.io/settings/store#lockfileintegritytarget)、同じバージョンでも、起動用の文書には `.tgz` のハッシュ値、プロジェクト用の文書には展開後の tar のハッシュ値が記録されることがあります。許可リストに固定できるのは `.tgz` のハッシュ値です。tar のハッシュ値しかない場合、Miopa は既存の固定値を残します。固定値がなければ、バージョンだけを登録します。両方のハッシュ値を検証するには、`miopa check --verify-archives` を実行してください。
 
 ## 許可リストを更新する前に差分を確認する
 

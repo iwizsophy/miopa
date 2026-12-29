@@ -87,6 +87,8 @@ Run the scan in the server directory or pass `--server-dir` to use the server's 
 
 Supported lockfiles are npm `package-lock.json` and `npm-shrinkwrap.json` (v1–3) and `pnpm-lock.yaml` (v5, v6, v9). An explicit public registry URL is evidence of the original source. For an absent URL or a recognized Miopa URL, the scan uses current server routing. It skips local archive paths, workspace links and non-public registries. Review ambiguous results if registry settings have changed since the lockfile was written.
 
+For [pnpm 12 lockfiles with two documents](./getting-started.md#check-the-pnpm-lockfile-format), `miopa scan` examines both the boot and project dependencies. It applies the same source filters to both and checks each public package name and version once.
+
 An unknown log event or invalid download record stops the scan and reports the line number without printing log contents. Incomplete lockfiles can also stop the scan. Check the input and retry before treating the result as a clean scan.
 
 The scan runs offline against the local OSV snapshot, independently of whether the server blocks or warns. Use the server's configuration to resolve missing registry information. Run `miopa update-osv` if the snapshot is missing or stale. Exit codes are 0 for no known matches, 1 for matches and 2 for invalid input or an incomplete check. Neither a block nor a match removes installed code or client caches.

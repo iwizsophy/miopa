@@ -2,6 +2,7 @@ import { extname } from "node:path";
 import { readReviewFile } from "./diff-git";
 import { eligibleRelease, releasePolicies } from "./github-release-policy";
 import { invalidLockfile, parseInspectionLock, type LockedPackage, type LockEdge } from "./inspection-lock";
+import { archiveIntegrity } from "./lock-integrity";
 import { loadPackageSources, matchPackageSource } from "./package-sources";
 import type { PolicyDocument } from "./policy-document";
 import { sourceKey } from "./release-cache";
@@ -43,7 +44,7 @@ function evaluator(doc?: PolicyDocument) {
     if (rules.enforced && !rules.match(name, version)) return "BLOCK allowlist";
 
     const pin = rules.pin(name, version);
-    const match = pin && comparePin(pin, integrity);
+    const match = pin && comparePin(pin, archiveIntegrity(integrity));
     if (match === "conflict") return "BLOCK integrity";
     const review: string[] = [];
     if (match === "unknown") review.push("integrity");

@@ -4,13 +4,14 @@ import {
   type ReleaseAsset, type ReleasePolicy, type ReleaseTag
 } from "./github-release-policy";
 import type { LocalArchive } from "./local-packages";
+import type { LockIntegrity } from "./lock-integrity";
 import { githubProblem, problem, type ReleaseProblem } from "./release-findings";
 import { decodeMetadata, releaseFiles, type ReleaseFiles } from "./release-metadata";
 
 export type Manifest = LocalArchive["manifest"];
 export type ProposedPackage = {
   manifest: Manifest; file: string; size: number; digest: string; metadataDigest: string; metadataSize: number;
-  matchesIntegrity?: (lock: string) => boolean;
+  matchesIntegrity?: (lock: LockIntegrity) => boolean;
 };
 type Selection = {
   tags: ReleaseTag[];

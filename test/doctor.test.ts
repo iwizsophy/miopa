@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "tar";
 import { runDoctor } from "../src/doctor";
-import { clientRegistries } from "../src/doctor-client";
+import { clientRegistries, inspectClient, managerInvocation } from "../src/doctor-client";
 import { manifestInputs, overrideInputs, parseDependencySpec, readDoctorLock } from "../src/doctor-inputs";
 
 const gate = "http://127.0.0.1:4873/";
@@ -185,6 +185,87 @@ describe.sequential("doctor", () => {
     expect(result.lines.join("\n")).toContain("BYPASS @unused/*: client " + other);
     expect(result.lines.join("\n")).toContain("legacy (pnpm-lock.yaml): locked archive");
   }, 15000);
+
+  it("lists the effective pnpm members without installing config dependencies or losing exclusions", async () => {
+    vi.stubEnv("pnpm_config_store_dir", path.join(root, "store"));
+    vi.stubEnv("pnpm_config_cache_dir", path.join(root, "pnpm-cache"));
+    for (const dir of ["apps/web", "other", "libs/shared", "libs/excluded"]) {
+      await mkdir(path.join(client, dir), { recursive: true });
+      await json(path.join(client, dir), "package.json", { name: path.basename(dir) });
+    }
+    const file = path.join(client, "pnpm-workspace.yaml");
+    const config = "configDependencies:\n  miopa-test-plugin: 1.0.0\n";
+    await writeFile(file, config);
+    expect((await inspectClient(client, "pnpm")).manifests.map(m => m.data.name)).toEqual(["consumer"]);
+    await writeFile(file, config + "packages: ['apps/*', 'libs/*', '!libs/excluded']\nsharedWorkspaceLockfile: false\n");
+    const result = await inspectClient(path.join(client, "apps/web"), "pnpm");
+    expect(result.manifests.map(m => m.data.name).sort()).toEqual(["consumer", "shared", "web"]);
+    // pnpm can expand an 8.3 TEMP path on Windows while the caller keeps
+    // its original spelling. Check each physical member, including the root.
+    expect(result.lockDirs[0]).toBe(client);
+    const physicalRoot = await realpath(client);
+    const directories = await Promise.all(result.lockDirs.map(dir => realpath(dir)));
+    expect(directories.sort()).toEqual([physicalRoot, path.join(physicalRoot, "apps/web"), path.join(physicalRoot, "libs/shared")]);
+    await expect(readFile(path.join(client, "node_modules/.pnpm-config/miopa-test-plugin/package.json")))
+      .rejects.toMatchObject({ code: "ENOENT" });
+    await writeFile(file, config + "include:\n  miopa-test-plugin: [minimumReleaseAge]\n");
+    await expect(inspectClient(client, "pnpm")).rejects.toThrow("Could not read pnpm settings");
+  }, 15000);
+
+  it("does not expand an empty or invalid pnpm member selection to every subdirectory", async () => {
+    await mkdir(path.join(client, "other"));
+    await json(client, "other/package.json", { name: "other" });
+    const file = path.join(client, "pnpm-workspace.yaml");
+    const config = "configDependencies:\n  miopa-test-plugin: 1.0.0\n";
+    await writeFile(file, config + "packages: []\n");
+    const result = await inspectClient(client, "pnpm");
+    expect(result.manifests.map(m => m.data.name)).toEqual(["consumer"]);
+    await writeFile(file, config + "packages: ['   ']\n");
+    await expect(inspectClient(client, "pnpm")).rejects.toThrow("Invalid pnpm workspace packages");
+  }, 15000);
+
+  it("keeps workspace patterns in separate arguments or quoted environment variables on Windows", () => {
+    const execution = { file: "pnpm.cmd", env: {} };
+    const pattern = "apps with spaces/*";
+    const result = managerInvocation(execution, ["list"], [pattern]);
+    if (process.platform === "win32") {
+      expect(result.options.env).toMatchObject({ MIOPA_WORKSPACE_0: pattern });
+      expect(result.argv.join(" ")).not.toContain(pattern);
+      expect(() => managerInvocation(execution, ["list"], ['invalid"pattern'])).toThrow("Unsupported pnpm workspace pattern");
+    } else {
+      expect(result.argv).toEqual(["list", "--workspace-packages=" + pattern]);
+    }
+  });
+
+  it("checks pnpm boot selectors and archives as well as the final project", async () => {
+    const file = path.join(client, "pnpm-lock.yaml");
+    const boot = [
+      "---", "lockfileVersion: '9.0'", "importers:", "  .:",
+      "    configDependencies:", "      config: {specifier: 'npm:@team/cfg@1', version: '@team/cfg@1.0.0'}",
+      "    packageManagerDependencies:", "      pnpm: {specifier: 12.23.0, version: 12.23.0}",
+      "packages:", "  '@team/cfg@1.0.0':", `    resolution: {tarball: ${other}cfg.tgz}`,
+      "  pnpm@12.23.0: {resolution: {}}", ""
+    ].join("\n");
+    const project = [
+      "---", "lockfileVersion: '9.0'", "importers:", "  .: {}", "packages:", "  app@1.0.0:",
+      `    resolution: {tarball: ${other}app.tgz}`, ""
+    ].join("\n");
+    await writeFile(file, boot + project);
+    const { inputs } = await readDoctorLock(client, "pnpm");
+    expect(inputs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "@team/cfg", alias: "config" }),
+      expect.objectContaining({ name: "pnpm", spec: "12.23.0" }),
+      expect.objectContaining({ name: "app", resolved: other + "app.tgz" })
+    ]));
+    const out = (await doctor("--manager", "pnpm")).lines.join("\n");
+    for (const name of ["@team/cfg", "app"]) expect(out).toContain(name + " (pnpm-lock.yaml): locked archive");
+    const missing = boot.replace("  pnpm@12.23.0: {resolution: {}}", "") +
+      project + "  pnpm@12.23.0: {resolution: {}}\n";
+    for (const text of [boot, project + boot, boot + project + project, missing, boot + project + "bad: [fixture-secret"]) {
+      await writeFile(file, text);
+      await expect(readDoctorLock(client, "pnpm")).rejects.toThrow(/pnpm|YAML/);
+    }
+  });
 
   it("accepts both pnpm registry declaration formats", () => {
     const old = clientRegistries({ registries: { default: gate, "@team": assigned } }, "pnpm");

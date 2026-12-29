@@ -32,6 +32,10 @@ Use the same `--project`, `--server-dir`, `--config`, `--manager`, `--gate-url` 
 
 Add `--verify-archives` for an online check of the actual files. Miopa downloads eligible registry archives and GitHub release assets, even for a cached release. It checks the package name and version, lockfile integrity, registry pins and distribution hashes where available. It verifies GitHub's size and SHA-256 and compares any published metadata with the archive. Registry version checks include build identifiers such as `+cpu.1`. For a registry archive, Miopa requires at least one of a lockfile integrity value, an approved pin or a registry integrity value. Registry downloads and redirects must stay within the configured origin and base path.
 
+For a pnpm document with `settings.integrityTarget: tar`, Miopa verifies the lockfile hash against the uncompressed tar. This also applies to entries with `resolution.revision`, including revision zero. Miopa still verifies any [allowlist pin](./allowlist.md) against the compressed `.tgz`.
+
+When the two documents hash different forms of the same package version, Miopa reports two results. Without `--verify-archives`, a tar hash alone cannot confirm a registry pin and the check reports `PIN_UNCONFIRMED`.
+
 This option costs bandwidth. Miopa does not install packages, run package scripts, populate the release cache or extend offline access. It cannot be combined with `--offline` or `--policy-file`. By default, Miopa skips downloads and registry version lookups. The checks cannot guarantee a successful install.
 
 Use `--json` for per-package results in `packages`, counts in `summary` and the `exitCode`. With a shared policy, `policyRevision` identifies the revision used. Warnings and failures include a stable `reasonCode` and a `suggestions` array. Use the code for CI decisions. If a check cannot start, look for `error`, `reasonCode`, `suggestions` and `exitCode`.
@@ -135,5 +139,7 @@ By default, Miopa compares one lockfile in the project directory and the depende
 Only regular files in the same Git repository are eligible. Miopa looks for its configuration and allowlist in the project by default. Use `--server-dir` or `--config` to select another location. Miopa also compares registry routes in `.npmrc` and `pnpm-workspace.yaml`. It ignores environment variables, home directory settings and credential-only changes.
 
 `ADDED`, `UPDATED` and `REMOVED` describe changes, including transitive versions and aliases. Miopa detects swaps between installation paths even if the set of versions stays the same. `REVIEW` highlights changes such as a different source, a changed or removed checksum for the same version, an indicator of a new install script or a less restrictive policy. A lockfile flag cannot tell you what a dependency's script does.
+
+In a [two-document pnpm 12 lockfile](./getting-started.md#check-the-pnpm-lockfile-format), `pnpm boot` identifies packages from the first document. In JSON, these entries carry `"pnpmBoot": true` in `before` or `after`. For example, adding a configuration package produces a change even if the project already uses that exact version.
 
 With `--json`, `changes` lists locked versions, `declarations` lists dependency declarations and `reviews` lists each finding's `code`, `subject` and `reason`. The report includes `summary` and `exitCode` and omits raw dependency specifications, URLs and credentials. Ordinary changes return exit code 0. A `REVIEW` returns 1. An incomplete comparison returns 2 with JSON fields `error` and `exitCode`. For example, exit 2 applies if neither side contains a lockfile or if an explicitly requested configuration is missing on both sides.

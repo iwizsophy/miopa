@@ -118,7 +118,7 @@ async function inspectPackage(row: LockedPackage, context: Context): Promise<Dec
       if (route?.version !== version || (route.hash && !archive.pathname.endsWith("/" + route.hash + ".tgz"))) return wrongPath;
     }
     const bytes = await readRegularFile(archive.file);
-    if (!matchesLockIntegrity(bytes, archive.integrity) || (integrity && !matchesLockIntegrity(bytes, integrity))) {
+    if (!await matchesLockIntegrity(bytes, archive.integrity) || (integrity && !await matchesLockIntegrity(bytes, integrity))) {
       return { status: "BLOCK", source: "local", ...advice("INTEGRITY_MISMATCH"),
         reason: "Local archive integrity mismatch." };
     }

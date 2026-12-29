@@ -208,6 +208,31 @@ describe.sequential("workstation setup", { timeout: 30_000 }, () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("preflights both documents before pnpm config dependencies are installed", async () => {
+    vi.stubEnv("pnpm_config_store_dir", path.join(root, "store"));
+    vi.stubEnv("pnpm_config_cache_dir", path.join(root, "pnpm-cache"));
+    await put("pnpm-workspace.yaml", "configDependencies:\n  miopa-test-config: 1.2.3\n");
+    const resolution = "{resolution: {integrity: sha512-" + Buffer.alloc(64, 1).toString("base64") + "}}";
+    const lock = [
+      "---", "lockfileVersion: '9.0'", "importers:", "  .:", "    configDependencies:",
+      "      miopa-test-config: {specifier: 1.2.3, version: 1.2.3}",
+      "packages:", "  miopa-test-config@1.2.3: " + resolution, "snapshots:", "  miopa-test-config@1.2.3: {}",
+      "---", "lockfileVersion: '9.0'", "importers:", "  .:", "    dependencies:",
+      "      app-lib: {specifier: 2.0.0, version: 2.0.0}",
+      "packages:", "  app-lib@2.0.0: " + resolution, "snapshots:", "  app-lib@2.0.0: {}", ""
+    ].join("\n");
+    await put("pnpm-lock.yaml", lock);
+    expect(json(await init("--write"))).toMatchObject({ exitCode: 0, manager: "pnpm" });
+    expect(json(await setup())).toMatchObject({ exitCode: 1, lockStatus: "FAIL",
+      lockCheck: { packages: [
+        { name: "app-lib", reasonCode: "ALLOWLIST_MISS" },
+        { name: "miopa-test-config", reasonCode: "ALLOWLIST_MISS" }
+      ] } });
+    expect(await readFile(path.join(app, "pnpm-lock.yaml"), "utf8")).toBe(lock);
+    expect(await readdir(app)).not.toContain("node_modules");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("distinguishes missing enforce rules, malformed locks and rejected options", async () => {
     await put(".npmrc", "registry=" + gate);
     const missing = json(await setup());

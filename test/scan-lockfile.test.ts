@@ -245,6 +245,22 @@ describe("retrospective lockfile source selection", () => {
       .toEqual(["plain@1.0.0"]);
   });
 
+  it("scans public boot and project packages once and rejects an invalid second document before emitting", async () => {
+    const boot = JSON.stringify({ lockfileVersion: "9.0", importers: { ".": {
+      packageManagerDependencies: { pnpm: { version: "12.23.0" } },
+      configDependencies: { "@company/config": "2.0.0", plugin: "1.0.0" }
+    } }, packages: { "pnpm@12.23.0": {}, "@company/config@2.0.0": {}, "plugin@1.0.0": {} } });
+    const app = JSON.stringify({ lockfileVersion: "9.0", importers: { ".": {} },
+      packages: { "plugin@1.0.0": {}, "pkg@1.2.3": {} } });
+    const paired = "---\n" + boot + "\n---\n" + app;
+    expect(await scan(paired, "pnpm-lock.yaml")).toEqual(["pkg@1.2.3", "plugin@1.0.0", "pnpm@12.23.0"]);
+    const file = join(cwd, "pnpm-lock.yaml");
+    await writeFile(file, paired + "\n---\nSECRET");
+    const add = vi.fn();
+    await expect(scanLockfile(file, routing, add)).rejects.toThrow(/^Invalid, unreadable or unsupported lockfile/);
+    expect(add).not.toHaveBeenCalled();
+  });
+
   it("never reports a partial result if the lockfile has a malformed entry", async () => {
     const file = join(cwd, "package-lock.json");
     await writeFile(file, JSON.stringify({ dependencies: { first: { version: "1.2.3" }, second: null } }));

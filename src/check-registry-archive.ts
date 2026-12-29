@@ -3,7 +3,7 @@ import semver from "semver";
 import { advice, type CheckReasonCode } from "./check-advice";
 import { parsePolicyJson } from "./policy-json";
 import { inspectArchive, localTarballMarker } from "./local-packages";
-import { matchesLockIntegrity } from "./lock-integrity";
+import { matchesLockIntegrity, type LockIntegrity } from "./lock-integrity";
 import { encodeMetadataRequestPath, extractTarballPackageName } from "./package-name";
 import {
   fetchFromAssignedRegistry, hasInvalidArchiveMarker, isWithinRegistry, registryTarballMarker,
@@ -14,7 +14,7 @@ import { registryMetadata } from "./registry-metadata";
 import { comparePin, type RegistryRules } from "./registry-rules";
 import type { NpmConfig } from "./types";
 
-export type ArchiveLock = { integrity?: string; assigned?: boolean; pathname?: string };
+export type ArchiveLock = { integrity?: LockIntegrity; assigned?: boolean; pathname?: string };
 type Metadata = ReturnType<typeof registryMetadata>;
 
 class ArchiveFailure extends Error {
@@ -85,10 +85,10 @@ export async function verifyRegistryArchive(registry: URL, config: NpmConfig, na
   const response = await request(registry, new URL(target.tarballUrl), config, "application/octet-stream");
   const bytes = Buffer.from(await response.arrayBuffer());
   const shasum = dist?.shasum;
-  if ((lock.integrity !== undefined && !matchesLockIntegrity(bytes, lock.integrity)) ||
-      (pin && !verifyIntegrity(bytes, pin)) ||
+  if ((pin && !verifyIntegrity(bytes, pin)) ||
       (target.integrity !== undefined && !verifyIntegrity(bytes, target.integrity)) ||
-      (shasum !== undefined && shasum !== createHash("sha1").update(bytes).digest("hex"))) {
+      (shasum !== undefined && shasum !== createHash("sha1").update(bytes).digest("hex")) ||
+      (lock.integrity !== undefined && !await matchesLockIntegrity(bytes, lock.integrity))) {
     throw new ArchiveFailure("BLOCK", "INTEGRITY_MISMATCH", "Archive integrity mismatch.");
   }
   const archive = await inspectArchive("Registry archive", bytes, "registry").catch(() => undefined);

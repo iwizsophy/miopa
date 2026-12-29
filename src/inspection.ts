@@ -34,8 +34,14 @@ export function supportsFrozenInstall(client: Pick<InspectedClient, "manager" | 
   if (client.manager !== "pnpm") return true;
   const { settings } = client;
   const branch = settings.gitBranchLockfile ?? settings["git-branch-lockfile"] ?? false;
-  const enabled = settings.useLockfile ?? settings["use-lockfile"] ?? settings.lockfile ?? true;
-  return String(branch) === "false" && String(enabled) === "true";
+  if (String(branch) !== "false") return false;
+  // pnpm 12 also returns a settings object for lockfile.integrityTarget,
+  // includeResolutionSettings and format, even with lockfiles enabled.
+  const lockfile = settings.lockfile;
+  const options = lockfile && typeof lockfile === "object" && !Array.isArray(lockfile);
+  if (options && "format" in lockfile && lockfile.format != null && lockfile.format !== "v9") return false;
+  const enabled = settings.useLockfile ?? settings["use-lockfile"] ?? (options ? true : lockfile);
+  return enabled === undefined || enabled === true || enabled === "true";
 }
 
 export async function findLock(dir: string, manager: Manager, read: typeof readOptional, file?: string) {

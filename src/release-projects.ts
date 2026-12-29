@@ -1,7 +1,7 @@
 import path from "node:path";
 import { eligibleRelease, type ReleasePolicy } from "./github-release-policy";
 import { invalidLockfile, type LockedPackage } from "./inspection-lock";
-import { compatibleLockIntegrity } from "./lock-integrity";
+import { compatibleLockIntegrity, type LockIntegrity } from "./lock-integrity";
 import { readImpactLock } from "./policy-impact";
 import { readProjects } from "./policy-projects";
 import { describe, diagnostic, githubProblem, type Diagnostic, type ReleaseProblem } from "./release-findings";
@@ -26,7 +26,7 @@ function unavailable(issue: ReleaseProblem): Outcome {
 // Model a new machine, not the publisher's caches, grants, .npmrc or routes.
 // Look only at packages in this release. The policy is unchanged on both sides.
 async function availability(projection: ReleaseProjection, rule: ReleasePolicy, version: string,
-  integrity: string | undefined, after: boolean): Promise<Outcome> {
+  integrity: LockIntegrity | undefined, after: boolean): Promise<Outcome> {
   if (rule.suspended?.has(version)) {
     return { status: "BLOCK", ...diagnostic("VERSION_SUSPENDED", "Internal version suspended by shared policy.") };
   }
@@ -61,7 +61,7 @@ async function availability(projection: ReleaseProjection, rule: ReleasePolicy, 
 }
 
 async function compare(projection: ReleaseProjection, rule: ReleasePolicy, version: string,
-  integrity: string | undefined): Promise<Comparison> {
+  integrity: LockIntegrity | undefined): Promise<Comparison> {
   const before = await availability(projection, rule, version, integrity, false);
   const after = await availability(projection, rule, version, integrity, true);
   const change = before.status === "ERROR" || after.status === "ERROR" ? "UNKNOWN" : before.status === "AVAILABLE"

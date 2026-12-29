@@ -29,7 +29,11 @@ Choose the rule to apply.
 
 Extra properties are allowed. Miopa reserves `integrity` for `pin` rules. Use unique JSON keys in configuration files, allowlists and npm lockfiles.
 
-`generate-allowlist` combines the versions from `--logs` and `--lockfile` when you specify both. It skips local downloads when reading audit logs. It reads the lockfile independently, so a package served by the local registry can still contribute a pin through the lockfile. Supported inputs are `package-lock.json`, `npm-shrinkwrap.json`, and [`pnpm-lock.yaml` with one YAML document](./getting-started.md#check-the-pnpm-lockfile-format). The command preserves `manual` rules and extra properties on package entries. It does not read `package.json`.
+`generate-allowlist` combines the versions from `--logs` and `--lockfile` when you specify both. It skips local downloads when reading audit logs. It reads the lockfile independently, so a package served by the local registry can still contribute a pin through the lockfile. Supported inputs are `package-lock.json`, `npm-shrinkwrap.json`, and [`pnpm-lock.yaml`](./getting-started.md#check-the-pnpm-lockfile-format). The command preserves `manual` rules and extra properties on package entries. It does not read `package.json`.
+
+For a two-document pnpm 12 lockfile, the plan includes packages from both the boot and project documents. The same name and version produce one rule. If the documents disagree about the hash of the same bytes, Miopa reports `PIN_CONFLICT` and leaves the allowlist unchanged.
+
+With [`lockfile.integrityTarget: tar`](https://pnpm.io/settings/store#lockfileintegritytarget), the project can record a hash of the uncompressed tar while the boot document records a hash of the `.tgz` for the same version. Only the `.tgz` hash can become an allowlist pin. If a version has only a tar hash, Miopa keeps any existing pin and otherwise records just the version. Use `miopa check --verify-archives` to verify both kinds of hashes.
 
 ## Review an allowlist before saving
 
