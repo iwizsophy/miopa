@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { create } from "tar";
@@ -14,7 +14,8 @@ const archive = `miopa-${pkg.version}.tgz`;
 const output = "release";
 const metadata = join(output, archive + ".metadata.json");
 const files = [
-  "package.json", "LICENSE", ...pkg.files.filter((file: string) => file !== "dist"),
+  "package.json", "LICENSE", ...pkg.files.filter((file: string) => file !== "dist" && file !== "docs/*.md"),
+  ...readdirSync("docs").filter(file => file.endsWith(".md")).map(file => `docs/${file}`),
   "dist/cli.js", "dist/cli.d.ts", "dist/index.js", "dist/index.d.ts"
 ];
 
@@ -174,19 +175,19 @@ describe("release verification", () => {
     expect(verify()).toMatchObject({ status: 1, stderr: expect.stringContaining(Object.keys(settings)[0]) });
   });
 
-  it.each(["LICENSE", "OSV.md", "POLICY.md", "THIRD-PARTY-NOTICES.md", "dist/cli.js", "miopa.allowlist.schema.json"])("requires %s", async file => {
+  it.each(["LICENSE", "OSV.md", "POLICY.md", "docs/cli.md", "docs/cli.ja.md", "THIRD-PARTY-NOTICES.md", "dist/cli.js", "miopa.allowlist.schema.json"])("requires %s", async file => {
     await pack(files.filter(entry => entry !== file));
     expect(verify()).toMatchObject({ status: 1, stderr: expect.stringContaining("Missing packed files: " + file) });
   });
 
-  it.each(["dist/stale.js", ".npmrc", "node_modules/extra/index.js", "src/cli.ts", "README.md"])(
+  it.each(["docs/unreviewed.md", "dist/stale.js", ".npmrc", "node_modules/extra/index.js", "src/cli.ts", "README.md"])(
     "rejects unexpected or duplicate entry %s even with fresh metadata", async file => {
       write(file, "fixture");
       await pack([...files, file]);
       expect(verify()).toMatchObject({ status: 1, stderr: expect.stringContaining("Unexpected, duplicate") });
     });
 
-  it.each(["LICENSE", "package.json", "dist/index.js"])("checks packed %s against the checkout", async file => {
+  it.each(["LICENSE", "package.json", "docs/shared-policy.ja.md", "dist/index.js"])("checks packed %s against the checkout", async file => {
     const original = readFileSync(join(root, file));
     write(file, file === "package.json" ? JSON.stringify({ ...pkg, description: "other" }) : "different");
     await pack();

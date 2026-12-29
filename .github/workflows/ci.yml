@@ -73,7 +73,7 @@ jobs:
           verify_args=()
           if [[ "$GITHUB_REF" == refs/heads/develop ]]; then
             source_dir=$(mktemp -d)
-            cp -r dist LICENSE *.md miopa.allowlist.*.json package.json "$source_dir/"
+            cp -r dist docs LICENSE *.md miopa.allowlist.*.json package.json "$source_dir/"
             package_version="$version-dev.$GITHUB_RUN_ID"
             npm pkg set --prefix "$source_dir" version="$package_version"
             verify_args=(--development "$GITHUB_RUN_ID")
