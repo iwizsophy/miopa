@@ -1,6 +1,6 @@
 import path from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
-import { readOptional, type Manager } from "./doctor-client";
+import { readOptional, type InspectedClient, type Manager } from "./doctor-client";
 
 export const inspectionOptions = {
   project: { type: "string" }, lockfile: { type: "string" }, manager: { type: "string" },
@@ -27,6 +27,21 @@ export function projectInput(cwd: string, values: { project?: string; lockfile?:
   if (manager !== undefined && manager !== "npm" && manager !== "pnpm") throw new Error();
   if (format && manager !== format) throw new Error();
   return { project, file, manager: manager as Manager | undefined };
+}
+
+// The run command and its preview must agree about which lock is in force.
+export function supportsFrozenInstall(client: Pick<InspectedClient, "manager" | "settings">) {
+  if (client.manager !== "pnpm") return true;
+  const { settings } = client;
+  const branch = settings.gitBranchLockfile ?? settings["git-branch-lockfile"] ?? false;
+  if (String(branch) !== "false") return false;
+  // pnpm 12 also returns a settings object for lockfile.integrityTarget,
+  // includeResolutionSettings and format, even with lockfiles enabled.
+  const lockfile = settings.lockfile;
+  const options = lockfile && typeof lockfile === "object" && !Array.isArray(lockfile);
+  if (options && "format" in lockfile && lockfile.format != null && lockfile.format !== "v9") return false;
+  const enabled = settings.useLockfile ?? settings["use-lockfile"] ?? (options ? true : lockfile);
+  return enabled === undefined || enabled === true || enabled === "true";
 }
 
 export async function findLock(dir: string, manager: Manager, read: typeof readOptional, file?: string) {

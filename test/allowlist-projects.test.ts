@@ -85,6 +85,49 @@ describe("reviewing a trusted project list", () => {
     expect(await readdir(cwd)).not.toContain(out + ".miopa-pending");
   });
 
+  it("reviews both pnpm inventories, rejecting stale plans and conflicting cross-document pins", async () => {
+    const boot = (v: string, hash = digest(one)) => JSON.stringify({ lockfileVersion: "9.0",
+      importers: { ".": { configDependencies: { widget: { version: one }, plugin: { version: v } } } },
+      packages: { ["widget@" + one]: { resolution: { integrity: hash } }, ["plugin@" + v]: {} } });
+    const app = JSON.stringify({ lockfileVersion: "9.0", importers: { ".": { dependencies: { widget: one } } },
+      packages: { ["widget@" + one]: { resolution: { integrity: digest(one) } }, ["app@" + one]: {} } });
+    const write = (first: string) => put("Tools/pnpm-lock.yaml", "---\n" + first + "\n---\n" + app);
+    await write(boot(one));
+    const plan = await result(0, "--plan");
+    expect(plan.projects).toContainEqual({ name: "Tools", versions: 3 });
+    await put("Tools/pnpm-lock.yaml", "---\n" + boot(one) + "\n---\n" + app + "\nbad: [" + secret);
+    expect(await result(2, "--apply", plan.planId)).toMatchObject({ reasonCode: "LOCKFILE_INVALID" });
+    await write(boot(two));
+    expect(await result(1, "--apply", plan.planId)).toMatchObject({ reasonCode: "PLAN_CHANGED" });
+    await write(boot(two, digest("other")));
+    expect(await result(1, "--plan")).toMatchObject({ reasonCode: "PIN_CONFLICT" });
+    await write(boot(one));
+    expect((await result(0, "--apply", plan.planId)).applied).toBe(true);
+    expect(JSON.parse(await read()).packages).toMatchObject({
+      widget: { generated: [pin(one), pin(two)] }, app: { generated: [{ value: one }] }, plugin: { generated: [{ value: one }] }
+    });
+  });
+
+  it("keeps an approved .tgz pin when the pnpm project records only tar hashes", async () => {
+    const record = (hash: string) => put("Tools/pnpm-lock.yaml", { lockfileVersion: "9.0",
+      settings: { integrityTarget: "tar" }, packages: {
+        ["retained@" + one]: { resolution: { integrity: hash } },
+        ["widget@" + two]: { resolution: { integrity: digest("pnpm tar") } },
+        ["new@" + one]: { resolution: { integrity: digest("another tar") } }
+      }
+    });
+    await record(digest("retained tar"));
+    const plan = await result(0, "--plan");
+    await record(digest("changed"));
+    expect(await result(1, "--apply", plan.planId)).toMatchObject({ reasonCode: "PLAN_CHANGED" });
+    await record(digest("retained tar"));
+    await result(0, "--apply", plan.planId);
+    const { packages } = JSON.parse(await read());
+    expect(packages.retained.generated).toEqual([pin(one)]);
+    expect(packages.widget.generated).toEqual([pin(two)]);
+    expect(packages.new.generated).toEqual([{ kind: "pin", value: one }]);
+  });
+
   it("unifies aliases, peer contexts and duplicate references without approving direct URLs or linked projects", async () => {
     await put("Web/package-lock.json", { lockfileVersion: 3, packages: {
       "": { dependencies: { alias: "npm:widget@1", local: "file:dir", tar: "https://" + secret + ".invalid/file.tgz" } },

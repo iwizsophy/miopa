@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runReleaseImpact } from "../src/release-impact";
+import { distribution } from "./distribution-fixture";
 
 const target = "@team/core";
 const args = [target + "@2.3.0", "--projects", "list.json", "--policy-file", "policy.json"];
@@ -95,6 +96,29 @@ it("considers an older permitted on-demand version if the newest listing lacks t
   const usual = gh.getMockImplementation()!;
   gh.mockImplementation((url, init) => String(url).includes("/2/assets") ? Promise.resolve(Response.json([])) : usual(url, init));
   expect((await check(1)).projects[0].recovery[0].candidate).toBe("2.1.0");
+});
+
+it("requires verified metadata before proposing a replacement, without downloading archive bodies", async () => {
+  const fixture = await distribution(cwd, target, "2.2.0");
+  try {
+    const mapping = { ...fixture.release, versionRange: "2.x", requireAttestation: true };
+    await save("policy.json", { ...policy, githubReleases: { [target]: mapping } });
+    const ok = await check(1);
+    expect(ok.projects[0].recovery[0].candidate).toBe("2.2.0");
+    expect(fixture.paths.filter(url => url.endsWith("/assets/12"))).toHaveLength(1);
+    fixture.state.immutable = false;
+    expect((await check(1)).projects[0].recovery[0].candidate).toBeUndefined();
+    fixture.state.immutable = true;
+    fixture.state.unavailable = true;
+    const outage = await check(2);
+    expect(outage.recoveryError).toBe("GITHUB_ATTESTATION_UNAVAILABLE");
+    expect(outage.projects[1].recovery[0].candidate).toBeUndefined();
+    expect(fixture.paths.some(url => url.endsWith("/assets/11"))).toBe(false);
+    expect(fixture.other).toEqual([]);
+  } finally {
+    fixture.verify.mockRestore();
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
 });
 
 it("keeps confirmed lock matches when replacement evidence is unavailable", async () => {

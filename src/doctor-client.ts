@@ -98,14 +98,27 @@ export async function findManager(manager: Manager): Promise<string> {
 
 export type ClientExecution = { file: string; env: NodeJS.ProcessEnv; signal?: AbortSignal };
 
-// Arguments are internal constants. No input from the CLI, project or lockfile
-// is interpolated into a command line, including on Windows.
-export function managerInvocation({ file, env }: ClientExecution, args: string[]) {
+// Keep project data out of command strings. Arguments in args are internal
+// constants. Only the read-only pnpm member listing passes workspace globs.
+export function managerInvocation({ file, env }: ClientExecution, args: string[], patterns: string[] = []) {
   const batch = process.platform === "win32" && file.toLowerCase().endsWith(".cmd");
   const executable = batch ? path.join(process.env.SystemRoot!, "System32", "cmd.exe") : file;
-  const argv = batch ? ["/d", "/v:off", "/s", "/c", `""%MIOPA_DOCTOR_CLIENT%" ${args.join(" ")}"`] : args;
+  const environment = batch ? { ...env, MIOPA_DOCTOR_CLIENT: file } : env;
+  const flags = patterns.map((pattern, i) => {
+    if (!batch) return "--workspace-packages=" + pattern;
+    // cmd and the .cmd shim each process the argument. Keep expansion inside
+    // double quotes, disable delayed expansion and reject shell metacharacters.
+    if (!/^[\p{L}\p{M}\p{N} _@./*?!+,{}[\]()-]+$/u.test(pattern)) {
+      throw new Error("Unsupported pnpm workspace pattern for a Windows command shim.");
+    }
+    const key = "MIOPA_WORKSPACE_" + i;
+    environment[key] = pattern;
+    return `"--workspace-packages=%${key}%"`;
+  });
+  const parameters = [...args, ...flags];
+  const argv = batch ? ["/d", "/v:off", "/s", "/c", `""%MIOPA_DOCTOR_CLIENT%" ${parameters.join(" ")}"`] : parameters;
   return { executable, argv, options: {
-    env: batch ? { ...env, MIOPA_DOCTOR_CLIENT: file } : env,
+    env: environment,
     windowsHide: true, windowsVerbatimArguments: batch
   } };
 }
@@ -120,12 +133,15 @@ function clientCommand(manager: Manager, { file, env: inherited, signal }: Clien
   };
   const replaced = new Set(Object.keys(overrides).map(key => key.toLowerCase()));
   const env = { ...Object.fromEntries(Object.entries(inherited).filter(([key]) => !replaced.has(key.toLowerCase()))), ...overrides };
-  return async (args: string[], cwd: string): Promise<string> => {
-    const { executable, argv, options } = managerInvocation({ file, env }, args);
+  return async (args: string[], cwd: string, patterns?: string[]): Promise<string> => {
+    const { executable, argv, options } = managerInvocation({ file, env }, args, patterns);
     try {
-      const { stdout } = await exec(executable, argv, {
+      const { stdout, stderr } = await exec(executable, argv, {
         cwd, ...options, signal, maxBuffer: 16 * 1024 * 1024, timeout: 30000
       });
+      if (manager === "pnpm" && args[0] === "config" && stderr.includes("The configuration is incomplete")) {
+        throw new Error("Missing pnpm configuration dependencies.");
+      }
       return stdout.trim();
     } catch (error) {
       if (manager === "npm" && args[0] === "pkg") {
@@ -266,7 +282,21 @@ export async function inspectClient(project: string, requested?: Manager, execut
       registries.configuredScopes.add(scope);
       if (registries.scopes.get(scope) === url) origins.set(scope + ":registry", "pnpm-workspace.yaml");
     }
-    const listing = await run(["list", "--recursive", "--depth=-1", "--json"], root);
+    // Even an offline pnpm 12 list installs config dependencies from the
+    // store or fails on a fresh checkout. Let pnpm match the effective globs
+    // without loading the workspace a second time. An omitted packages field
+    // selects only the root, while an unconstrained recursive list selects all.
+    const list = ["list", "--recursive", "--depth=-1", "--json"];
+    let patterns: string[] | undefined;
+    if (Object.keys(object(settings.configDependencies)).length && /^12\./.test(await run(["--version"], root))) {
+      const globs = settings.packages ?? ["."];
+      if (!Array.isArray(globs) || !globs.every(value => typeof value === "string" && value.trim())) {
+        throw new Error("Invalid pnpm workspace packages.");
+      }
+      patterns = globs.length ? globs : ["."];
+      list.push("--ignore-workspace");
+    }
+    const listing = await run(list, root, patterns);
     let members: unknown;
     try { members = JSON.parse(listing); } catch { /* Report without echoing raw output. */ }
     if (!Array.isArray(members)) throw new Error("pnpm did not return its workspace projects.");

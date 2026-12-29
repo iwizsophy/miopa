@@ -1,11 +1,14 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { isPinIntegrity, PinConflictError } from "./allowlist";
+import type { LockIntegrity } from "./lock-integrity";
 import { parseInspectionLock, type LockedPackage } from "./inspection-lock";
 
 export { derivePackageNameFromPackagePath, extractPackageNameFromPnpmPackageKey } from "./lockfile-names";
 
-function pinDigest(key: string, integrity: string, seen: Map<string, string>): string | undefined {
+function pinDigest(key: string, claim: LockIntegrity, seen: Map<string, string>): string | undefined {
+  const tar = typeof claim !== "string";
+  const integrity = tar ? claim.tar : claim;
   const digests = new Map<string, string>();
   for (const item of integrity.trim().split(/\s+/)) {
     const token = item.split("?", 1)[0];
@@ -18,13 +21,16 @@ function pinDigest(key: string, integrity: string, seen: Map<string, string>): s
       }
     } else if (!isPinIntegrity(token)) throw new Error("Invalid lockfile integrity for " + key);
     // Copies may agree on the strongest digest but contradict another claim.
-    const identity = algorithm + ":" + key;
+    const identity = (tar ? "tar:" : "") + algorithm + ":" + key;
     if (seen.has(identity) && seen.get(identity) !== token) {
       throw new PinConflictError(key, "Conflicting lockfile integrity values for " + key);
     }
     seen.set(identity, token);
     digests.set(algorithm, token);
   }
+  // A tar claim can contradict another tar claim, but cannot authorize
+  // a particular gzip encoding of that archive.
+  if (tar) return;
   return digests.get("sha512") ?? digests.get("sha384") ?? digests.get("sha256");
 }
 

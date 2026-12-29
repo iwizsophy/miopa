@@ -1,16 +1,25 @@
 import type { checkError, CheckOutcome } from "./check-advice";
+import type { PreviewFailure } from "./policy-preview";
 import type { LockedPackage } from "./inspection-lock";
 
 export type Decision = CheckOutcome<"PASS" | "WARN" | "REMOTE" | "SKIP" | "BLOCK" | "MISSING" | "BYPASS" | "ERROR"> & {
   source: "registry" | "assigned" | "github" | "local" | "external" | "workspace" | "unknown";
   checks?: Record<string, string>;
   currentStatus?: string;
+  currentReason?: string;
+  currentReasonCode?: string;
 };
 
 export type PackageResult = Decision & Pick<LockedPackage, "name" | "alias" | "version">;
-type Mode = { simulation?: boolean; freshGithub?: boolean };
+type Mode = { simulation?: boolean; freshGithub?: boolean; verificationPreview?: boolean };
+export type VerificationSummary = {
+  currentExitCode: number; currentRevision?: number; requiredRevision?: number;
+  signature: "NOT_CONFIGURED" | "VERIFIED" | "OFFLINE" | "REJECTED" | "UNCONFIRMED";
+  currentFailure?: PreviewFailure;
+  failure?: PreviewFailure;
+};
 type Counts = Record<Decision["status"] | "total", number>;
-type Completed = { packages: PackageResult[]; summary: Counts; exitCode: number; policyRevision?: number };
+export type Completed = { packages: PackageResult[]; summary: Counts; exitCode: number; policyRevision?: number; verification?: VerificationSummary };
 export type CheckResult = Completed | ReturnType<typeof checkError>;
 export type ProjectResult = CheckResult & { name: string; status: "OK" | "FAIL" | "ERROR" };
 
@@ -31,6 +40,7 @@ export function checkResult(packages: PackageResult[], policyRevision?: number):
 }
 
 function modeLines(mode: Mode) {
+  if (mode.verificationPreview) return ["Verification preview: required decisions, with current decisions in parentheses. No settings or grants changed."];
   return mode.freshGithub ? ["Fresh GitHub check: simulating an empty GitHub archive cache. Local sources are workstation-specific."] : [];
 }
 
@@ -44,12 +54,19 @@ function label(pkg: Pick<PackageResult, "name" | "version">) {
 
 function resultLines(result: CheckResult, mode: Mode, grouped = false) {
   if ("error" in result) return ["ERROR " + result.error + " [" + result.reasonCode + "]", ...actions(result.suggestions)];
-  const { policyRevision, packages, summary } = result;
+  const { policyRevision, packages, summary, verification } = result;
   return [
+    ...(verification ? ["Policy signature: " + verification.signature + ". Current exit " + verification.currentExitCode +
+      ", required exit " + result.exitCode + "."] : []),
+    ...(verification?.currentFailure && verification.currentFailure.reasonCode !== verification.failure?.reasonCode
+      ? ["Current: [" + verification.currentFailure.reasonCode + "] " + verification.currentFailure.reason,
+        ...actions(verification.currentFailure.suggestions)] : []),
+    ...(verification?.failure && !packages.length
+      ? ["[" + verification.failure.reasonCode + "] " + verification.failure.reason, ...actions(verification.failure.suggestions)] : []),
     ...(policyRevision ? [(mode.simulation ? "Simulation: " : "") + "Shared policy revision " + policyRevision] : []),
     ...packages.flatMap(pkg => [
       pkg.status + " " + label(pkg) + (pkg.alias ? " (alias " + pkg.alias + ")" : "") +
-        " [" + pkg.source + "] " + pkg.reason + (pkg.currentStatus ? " (current: " + pkg.currentStatus + ")" : "") +
+        " [" + pkg.source + "] " + pkg.reason + (pkg.currentStatus ? " (current: " + pkg.currentStatus + (pkg.currentReasonCode ? " " + pkg.currentReasonCode : "") + ")" : "") +
         (pkg.reasonCode ? " [" + pkg.reasonCode + "]" : ""),
       ...(!grouped && pkg.suggestions ? actions(pkg.suggestions) : [])
     ]),

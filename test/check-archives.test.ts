@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { gunzipSync } from "node:zlib";
 import Fastify from "fastify";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -121,6 +122,27 @@ describe("miopa check --verify-archives", () => {
     respond(metadata({ integrity: sri("sha512") }));
     expect((await verify("PASS")).source).toBe("registry");
     expect(urls()).toEqual([listing, tarball]);
+  });
+
+  it("verifies a pnpm tar claim alongside an approved .tgz pin and registry digest", async () => {
+    const digest = sri("sha512");
+    const tar = sri("sha512", gunzipSync(archive));
+    await pin(digest);
+    const project = (integrity: string) => save("pnpm-lock.yaml", { lockfileVersion: "9.0",
+      settings: { integrityTarget: "tar" }, packages: { [name + "@" + version]: { resolution: { integrity } } }
+    });
+    await project(tar);
+    expect((await check(0, "--manager", "pnpm")).packages).toMatchObject([{ status: "WARN", reasonCode: "PIN_UNCONFIRMED" }]);
+    expect(fetcher).not.toHaveBeenCalled();
+    respond(metadata({ integrity: digest }));
+    await verify("PASS", "--manager", "pnpm");
+    await project(digest);
+    respond(metadata({ integrity: digest }));
+    expect(await verify("BLOCK", "--manager", "pnpm")).toMatchObject({ reasonCode: "INTEGRITY_MISMATCH" });
+    await project(tar);
+    await pin(tar);
+    respond(metadata());
+    expect(await verify("BLOCK", "--manager", "pnpm")).toMatchObject({ reasonCode: "INTEGRITY_MISMATCH" });
   });
 
   it("keeps the OSV warning and the archive result visible together", async () => {

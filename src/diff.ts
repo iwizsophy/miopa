@@ -20,7 +20,8 @@ async function projectLock({ project, file, manager }: Input, read: ReadText) {
 }
 
 function versionText(entries: ReturnType<typeof comparePackages>[number]["after"]) {
-  return entries.map(row => (row.version ?? row.kind) + (row.direct ? " (direct)" : " (transitive)")).join(", ") || "-";
+  return entries.map(row => (row.version ?? row.kind) + " (" + (row.direct ? "direct" : "transitive") +
+    (row.pnpmBoot ? ", pnpm boot" : "") + ")").join(", ") || "-";
 }
 
 export async function runDiff(args: string[], cwd: string) {

@@ -10,6 +10,7 @@ export type GitHubReleaseRule = {
   keepLatest?: number;
   keepVersions?: string[];
   onDemand?: boolean;
+  requireAttestation?: boolean;
   revalidateIntervalMinutes?: number;
   offlineGraceHours?: number;
 };
@@ -37,11 +38,11 @@ export function releasePolicies(input: unknown, suspendedVersions?: SuspendedVer
     const name = key.toLowerCase();
     if (!isInstallablePackageName(key) || rules.has(name)) throw new Error("Invalid or duplicate githubReleases package: " + key);
     if (!value || typeof value !== "object" || Array.isArray(value) ||
-        Object.keys(value).some(k => !["repository", "assetPattern", "versionRange", "keepLatest", "keepVersions", "onDemand",
+        Object.keys(value).some(k => !["repository", "assetPattern", "versionRange", "keepLatest", "keepVersions", "onDemand", "requireAttestation",
           "revalidateIntervalMinutes", "offlineGraceHours"].includes(k))) {
       throw new Error("Invalid githubReleases settings for " + key);
     }
-    const { repository, assetPattern, versionRange, keepLatest = 3, keepVersions = [], onDemand = false,
+    const { repository, assetPattern, versionRange, keepLatest = 3, keepVersions = [], onDemand = false, requireAttestation = false,
       revalidateIntervalMinutes = 5, offlineGraceHours = 72 } = value;
     if (!validRepository(repository)) throw new Error("Expected GitHub owner/repo for " + key);
     if (typeof assetPattern !== "string" || !assetPattern.trim() || /[\/\\\x00-\x1f]/.test(assetPattern)) {
@@ -50,6 +51,7 @@ export function releasePolicies(input: unknown, suspendedVersions?: SuspendedVer
     if (!validRange(versionRange)) throw new Error("Invalid versionRange for " + key);
     if (!Number.isSafeInteger(keepLatest) || keepLatest < 1) throw new Error("keepLatest must be a positive integer for " + key);
     if (!Array.isArray(keepVersions) || !keepVersions.every(validRange)) throw new Error("Invalid keepVersions for " + key);
+    if (typeof requireAttestation !== "boolean") throw new Error("requireAttestation must be a boolean for " + key);
     if (typeof onDemand !== "boolean") throw new Error("onDemand must be a boolean for " + key);
     if (!Number.isInteger(revalidateIntervalMinutes) || revalidateIntervalMinutes < 0 || revalidateIntervalMinutes > 5) {
       throw new Error("revalidateIntervalMinutes must be an integer from 0 to 5 for " + key);
@@ -63,7 +65,7 @@ export function releasePolicies(input: unknown, suspendedVersions?: SuspendedVer
       ? new Set(Object.keys(suspendedVersions[name])) : undefined;
     rules.set(name, { name, ...(suspended && { suspended }), repository: repository.toLowerCase(), assetPattern, versionRange, keepLatest,
       // Retention and policy comparisons must agree across processes.
-      keepVersions: [...new Set<string>(keepVersions)].sort(), onDemand, revalidateIntervalMinutes, offlineGraceHours, matchesAsset });
+      keepVersions: [...new Set<string>(keepVersions)].sort(), onDemand, requireAttestation, revalidateIntervalMinutes, offlineGraceHours, matchesAsset });
   }
   return rules;
 }
@@ -99,7 +101,7 @@ export function retainedVersions(rule: ReleasePolicy, versions: string[]): Set<s
   return new Set([...protectedSet, ...tracking.sort(semver.rcompare).slice(0, rule.keepLatest)]);
 }
 
-export type ReleaseTag = { id: number; version: string; tagName?: string; assets?: ReleaseAsset[] };
+export type ReleaseTag = { id: number; version: string; tagName?: string; immutable?: boolean; assets?: ReleaseAsset[] };
 
 export function releaseCandidates(rule: ReleasePolicy, tags: ReleaseTag[]) {
   const candidates = new Map<string, ReleaseTag | null>();

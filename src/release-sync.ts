@@ -26,7 +26,14 @@ async function refresh(rule: ReleasePolicy, client: GitHubReleases, cache: Relea
   const tags = await catalog.validation.list(client, "start");
   const existing = cache.entries(key);
   for (const tag of selectReleases(rule, tags)) {
-    const entry = await catalog.entry(client, tag, "download");
+    // An attested on-demand source has a mandatory descriptor. Warm its
+    // metadata, but defer every new tarball until an actual body request.
+    const lazy = rule.requireAttestation && rule.onDemand;
+    const entry = await catalog.entry(client, tag, lazy ? "list" : "download");
+    if (lazy && !existing.has(tag.version)) {
+      if (entry.update) cache.stageMetadata(key, tag.version, entry.update);
+      continue;
+    }
     const asset = entry.files.archive;
     let archive;
     if (existing.has(tag.version)) {

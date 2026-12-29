@@ -10,7 +10,8 @@ import { declared, protectNames, readReservations, validateUnreserve, writeReser
 import { loadPackageSources, matchPackageSource } from "./package-sources";
 import { parsePolicyJson } from "./policy-json";
 import { applyPolicy, parsePolicy, type EffectiveOptions, type PolicyDocument } from "./policy-document";
-import { fetchPolicy, policySource, PolicyOffline } from "./policy-source";
+import { PolicySignatureError, verifyPolicySignature, type SignedPolicy } from "./policy-signature";
+import { downloadPolicy, policySource, PolicyOffline } from "./policy-source";
 import type { StartCommandOptions } from "./types";
 
 type Snapshot = { document: PolicyDocument; digest: string; checked: number; deadline: number; offline: boolean };
@@ -51,7 +52,9 @@ async function database(options: StartCommandOptions, readOnly: boolean, local =
     db.exec("PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF;");
     if (!readOnly && !local) db.exec(`CREATE TABLE IF NOT EXISTS policy(
       id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, digest TEXT NOT NULL,
-      body TEXT, checked INTEGER NOT NULL)`);
+      body TEXT, checked INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS policy_signature(
+        id INTEGER PRIMARY KEY CHECK(id=1), commit_sha TEXT NOT NULL, signature TEXT NOT NULL, checked INTEGER NOT NULL)`);
     return db;
   } catch (error) { db.close(); throw error; }
 }
@@ -143,10 +146,22 @@ export async function readSnapshot(options: StartCommandOptions): Promise<Snapsh
     db.exec("BEGIN");
     const row = db.prepare("SELECT * FROM policy WHERE id=1").get();
     if (typeof row?.body !== "string" || hash(row.body) !== row.digest) throw new Error();
+    const source = policySource(options.sharedPolicy!);
+    if (source.requireSignature) {
+      // An older writer can update the policy table without knowing about
+      // signatures. Never borrow its check time to renew an earlier proof.
+      const proof = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='policy_signature'").get()
+        ? db.prepare("SELECT commit_sha, signature FROM policy_signature WHERE id=1 AND checked=?").get(row.checked) : undefined;
+      if (typeof proof?.commit_sha !== "string" || !/^[a-f0-9]{40}$/.test(proof.commit_sha)) {
+        throw new PolicySignatureError("POLICY_SIGNATURE_MISSING");
+      }
+      verifyPolicySignature(source, row.body, proof.signature);
+    }
     const doc = await parsePolicy(row.body);
     if (doc.revision !== row.revision) throw new Error();
     return snapshot(options, protectNames(doc, history(db)), row.digest, Number(row.checked), true);
-  } catch {
+  } catch (error) {
+    if (error instanceof PolicySignatureError) throw error;
     throw new Error("No usable cached shared policy. Run miopa update-policy.");
   } finally { db.close(); }
 }
@@ -167,7 +182,10 @@ function retainRevision(db: DatabaseSync, active: Snapshot) {
     WHERE policy.revision < excluded.revision OR
       (policy.revision = excluded.revision AND policy.digest <> excluded.digest)`)
     .run(active.document.revision, active.digest, active.checked);
-  if (result.changes) writeReservations(db, declared(active.document));
+  if (result.changes) {
+    db.exec("DELETE FROM policy_signature");
+    writeReservations(db, declared(active.document));
+  }
   db.exec("COMMIT");
 }
 
@@ -178,12 +196,15 @@ function dataVersion(db: DatabaseSync) {
 // Compare the same connection's data_version before and after the download.
 // A late response must neither erase a newer revision nor revive revoked
 // access. Hold a write lock only during the comparison and local write.
-function persist(db: DatabaseSync, before: ReturnType<typeof dataVersion>, candidate?: { state: Snapshot; body: string | null }) {
+function persist(db: DatabaseSync, before: ReturnType<typeof dataVersion>, candidate?: { state: Snapshot; body: string | null; proof?: SignedPolicy }) {
   db.exec("BEGIN IMMEDIATE");
   try {
     if (before !== dataVersion(db)) return "retry";
+    // Unsigned updates, rejected changes and staged unreserve operations
+    // must never inherit a previous commit's signature or offline grant.
+    db.exec("DELETE FROM policy_signature");
     if (candidate) {
-      const { state, body } = candidate;
+      const { state, body, proof } = candidate;
       const pending = body === null ? history(db) : undefined;
       const result = db.prepare(`INSERT INTO policy VALUES(1, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, digest=excluded.digest,
@@ -192,6 +213,7 @@ function persist(db: DatabaseSync, before: ReturnType<typeof dataVersion>, candi
           (excluded.revision = policy.revision AND excluded.digest = policy.digest)`)
         .run(state.document.revision, state.digest, body, state.checked);
       if (result.changes) {
+        if (body && proof) db.prepare("INSERT INTO policy_signature VALUES(1, ?, ?, ?)").run(proof.commit, proof.signature, state.checked);
         writeReservations(db, pending ?? declared(state.document));
         db.exec("COMMIT");
         return "accepted";
@@ -227,10 +249,11 @@ export async function updatePolicy(options: StartCommandOptions, allowOffline = 
     for (let attempt = 0; attempt < 2; attempt++) {
       const before = dataVersion(db);
       let body: string;
+      let proof: SignedPolicy | undefined;
       let state: Snapshot;
       let releasing = false;
       try {
-        body = await fetchPolicy(source);
+        ({ body, proof } = await downloadPolicy(source));
         const doc = await parsePolicy(body);
         const prior = history(db);
         state = snapshot(options, protectNames(doc, prior), hash(body), Date.now(), false);
@@ -247,10 +270,10 @@ export async function updatePolicy(options: StartCommandOptions, allowOffline = 
       }
       // Keep the revision floor, but withhold offline use and preserve the
       // old reservations until the new routing table has been prepared.
-      const outcome = persist(db, before, { state, body: releasing ? null : body });
+      const outcome = persist(db, before, { state, body: releasing ? null : body, proof });
       if (outcome === "accepted") {
         await prepare?.(state);
-        if (releasing && persist(db, before, { state, body }) !== "accepted") {
+        if (releasing && persist(db, before, { state, body, proof }) !== "accepted") {
           throw new Error("Shared policy changed during activation. Retry the operation.");
         }
         return state;

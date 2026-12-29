@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import semver from "semver";
 import { protectedVersion, releasePolicies, retainedVersions, type ReleasePolicy } from "./github-release-policy";
 import type { EffectiveOptions } from "./policy-document";
+import { savedProof } from "./release-access";
 import { releaseCacheFile, sourceKey } from "./release-cache";
 
 async function fileSize(file: string) {
@@ -75,10 +76,14 @@ export async function inventory(db: DatabaseSync | undefined, options: Effective
   const walBytes = db ? await fileSize(file + "-wal") ?? 0 : 0;
   const shmBytes = db ? await fileSize(file + "-shm") ?? 0 : 0;
   if (db) {
+    const strict = new Set([...rules.values()].filter(rule => rule.requireAttestation).map(sourceKey));
     // A digest without content is history, never a cleanup candidate.
     const rows = db.prepare(`WITH entries AS (
       SELECT source, version FROM archives WHERE bytes IS NOT NULL UNION SELECT source, version FROM metadata
     ) SELECT source, version, length(a.bytes) AS body, length(m.bytes) AS meta,
+      a.digest AS pin, m.digest AS descriptor, m.archiveDigest, m.derived,
+      EXISTS(SELECT 1 FROM metadata_mismatches x WHERE x.source=m.source AND x.version=m.version
+        AND x.archiveDigest=m.archiveDigest AND x.digest=m.digest) AS disproved,
       c.checked, c.expires, c.suspended FROM entries
       LEFT JOIN archives a USING(source, version) LEFT JOIN metadata m USING(source, version)
       LEFT JOIN release_checks c USING(source, version) ORDER BY source, version`);
@@ -87,8 +92,17 @@ export async function inventory(db: DatabaseSync | undefined, options: Effective
       const { source, version } = row;
       if (typeof source !== "string" || typeof version !== "string" || semver.valid(version) !== version) throw new Error();
       const items = grouped.get(source) ?? [];
+      let restricted = row.suspended !== 0;
+      if (!restricted && strict.has(source)) {
+        // A legacy grant cannot protect the newest slot at the expense of an
+        // attested body. Verify the recorded binding here. Payload corruption
+        // is checked separately so repair can still restore a damaged file.
+        const proof = savedProof(db, source, version);
+        restricted = !proof || proof.archive.digest !== row.pin || row.archiveDigest !== row.pin ||
+          row.derived !== 0 || proof.metadata.digest !== row.descriptor || row.disproved !== 0;
+      }
       items.push({ version, archiveBytes: row.body as number | null, metadataBytes: row.meta as number | null,
-        checkedAt: timestamp(row.checked), graceUntil: timestamp(row.expires), restricted: row.suspended !== 0, suspended: false });
+        checkedAt: timestamp(row.checked), graceUntil: timestamp(row.expires), restricted, suspended: false });
       grouped.set(source, items);
     }
     for (const [key, entries] of grouped) {

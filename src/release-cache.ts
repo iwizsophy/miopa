@@ -27,7 +27,7 @@ export function sourceKey(rule: Pick<ReleasePolicy, "name" | "repository" | "ass
 }
 
 function retentionPolicy(rule: ReleasePolicy): string {
-  return JSON.stringify([rule.versionRange, rule.keepLatest, rule.keepVersions, rule.onDemand, [...(rule.suspended ?? [])].sort()]);
+  return JSON.stringify([rule.versionRange, rule.keepLatest, rule.keepVersions, rule.onDemand, [...(rule.suspended ?? [])].sort(), rule.requireAttestation]);
 }
 
 export function sha256(bytes: Buffer): string {
@@ -142,18 +142,22 @@ export class ReleaseCache {
 
   clearMetadataStaging(): void { this.db.exec("DELETE FROM pending_metadata"); }
 
+  private pinMetadata(key: string) {
+    const conflict = this.db.prepare(`SELECT 1 FROM pending_metadata m JOIN archives a USING (source, version)
+      WHERE m.source = ? AND m.archiveDigest <> a.digest LIMIT 1`).get(key);
+    if (conflict) throw new Error("Published archive changed during metadata retrieval.");
+    this.db.prepare(`INSERT OR IGNORE INTO archives
+      SELECT source, version, archiveDigest, NULL FROM pending_metadata WHERE source = ?`).run(key);
+  }
+
   // A refresh stages all versions without holding a writer lock across
   // network calls. Only a complete package may replace the old metadata.
   commitMetadata(key: string, replace: boolean, guard?: () => void): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       guard?.();
-      const conflict = this.db.prepare(`SELECT 1 FROM pending_metadata m JOIN archives a USING (source, version)
-        WHERE m.source = ? AND m.archiveDigest <> a.digest LIMIT 1`).get(key);
-      if (conflict) throw new Error("Published archive changed during metadata retrieval.");
+      this.pinMetadata(key);
       if (replace) this.db.prepare("DELETE FROM metadata WHERE source = ?").run(key);
-      this.db.prepare(`INSERT OR IGNORE INTO archives
-        SELECT source, version, archiveDigest, NULL FROM pending_metadata WHERE source = ?`).run(key);
       this.db.prepare("INSERT OR REPLACE INTO metadata SELECT * FROM pending_metadata WHERE source = ?").run(key);
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
@@ -229,6 +233,9 @@ export class ReleaseCache {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       options?.guard?.();
+      // A strict on-demand startup stages metadata without importing bodies.
+      // Bind digest history in the same transaction, just as commitMetadata does.
+      if (rule.requireAttestation && rule.onDemand) this.pinMetadata(key);
       const active = this.db.prepare("SELECT policy FROM retention WHERE source = ?").get(key);
       const current = !active || active.policy === retentionPolicy(rule);
       const existing = this.entries(key);

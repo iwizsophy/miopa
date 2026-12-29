@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as attestation from "../src/release-attestation";
 import { parsePolicy } from "../src/policy-document";
 import { runPolicyReview } from "../src/policy-review";
 
@@ -29,6 +30,7 @@ function github(assets: object[] = [archive, sidecar], body = bytes, releases: o
   older?: readonly object[]) {
   request.mockImplementation(async input => {
     const url = new URL(String(input));
+    if (url.pathname === "/repos/team/repo/commits/tags/v1.2.0") return new Response("a".repeat(40));
     if (url.pathname === root) return Response.json(releases);
     if (url.pathname === root + "/2/assets") return Response.json(assets);
     if (older && url.pathname === root + "/1/assets") return Response.json(older);
@@ -54,18 +56,33 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   await rm(cwd, { recursive: true, force: true });
   for (const [input, init] of request.mock.calls) {
     const url = new URL(String(input));
     expect(url.origin).toBe("https://api.github.com");
-    expect([root, root + "/1/assets", root + "/2/assets", root + "/assets/12"]).toContain(url.pathname);
+    expect(["/repos/team/repo/commits/tags/v1.2.0", root, root + "/1/assets", root + "/2/assets", root + "/assets/12"]).toContain(url.pathname);
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + token);
   }
 });
 
 describe("miopa policy add github", () => {
+  it("emits a required attestation only after verifying the immutable release", async () => {
+    const strict = [...args, "--require-attestation"];
+    await reject(strict);
+    github(undefined, bytes, [{ ...tag, immutable: true }]);
+    const verify = vi.spyOn(attestation, "verifyReleaseStatement").mockResolvedValue({
+      repository: rule.repository, id: "2", tag: tag.tag_name, commit: "a".repeat(40),
+      files: new Map([archive, sidecar].map(file => [file.name, file.digest]))
+    });
+    const result = await runPolicyReview(strict, cwd);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.lines[0]).githubReleases[name]).toEqual({ ...rule, requireAttestation: true });
+    expect(verify).toHaveBeenCalledOnce();
+  });
+
   it("builds a first revision from only the newest eligible stable release and its verified sidecar", async () => {
     github(undefined, bytes, [
       { ...tag, id: 3, tag_name: "v2.0.0" }, { ...tag, id: 4, tag_name: "v1.5.0", draft: true },

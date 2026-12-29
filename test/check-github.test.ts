@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { gunzipSync } from "node:zlib";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -127,6 +128,16 @@ describe("GitHub preflight", () => {
     for (const bad of ["sha256-wrong", "sha512-wrong", "md5-wrong"]) {
       expect((await online.inspect(policy, version, bad)).status).toBe("BLOCK");
     }
+  });
+
+  it("defers a pnpm tar hash until the GitHub archive is available", async () => {
+    const hash = createHash("sha512").update(bytes).digest("base64url");
+    const tar = "sha512-" + createHash("sha512").update(gunzipSync(bytes)).digest("base64");
+    listing();
+    expect((await online.inspect(policy, version, { tar }, hash)).status).toBe("REMOTE");
+    await seed();
+    expect((await offline.inspect(policy, version, { tar }, hash)).status).toBe("PASS");
+    expect((await offline.inspect(policy, version, { tar: sri("sha512") }, hash)).status).toBe("BLOCK");
   });
 
   it("checks local bytes against the manifest, immutable digest, URL hash and strongest lock digest", async () => {
@@ -577,9 +588,9 @@ describe("GitHub archive verification", () => {
   });
 });
 
-it("accepts supported SRI algorithms and alternatives, excluding unknown digests", () => {
+it("accepts supported SRI algorithms and alternatives, excluding unknown digests", async () => {
   for (const algorithm of ["sha1", "sha256", "sha384", "sha512"]) {
-    expect(matchesLockIntegrity(bytes, algorithm + "-wrong " + sri(algorithm) + "?foo")).toBe(true);
+    expect(await matchesLockIntegrity(bytes, algorithm + "-wrong " + sri(algorithm) + "?foo")).toBe(true);
   }
-  expect(matchesLockIntegrity(bytes, "md5-wrong")).toBe(false);
+  expect(await matchesLockIntegrity(bytes, "md5-wrong")).toBe(false);
 });

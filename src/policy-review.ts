@@ -4,6 +4,7 @@ import { compareSharedPolicy } from "./diff-policy";
 import { inspectionArgs, inspectionError } from "./inspection";
 import { parsePolicy, policyReadOptions } from "./policy-document";
 import { addGitHubPackage } from "./policy-add";
+import { policySignatureCommand } from "./policy-sign";
 import { retirePackage } from "./policy-retire";
 import { policyImpact } from "./policy-impact";
 import { impactLine, projectImpacts, projectLines } from "./policy-projects";
@@ -13,6 +14,7 @@ export const policyDiffUsage = "miopa policy diff --base <ref> [--file <path>] [
 
 export async function runPolicyReview(args: string[], cwd: string) {
   const [command, ...rest] = args;
+  if (command === "sign" || command === "verify") return policySignatureCommand(command, rest, cwd);
   if (command === "add") return addGitHubPackage(rest, cwd);
   if (command === "retire") return retirePackage(rest, cwd);
   let error = policyValidateUsage + " or " + policyDiffUsage;

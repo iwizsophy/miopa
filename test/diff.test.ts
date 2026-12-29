@@ -71,6 +71,64 @@ describe("miopa diff", () => {
     expect(git.openComparison).toHaveBeenLastCalledWith(cwd, "HEAD");
   });
 
+  it("shows adding or removing a pnpm boot use even when the same package is in the project", async () => {
+    const record = (group: string, integrity: string) => JSON.stringify({ lockfileVersion: "9.0",
+      importers: { ".": { [group]: { pkg: { specifier: "1", version } } } },
+      packages: { ["pkg@" + version]: { resolution: { integrity } } } });
+    const app = record("dependencies", "old-SECRET");
+    const paired = (digest: string) => "---\n" + record("configDependencies", digest) + "\n---\n" + app;
+    const file = "pnpm-lock.yaml";
+    previous[file] = app;
+    current[file] = paired("old-SECRET");
+    const both = [{ version, direct: true, pnpmBoot: true }, { version, direct: true }];
+    expect((await json(0)).changes).toMatchObject([{ name: "pkg", change: "UPDATED", after: both }]);
+    expect((await runDiff([], cwd)).lines[0]).toContain("1.0.0 (direct, pnpm boot)");
+    previous[file] = current[file];
+    expect((await json(0)).changes).toEqual([]);
+    current[file] = app;
+    expect((await json(0)).changes).toMatchObject([{ name: "pkg", change: "UPDATED", before: both }]);
+    current[file] = paired("new-SECRET");
+    expect((await json(1)).reviews).toMatchObject([{ code: "INTEGRITY", subject: "pkg@" + version }]);
+  });
+
+  it("reviews a changed hash or target without comparing an added boot .tgz with a project tar", async () => {
+    const doc = (group: string, integrity: string, integrityTarget: string) => JSON.stringify({
+      lockfileVersion: "9.0", settings: { integrityTarget }, importers: { ".": { [group]: { pkg: version } } },
+      packages: { ["pkg@" + version]: { resolution: { integrity } } }
+    });
+    const file = "pnpm-lock.yaml";
+    const boot = "---\n" + doc("configDependencies", "gzip-SECRET", "resource") + "\n---\n";
+    const app = doc("dependencies", "tar-SECRET", "tar");
+    previous[file] = app;
+    current[file] = boot + app;
+    expect((await json(0)).changes).toMatchObject([{ name: "pkg", change: "UPDATED" }]);
+    previous[file] = boot + app;
+    current[file] = app;
+    expect((await json(0)).reviews).toEqual([]);
+    current[file] = boot + doc("dependencies", "other-SECRET", "tar");
+    expect((await json(1)).reviews).toMatchObject([{ code: "INTEGRITY" }]);
+    current[file] = boot + doc("dependencies", "tar-SECRET", "resource");
+    expect((await json(1)).reviews).toMatchObject([{ code: "INTEGRITY" }]);
+  });
+
+  it.each(["2.0.0", "3.0.0"])("reviews pnpm alias, source and script changes when boot upgrades to %s", async targetVersion => {
+    const doc = (group: string, target: string, registry: string, v: string) => JSON.stringify({
+      lockfileVersion: "9.0",
+      importers: { ".": { [group]: { tool: { version: target + "@" + version }, lib: { version: v } } } },
+      packages: { [target + "@" + version]: {}, ["lib@" + v]: { resolution: { registry }, requiresBuild: v !== version } }
+    });
+    const file = "pnpm-lock.yaml";
+    const other = "https://other.example.test/";
+    const app = doc("dependencies", "second", other, "3.0.0");
+    previous[file] = "---\n" + doc("configDependencies", "first", npm, "1.0.0") + "\n---\n" + app;
+    current[file] = "---\n" + doc("configDependencies", "second", other, targetVersion) + "\n---\n" + app;
+    expect((await json(1)).reviews).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "ALIAS_TARGET", subject: "tool -> second" }),
+      expect.objectContaining({ code: "SOURCE", subject: "lib" }),
+      expect.objectContaining({ code: "INSTALL_SCRIPT", subject: "lib" })
+    ]));
+  });
+
   it("reviews changed or removed same-version integrity, new scripts and changed sources without leaking URLs", async () => {
     save(lock({ [pkg]: locked("pkg", version), "node_modules/lib": locked("lib", version),
       "node_modules/core": locked("core", version) }), lock({

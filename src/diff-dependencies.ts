@@ -9,7 +9,7 @@ import { registryTarballMarker } from "./package-sources";
 
 export type Review = { code: string; subject: string; reason: string };
 type Change = "ADDED" | "REMOVED" | "UPDATED";
-type VersionInfo = Pick<LockedPackage, "version" | "direct" | "kind" | "hasInstallScript">;
+type VersionInfo = Pick<LockedPackage, "version" | "direct" | "kind" | "hasInstallScript" | "pnpmBoot">;
 type PackageChange = { change: Change; name: string; alias?: string; before: VersionInfo[]; after: VersionInfo[] };
 
 function index(rows: LockedPackage[], keyOf = (row: LockedPackage) => row.name + "\n" + (row.alias ?? "")) {
@@ -47,9 +47,10 @@ function source(row: LockedPackage, exact: boolean) {
 
 function versions(rows: LockedPackage[]): VersionInfo[] {
   const result = new Map<string, VersionInfo>();
-  for (const { version, kind, direct, hasInstallScript } of rows) {
-    const key = kind + "\n" + version;
-    const entry = result.get(key) ?? { version, kind, direct, hasInstallScript };
+  for (const { version, kind, direct, hasInstallScript, pnpmBoot } of rows) {
+    // Adding a tool that was already an application dependency is still a change.
+    const key = kind + "\n" + version + (pnpmBoot ? "\nboot" : "");
+    const entry = result.get(key) ?? { version, kind, direct, hasInstallScript, ...(pnpmBoot && { pnpmBoot }) };
     entry.direct ||= direct;
     entry.hasInstallScript ||= hasInstallScript;
     result.set(key, entry);
@@ -59,13 +60,34 @@ function versions(rows: LockedPackage[]): VersionInfo[] {
 }
 
 function integrity(row: LockedPackage) {
-  return row.integrity?.trim().split(/\s+/).sort().join(" ");
+  const claim = row.integrity;
+  if (!claim) return;
+  const value = typeof claim === "string" ? claim : claim.tar;
+  return (typeof claim === "string" ? "resource:" : "tar:") + value.trim().split(/\s+/).sort().join(" ");
+}
+
+// Adding a boot use of an existing project package may introduce a second
+// hash target. Only compare sets for the same target across inventories.
+// At a retained installation path a change of target still needs review.
+function hashesChanged(before: LockedPackage[], after: LockedPackage[]) {
+  if (!before.length) return false;
+  for (const tar of [false, true]) {
+    const sameTarget = (row: LockedPackage) => (typeof row.integrity === "object") === tar;
+    const old = before.filter(sameTarget);
+    const current = after.filter(sameTarget);
+    if (old.length && current.length && !isDeepStrictEqual(new Set(old.map(integrity)), new Set(current.map(integrity)))) return true;
+  }
+  return false;
+}
+
+function bindingKey(row: LockedPackage) {
+  return (row.pnpmBoot ? "boot:" : "") + (row.alias ?? row.name);
 }
 
 function bindingTargets(rows: LockedPackage[]) {
   const targets = new Map<string, Set<string>>();
   for (const row of rows) {
-    const key = row.alias ?? row.name;
+    const key = bindingKey(row);
     const names = targets.get(key) ?? new Set<string>();
     names.add(row.name);
     targets.set(key, names);
@@ -85,16 +107,21 @@ export function comparePackages(previous: LockedPackage[], current: LockedPackag
     const { name, alias } = newRows[0] ?? oldRows[0];
     const subject = alias ? alias + " -> " + name : name;
     const start = reviews.length;
-    const targets = oldTargets.get(alias ?? name);
-    const redirected = newRows.some(row => installed.get(row.location)?.some(prev => prev.name !== name));
-    if (redirected || (newRows.length && targets && !targets.has(name))) {
+    const redirected = newRows.some(row => {
+      const targets = oldTargets.get(bindingKey(row));
+      return (targets && !targets.has(name)) || installed.get(row.location)?.some(prev => prev.name !== name);
+    });
+    if (redirected) {
       reviews.push({ code: "ALIAS_TARGET", subject, reason: "The installed name now resolves to another package." });
     }
-    const oldSources = new Set(oldRows.map(row => source(row, false)));
+    // A source or alias already in use by the project can still be new to a
+    // boot dependency, and vice versa. Compare like inventories on upgrades.
+    const oldSources = new Set(oldRows.map(row => bindingKey(row) + "\n" + source(row, false)));
     const byLocation = index(oldRows, row => row.location);
     const byVersion = index(oldRows, row => row.version ?? "");
     const newVersions = index(newRows, row => row.version ?? "");
-    const replaced = oldRows.filter(row => !newVersions.has(row.version ?? ""));
+    const replaced = oldRows.filter(row =>
+      !newVersions.get(row.version ?? "")?.some(current => current.pnpmBoot === row.pnpmBoot));
     let reassigned = false;
     let newSource = false;
     let newScript = false;
@@ -103,8 +130,7 @@ export function comparePackages(previous: LockedPackage[], current: LockedPackag
       const newGroup = newVersions.get(version)!;
       // Match the same installation path first. A swap between two nested
       // copies can preserve the overall sets of versions, sources and SRI.
-      let changedHash = oldGroup.length > 0 &&
-        !isDeepStrictEqual(new Set(oldGroup.map(integrity)), new Set(newGroup.map(integrity)));
+      let changedHash = hashesChanged(oldGroup, newGroup);
       for (const row of newGroup) {
         const existing = byLocation.get(row.location);
         const samePath = existing?.filter(prev => prev.version === row.version);
@@ -116,14 +142,20 @@ export function comparePackages(previous: LockedPackage[], current: LockedPackag
         if (comparable.length) {
           const exact = source(row, true);
           newSource ||= !comparable.some(prev => source(prev, true) === exact);
-          changedHash ||= !comparable.some(prev => integrity(prev) === integrity(row));
-        } else if (!existing) {
-          newSource ||= oldRows.length ? !oldSources.has(source(row, false)) : row.kind === "external";
+          if (samePath?.length) changedHash ||= !samePath.some(prev => integrity(prev) === integrity(row));
+        }
+        // The other document can already have the version we upgraded to.
+        // Its hash still matters, but it does not establish a prior use here.
+        const sameUse = oldGroup.some(prev => prev.pnpmBoot === row.pnpmBoot);
+        if (!existing && !sameUse) {
+          newSource ||= oldTargets.get(bindingKey(row))?.has(name)
+            ? !oldSources.has(bindingKey(row) + "\n" + source(row, false)) : row.kind === "external";
         }
         // npm retains the installation path on upgrade. pnpm keys include the
         // version, so use replaced versions when no matching record remains.
-        const baseline = existing ?? (oldGroup.length ? oldGroup : replaced);
-        newScript ||= row.hasInstallScript && !baseline.some(prev => prev.hasInstallScript);
+        const baseline = existing ?? (sameUse ? oldGroup : replaced);
+        newScript ||= row.hasInstallScript &&
+          !baseline.some(prev => prev.pnpmBoot === row.pnpmBoot && prev.hasInstallScript);
       }
       if (changedHash) {
         reviews.push({ code: "INTEGRITY", subject: subject + (version ? "@" + version : ""),

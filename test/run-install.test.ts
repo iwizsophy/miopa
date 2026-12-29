@@ -3,10 +3,14 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { gunzipSync } from "node:zlib";
 import { create } from "tar";
+import { stringify } from "yaml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as manager from "../src/doctor-client";
 import * as installer from "../src/install-client";
+import { distribution } from "./distribution-fixture";
+import { runCheck } from "../src/check";
 import { runInstall } from "../src/run-install";
 
 const npm = ["--", "npm", "ci"];
@@ -71,7 +75,10 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
     await (await listen(port)).close();
   });
 
-  it.each([["npm", npm], ["pnpm", pnpm]] as const)("installs with real %s, then stops before a cached install after revocation", async (client, args) => {
+  it.each([
+    ["npm", npm], ["pnpm", pnpm], ["pnpm with boot lock", pnpm],
+    ["pnpm with config dependency", pnpm], ["pnpm with tar hashes", pnpm]
+  ] as const)("installs with real %s, then stops before a cached install after revocation", async (client, args) => {
     const pkg = path.join(root, "package");
     await mkdir(pkg);
     await file(pkg, "package.json", { name, version });
@@ -91,35 +98,117 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
       if (url === registry + archive) return new Response(bytes);
       throw new Error("Unexpected network access");
     });
-    const manifest = { name: "app", version, private: true, dependencies: { [name]: version } };
+    const tar = client === "pnpm with tar hashes";
+    const hasConfigDependency = client === "pnpm with config dependency" || tar;
+    const tool = client === "pnpm with boot lock"
+      ? JSON.parse(await readFile(path.resolve("package-lock.json"), "utf8")).packages["node_modules/pnpm"] : undefined;
+    const pm: string | undefined = tool?.version;
+    const manifest = { name: "app", version, private: true, dependencies: { [name]: version },
+      ...(pm && { packageManager: "pnpm@" + pm }) };
     await file(project, "package.json", manifest);
-    await allow({ [name]: { generated: [{ kind: "pin", value: version, integrity }] } });
+    const appGrant = { [name]: { generated: [{ kind: "pin", value: version, integrity }] } };
+    await allow({ ...appGrant, ...(pm && { pnpm: { generated: [{ kind: "pin", value: pm }] } }) });
     const filename = path.join(project, client === "npm" ? "package-lock.json" : "pnpm-lock.yaml");
     if (client === "npm") {
       await lock({ "": manifest, ["node_modules/" + name]: { version, resolved: gate + archive, integrity } });
     } else {
-      await file(project, "pnpm-lock.yaml", [
-        "lockfileVersion: '9.0'", "settings:", "  autoInstallPeers: true", "  excludeLinksFromLockfile: false",
-        "importers:", "  .:", "    dependencies:", "      " + name + ":", "        specifier: " + version,
-        "        version: " + version, "packages:", "  " + name + "@" + version + ":", "    resolution: {integrity: " + integrity + "}",
-        "snapshots:", "  " + name + "@" + version + ": {}", ""
-      ].join("\n"));
+      const settings = tar ? { integrityTarget: "tar" } : {};
+      if (hasConfigDependency) await file(project, "pnpm-workspace.yaml", stringify({
+        configDependencies: { [name]: version }, ...(tar && { lockfile: settings })
+      }));
+      const toolName = pm ? "pnpm" : name;
+      const toolVersion = pm ?? version;
+      const toolKey = toolName + "@" + toolVersion;
+      const boot = pm || hasConfigDependency ? "---\n" + stringify({
+        lockfileVersion: "9.0",
+        importers: { ".": {
+          [pm ? "packageManagerDependencies" : "configDependencies"]: {
+            [toolName]: { specifier: toolVersion, version: toolVersion }
+          }
+        } },
+        packages: { [toolKey]: { resolution: { integrity: tool?.integrity ?? integrity } } },
+        snapshots: { [toolKey]: {} }
+      }) + "---\n" : "";
+      await file(project, "pnpm-lock.yaml", boot + stringify({
+        lockfileVersion: "9.0", settings: { autoInstallPeers: true, excludeLinksFromLockfile: false, ...settings },
+        importers: { ".": { dependencies: { [name]: { specifier: version, version } } } },
+        packages: { [name + "@" + version]: { resolution: {
+          integrity: tar ? "sha512-" + createHash("sha512").update(gunzipSync(bytes)).digest("base64") : integrity
+        } } },
+        snapshots: { [name + "@" + version]: {} }
+      }));
     }
     const original = await readFile(filename);
     const invoke = () => run(...args, "--ignore-scripts");
     expect(await invoke(), output()).toBe(0);
     expect(hits).toContain(registry + archive);
     expect(JSON.parse(await readFile(path.join(project, "node_modules", name, "package.json"), "utf8"))).toMatchObject({ name, version });
+    if (hasConfigDependency) {
+      const configFile = path.join(project, "node_modules/.pnpm-config", name, "package.json");
+      expect(JSON.parse(await readFile(configFile, "utf8"))).toMatchObject({ name, version });
+    }
     expect(await readFile(filename)).toEqual(original);
     expect(await readFile(path.join(project, ".npmrc"), "utf8")).toBe("registry=" + gate + "\n");
     await rm(path.join(project, "node_modules"), { recursive: true, force: true });
-    await allow();
+    // For a pinned package manager revoke only pnpm. The app still has its exact grant.
+    await allow(pm ? appGrant : {});
     const start = vi.spyOn(installer, "install");
     expect(await invoke()).toBe(1);
     expect(start).not.toHaveBeenCalled();
     expect(output()).toContain("ALLOWLIST_MISS");
     expect(output()).not.toContain("secret-");
   });
+
+  it.each([["npm", npm], ["pnpm", pnpm]] as const)(
+    "matches the preview and stops before real %s starts with warm caches and rejected evidence", async (client, args) => {
+      const { state, source, strict, integrity, paths, other, api } = await distribution(root, name);
+      const manifest = { name: "app", version, private: true, dependencies: { [name]: version } };
+      await file(project, "package.json", manifest);
+      const archive = name + "/-/" + name + "-" + version + ".tgz";
+      if (client === "npm") {
+        await lock({ "": manifest, ["node_modules/" + name]: { version, resolved: gate + archive, integrity } });
+      } else {
+        await rm(path.join(project, "package-lock.json"));
+        await file(project, "pnpm-lock.yaml", [
+          "lockfileVersion: '9.0'", "settings:", "  autoInstallPeers: true", "  excludeLinksFromLockfile: false",
+          "importers:", "  .:", "    dependencies:", "      " + name + ":", "        specifier: " + version,
+          "        version: " + version, "packages:", "  " + name + "@" + version + ":", "    resolution: {integrity: " + integrity + "}",
+          "snapshots:", "  " + name + "@" + version + ": {}", ""
+        ].join("\n"));
+      }
+      const preview = async () => {
+        await config({ sharedPolicy: source });
+        const report = await runCheck(["--server-dir", server, "--preview-verification", "--manager", client, "--json"], project);
+        await config({ sharedPolicy: strict });
+        return JSON.parse(report.lines[0]);
+      };
+      const invoke = () => run(...args, "--ignore-scripts");
+      const ok = await preview();
+      expect(ok).toMatchObject({ exitCode: 0, verification: { signature: "VERIFIED" },
+        packages: [{ name, version, source: "github", status: "REMOTE" }] });
+      expect(paths).not.toContain(api + "/assets/11");
+      expect(await invoke(), output()).toBe(ok.exitCode);
+      expect(paths).toContain(api + "/assets/11");
+      const installed = path.join(project, "node_modules", name, "package.json");
+      expect(JSON.parse(await readFile(installed, "utf8"))).toMatchObject({ name, version });
+      const install = vi.spyOn(installer, "install");
+      paths.length = 0;
+      state.commit = "f".repeat(40);
+      const bad = await preview();
+      expect(bad).toMatchObject({ exitCode: 1, packages: [{ currentStatus: "PASS", status: "BLOCK", reasonCode: "GITHUB_ATTESTATION_INVALID" }] });
+      expect(await invoke()).toBe(bad.exitCode);
+      expect(output()).toContain("GITHUB_ATTESTATION_INVALID");
+      state.signature = "invalid";
+      const denied = await preview();
+      expect(denied).toMatchObject({ exitCode: 1, packages: [{ reasonCode: "POLICY_SIGNATURE_INVALID" }] });
+      expect(await invoke()).toBe(denied.exitCode);
+      expect(output()).toContain("POLICY_SIGNATURE_INVALID");
+      expect(install).not.toHaveBeenCalled();
+      expect(paths).not.toContain(api + "/assets/11");
+      expect(other).toEqual([]);
+      expect(output()).not.toContain("secret-");
+      expect(JSON.parse(await readFile(installed, "utf8"))).toMatchObject({ name, version });
+    });
 
   it("passes through a real npm script exit and removes server credentials from the child", async () => {
     await file(project, "package.json", { name: "app", scripts: { postinstall: "node probe.cjs" } });
@@ -279,13 +368,16 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
       client.manager = "pnpm";
       await file(project, "pnpm-lock.yaml", { lockfileVersion: "9.0", importers: { ".": {} } });
       for (const settings of [{ gitBranchLockfile: true }, { "git-branch-lockfile": "true" }, { lockfile: "false" },
-        { useLockfile: false }, { "use-lockfile": "false" }]) {
+        { useLockfile: false }, { "use-lockfile": "false" }, { useLockfile: false, lockfile: { integrityTarget: "tar" } },
+        { lockfile: [] }, { lockfile: { format: "v13" } }]) {
         client.settings = settings;
         expect(await run(...pnpm), JSON.stringify(settings)).toBe(2);
       }
       expect(installer.install).not.toHaveBeenCalled();
-      client.settings = { gitBranchLockfile: "false", lockfile: true };
-      expect(await run(...pnpm), output()).toBe(0);
+      for (const lockfile of [true, { includeResolutionSettings: true }, { integrityTarget: "tar", format: null }, { format: "v9" }]) {
+        client.settings = { gitBranchLockfile: "false", lockfile };
+        expect(await run(...pnpm), output()).toBe(0);
+      }
     });
     it("guards against shrinkwrap substitution while verifying package age", async () => {
       await config({ mode: "through", upstreamRegistry: "https://registry.npmjs.org/", security: { releaseAge: { minimumDays: 1 } } });

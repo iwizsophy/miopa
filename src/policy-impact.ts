@@ -2,6 +2,7 @@ import { extname } from "node:path";
 import { readReviewFile } from "./diff-git";
 import { eligibleRelease, releasePolicies } from "./github-release-policy";
 import { invalidLockfile, parseInspectionLock, type LockedPackage, type LockEdge } from "./inspection-lock";
+import { archiveIntegrity } from "./lock-integrity";
 import { loadPackageSources, matchPackageSource } from "./package-sources";
 import type { PolicyDocument } from "./policy-document";
 import { sourceKey } from "./release-cache";
@@ -33,12 +34,17 @@ function evaluator(doc?: PolicyDocument) {
     const aliasSource = alias && matchPackageSource(sources, alias);
     if (aliasSource && String(aliasSource) !== String(source)) return "REVIEW alias source";
     const release = releases.get(name);
-    if (release) return eligibleRelease(release, version) ? "ALLOW GitHub" : "BLOCK GitHub version";
+    if (release) {
+      if (!eligibleRelease(release, version)) return "BLOCK GitHub version";
+      // Offline diffs can identify a new requirement but cannot establish
+      // whether the locked release actually has matching evidence.
+      return release.requireAttestation ? "REVIEW GitHub attestation" : "ALLOW GitHub";
+    }
     if (source === "local") return "ALLOW local";
     if (rules.enforced && !rules.match(name, version)) return "BLOCK allowlist";
 
     const pin = rules.pin(name, version);
-    const match = pin && comparePin(pin, integrity);
+    const match = pin && comparePin(pin, archiveIntegrity(integrity));
     if (match === "conflict") return "BLOCK integrity";
     const review: string[] = [];
     if (match === "unknown") review.push("integrity");

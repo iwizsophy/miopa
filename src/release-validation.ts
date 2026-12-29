@@ -1,6 +1,10 @@
 import { GitHubAccessError, GitHubIntegrityError, type GitHubReleases } from "./github-releases";
 import { MissingReleaseArchive, selectAsset, type ReleasePolicy, type ReleaseTag } from "./github-release-policy";
-import { sourceKey, type ReleaseCache } from "./release-cache";
+import { inspectArchive } from "./local-packages";
+import { AttestationError, type ReleaseProof } from "./release-attestation";
+import { attestedRelease, matchesProof } from "./release-evidence";
+import { compareMetadata, releaseFiles } from "./release-metadata";
+import { sha256, sourceKey, type ReleaseCache } from "./release-cache";
 
 // One pass belongs to one live catalog lookup. Never promote a cached read,
 // offline fallback, restart, or retention setting into a fresh authorization.
@@ -22,9 +26,9 @@ export class ReleaseValidation {
     }
   };
 
-  confirm(version: string): void {
+  confirm(version: string, proof?: ReleaseProof): void {
     this.assertCurrent();
-    this.cache.access.confirm(this.rule, this.key, version, this.checked, this.revision, this.credential!);
+    this.cache.access.confirm(this.rule, this.key, version, this.checked, this.revision, this.credential!, proof);
   }
 
   private restrict(remove: boolean, version?: string): void {
@@ -66,6 +70,37 @@ export class ReleaseValidation {
     this.expire(version ? [version] : managed);
   }
 
+  private async verifyManaged(client: GitHubReleases, tag: ReleaseTag, resident: boolean, refresh: boolean) {
+    const { version } = tag;
+    const files = releaseFiles(this.rule, version, await client.assets(this.rule.repository, tag));
+    if (this.cache.rememberedDigest(this.key, version) !== files.archive.digest ||
+        (files.metadata && this.cache.hasMismatch(this.key, version, files.archive.digest, files.metadata.digest))) {
+      throw new GitHubIntegrityError("Attested release conflicts with archive history.");
+    }
+    if (this.cache.missingArchive(this.key, version)?.assetId === files.archive.id) {
+      await client.confirmArchive(this.rule.repository, files.archive);
+    }
+    const evidence = await attestedRelease(client, this.rule, tag, files, this.cache, refresh);
+    this.assertCurrent();
+    if (resident && (evidence.update || !this.cache.access.proof(this.key, version))) {
+      // An upgrade can encounter a resident body previously checked without
+      // any published JSON. Do not grant access from the digest alone.
+      const bytes = this.cache.bytes(this.key, version);
+      if (bytes.length !== files.archive.size || sha256(bytes) !== files.archive.digest) {
+        throw new Error("Cached GitHub archive differs from the attested digest.");
+      }
+      const archive = await inspectArchive("GitHub Releases", bytes, "release");
+      this.assertCurrent();
+      try { compareMetadata(evidence.archive, archive); }
+      catch {
+        this.cache.rememberMismatch(this.key, version, files.archive.digest, evidence.proof.metadata.digest);
+        throw new GitHubIntegrityError("Attested metadata differs from the cached archive.");
+      }
+    }
+    if (evidence.update && (!refresh || !this.rule.onDemand)) this.cache.saveMetadata(this.key, version, evidence.update, this.assertCurrent);
+    this.confirm(version, evidence.proof);
+  }
+
   async list(client: GitHubReleases, mode: "start" | "request" | "refresh"): Promise<ReleaseTag[]> {
     this.cache.access.credential = this.credential = client.credential;
     let tags: ReleaseTag[];
@@ -101,6 +136,24 @@ export class ReleaseValidation {
       // An embedded list can omit assets. A positive contradiction, however,
       // must block offline use while the authoritative list is unavailable.
       if (matches?.some(asset => asset.digest && asset.digest !== previous)) this.restrict(false, version);
+      if (this.rule.requireAttestation) {
+        const previousProof = this.cache.access.proof(this.key, version);
+        if (!tag.immutable || (previousProof && (tag.id !== previousProof.releaseId || tag.tagName !== previousProof.tag))) {
+          problem = new AttestationError(tag.immutable ? "GITHUB_ATTESTATION_INVALID" : "GITHUB_ATTESTATION_MISSING");
+          this.failure(problem, version);
+          continue;
+        }
+        // A partial summary cannot renew a grant. Suspend a contradictory
+        // listing before any later network failure could allow offline use.
+        let complete = false;
+        if (previousProof && tag.assets) {
+          try { complete = !!matchesProof(previousProof, tag, releaseFiles(this.rule, version, tag.assets)); }
+          catch { /* Confirm partial or ambiguous summaries with the full list. */ }
+          if (!complete) this.restrict(false, version);
+        }
+        if (mode !== "request" || !complete || this.cache.access.due(this.rule, this.key, version)) pending.add(tag);
+        continue;
+      }
       if (mode === "request" && !this.cache.access.due(this.rule, this.key, version) && (!tag.assets || same)) continue;
 
       // A package can have hundreds of metadata-only versions. A fresh,
@@ -114,6 +167,11 @@ export class ReleaseValidation {
     for (const tag of pending) {
       const { version } = tag;
       try {
+        if (this.rule.requireAttestation) {
+          await this.verifyManaged(client, tag, resident.has(version), mode === "refresh");
+          pending.delete(tag);
+          continue;
+        }
         const asset = selectAsset(this.rule, version, await client.assets(this.rule.repository, tag));
         if (this.cache.rememberedDigest(this.key, version) !== asset.digest) {
           throw new GitHubIntegrityError("Published bytes changed for version " + version);

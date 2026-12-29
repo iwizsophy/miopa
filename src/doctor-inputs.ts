@@ -1,9 +1,10 @@
 import path from "node:path";
 import npa from "npm-package-arg";
-import { parse as parseYaml } from "yaml";
 import { object, parseObject, readOptional, requireObject, type ClientRegistries, type Manager, type Settings } from "./doctor-client";
+import { validatePnpmInventory } from "./inspection-lock";
 import { derivePackageNameFromPackagePath, extractPackageNameFromPnpmPackageKey } from "./lockfile";
 import { isRegistryPackageName } from "./package-name";
+import { pnpmDependencyGroups, pnpmDocuments, type PnpmDocument } from "./pnpm-lock";
 
 export type DependencyInput = {
   name: string;
@@ -128,10 +129,10 @@ function npmLockInputs(lock: Settings, from: string): DependencyInput[] {
   return result;
 }
 
-function pnpmLockInputs(lock: Settings, from: string): DependencyInput[] {
+function pnpmLockInputs({ lock, part }: PnpmDocument, from: string): DependencyInput[] {
   const result: DependencyInput[] = [];
-  function dependencies(record: Settings) {
-    for (const group of ["dependencies", "devDependencies", "optionalDependencies"]) {
+  function dependencies(record: Settings, bootImporter = false) {
+    for (const group of pnpmDependencyGroups(record, bootImporter)) {
       if (record[group] === undefined) continue;
       for (const [name, ref] of Object.entries(requireObject(record[group], from))) {
         const fields = typeof ref === "string" ? { version: ref } : requireObject(ref, from);
@@ -152,7 +153,7 @@ function pnpmLockInputs(lock: Settings, from: string): DependencyInput[] {
     }
   }
   const importers = lock.importers === undefined ? [lock] : Object.values(requireObject(lock.importers, from));
-  for (const importer of importers) dependencies(requireObject(importer, from));
+  for (const importer of importers) dependencies(requireObject(importer, from), part === "boot");
   for (const snapshot of Object.values(requireObject(lock.snapshots ?? {}, from))) dependencies(requireObject(snapshot, from));
   for (const [key, value] of Object.entries(requireObject(lock.packages ?? {}, from))) {
     const entry = requireObject(value, from);
@@ -187,15 +188,12 @@ export async function readDoctorLock(root: string, manager: Manager) {
       validateMappings(lock, ["packages", "dependencies"], file);
       return { file, content: text, inputs: npmLockInputs(lock, name) };
     }
-    let lock;
-    try { lock = parseYaml(text); }
-    catch { throw new Error(`Invalid YAML in ${file}.`); }
-    if (!lock || typeof lock !== "object" || Array.isArray(lock) || lock.lockfileVersion === undefined) {
-      throw new Error(`Invalid pnpm lockfile in ${file}.`);
-    }
-    if (!/^(?:5|6|9)(?:\.\d+)?$/.test(String(lock.lockfileVersion))) throw new Error(`Unsupported pnpm lockfile version in ${file}.`);
-    validateMappings(lock, ["packages", "importers", "snapshots", "dependencies", "devDependencies", "optionalDependencies"], file);
-    return { file, content: text, inputs: pnpmLockInputs(lock, name) };
+    const inputs = pnpmDocuments(text, file).flatMap(document => {
+      validateMappings(document.lock, ["packages", "importers", "snapshots", "dependencies", "devDependencies", "optionalDependencies"], file);
+      if (document.part !== "single") validatePnpmInventory(document);
+      return pnpmLockInputs(document, name);
+    });
+    return { file, content: text, inputs };
   }
   return { file: undefined, inputs: [] as DependencyInput[] };
 }

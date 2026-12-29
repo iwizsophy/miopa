@@ -749,6 +749,12 @@ describe.sequential("package manager compatibility e2e", () => {
       cwd: root, env: { ...env, NODE_PATH: path.join(project, "node_modules") }, timeout: 10000, windowsHide: true
     });
     const help = await cli(["--help"]);
+    const commands = (text: string) => text.split(/\r?\n/).map(line => line.trim())
+      .filter(line => line.startsWith("miopa ")).sort();
+    for (const file of ["cli.md", "cli.ja.md"]) {
+      const guide = await readFile(path.join(packaged, "docs", file), "utf8");
+      expect(commands(guide), file).toEqual(commands(help.stderr));
+    }
     for (const command of ["start", "generate-allowlist", "generate-metadata", "refresh", "import", "doctor", "check", "diff",
       "release verify", "release impact", "policy add github"]) {
       expect(help.stderr).toContain("miopa " + command + " ");
