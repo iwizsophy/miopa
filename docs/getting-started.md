@@ -99,11 +99,16 @@ Use one of `--plan`, `--setup` or `--check-github` at a time. `--setup` covers t
 
 ## Check the pnpm lockfile format
 
-Miopa reads one YAML document per `pnpm-lock.yaml`. A workspace can have separate lockfiles for individual projects. Each file must contain a single document.
+Use `pnpm-lock.yaml` as pnpm generated it. Miopa reads single YAML documents (lockfile versions 5, 6 and 9) and the [two-document format in pnpm 12](https://pnpm.io/lockfile). The same rules apply to a shared lockfile and to separate lockfiles for individual workspace projects.
 
-For example, with `"packageManager": "pnpm@12.23.0"` in `package.json`, pnpm 12.23.0 can write two documents to the same file. One describes the package manager and the other describes the project. Look for a second top-level `lockfileVersion` after a line containing `---`. A single `---` at the start of the file is valid.
+For example, when you pin `"packageManager": "pnpm@12.23.0"` in `package.json` or declare `configDependencies` in `pnpm-workspace.yaml`, you may see two documents separated by `---`. Both use the same v9 `lockfileVersion`.
 
-In this case, `miopa check` reports `LOCKFILE_INVALID`, `generate-allowlist` reports `GENERATION_FAILED`, and `miopa run` stops before starting pnpm. All three commands exit with code 2. Keep both documents intact. If your project requires this format, Miopa cannot check its lockfile.
+- The first document (boot) records configuration packages under `configDependencies` and the resolved pnpm version under `packageManagerDependencies`. Either group can be absent.
+- The second document records the project and its workspace dependencies. Miopa resolves references within each document and checks both sets of packages.
+
+Run `miopa generate-allowlist --lockfile ./pnpm-lock.yaml --plan` to [review the proposed rules](./allowlist.md#review-an-allowlist-before-saving). The plan may include pnpm binaries for other operating systems and CPUs. Miopa checks every recorded version, even if your machine only installs one of the binaries. After applying the reviewed plan, run `miopa check` before installing.
+
+Keep both documents together. If either is invalid, the versions disagree or there is an extra document, Miopa rejects the file. Regenerate it with the project's pnpm version and review the changes.
 
 ## Record traffic and apply an allowlist
 

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { gunzipSync } from "node:zlib";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { distribution } from "./distribution-fixture";
@@ -193,6 +194,26 @@ describe("release verify --projects", () => {
     expect(summary.affected).toBe(1);
     expect(projects[0].packages).toContainEqual(expect.objectContaining({ version: "2.2.0", after: expect.objectContaining({ status: "BLOCK", reasonCode: "GITHUB_INTEGRITY_MISMATCH" }) }));
     expect(projects[0].packages).toContainEqual(expect.objectContaining({ version: "2.1.0", before: expect.objectContaining({ status: "BLOCK" }), change: "EXISTING" }));
+  });
+
+  it("compares the proposed release with the boot .tgz hash and the project tar hash", async () => {
+    await projects({ Tools: "pnpm-lock.yaml" });
+    const bytes = await readFile(path.join(root, "dist/core-2.2.0.tgz"));
+    const hash = (body: Buffer) => "sha512-" + createHash("sha512").update(body).digest("base64");
+    const entry = (group: string, integrity: string, target: string) => "---\n" + JSON.stringify({
+      lockfileVersion: "9.0", settings: { integrityTarget: target }, importers: { ".": { [group]: { [core]: "2.2.0" } } },
+      packages: { [core + "@2.2.0"]: { resolution: { integrity } } }
+    }) + "\n";
+    const boot = entry("configDependencies", hash(bytes), "resource");
+    const lock = (digest: string) => save("list/pnpm-lock.yaml", boot + entry("dependencies", digest, "tar"));
+    await lock(hash(gunzipSync(bytes)));
+    expect((await verify(0)).projects[0].packages).toMatchObject([{ change: "GAINED" }]);
+    await lock(hash(bytes));
+    const packages = (await verify(0)).projects[0].packages;
+    expect(packages).toHaveLength(2);
+    expect(packages).toContainEqual(expect.objectContaining({
+      after: expect.objectContaining({ status: "BLOCK", reasonCode: "GITHUB_INTEGRITY_MISMATCH" })
+    }));
   });
 
   it("does not report false losses for missing or broken assets in the old startup batch", async () => {

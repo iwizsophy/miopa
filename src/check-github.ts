@@ -7,7 +7,7 @@ import {
   startupTags, type ReleasePolicy, type ReleaseTag
 } from "./github-release-policy";
 import { inspectArchive } from "./local-packages";
-import { compatibleLockIntegrity, matchesLockIntegrity } from "./lock-integrity";
+import { compatibleLockIntegrity, matchesLockIntegrity, type LockIntegrity } from "./lock-integrity";
 import { savedProof } from "./release-access";
 import { AttestationError } from "./release-attestation";
 import { attestedRelease, cachedEvidence, matchesProof } from "./release-evidence";
@@ -121,12 +121,12 @@ export class GitHubCheck {
     }
   }
 
-  async inspect(rule: ReleasePolicy, version: string, integrity?: string, hash?: string): Promise<Result> {
+  async inspect(rule: ReleasePolicy, version: string, integrity?: LockIntegrity, hash?: string): Promise<Result> {
     const result = await this.inspectVersion(rule, version, integrity, hash);
     return this.freshGithub ? { currentStatus: result.status, ...result } : result;
   }
 
-  private async inspectVersion(rule: ReleasePolicy, version: string, integrity?: string, hash?: string): Promise<Result> {
+  private async inspectVersion(rule: ReleasePolicy, version: string, integrity?: LockIntegrity, hash?: string): Promise<Result> {
     if (rule.suspended?.has(version)) return { status: "BLOCK", ...advice("VERSION_SUSPENDED"), reason: "Internal version suspended by shared policy" };
     if (!eligibleRelease(rule, version)) return { status: "BLOCK", ...advice("GITHUB_POLICY_BLOCK"), reason: "Version outside GitHub release policy" };
     try {
@@ -290,9 +290,9 @@ function failureResult(error: unknown): Result {
   return { status: "ERROR", ...advice("GITHUB_UNCONFIRMED"), reason: "Could not verify GitHub release or cache" };
 }
 
-async function verifyBytes(rule: ReleasePolicy, version: string, bytes: Buffer, integrity: string | undefined,
+async function verifyBytes(rule: ReleasePolicy, version: string, bytes: Buffer, integrity: LockIntegrity | undefined,
   hash: string | undefined, reason: string, published?: ReturnType<typeof decodeMetadata>, downloaded = false): Promise<Result> {
-  if (integrity !== undefined && !matchesLockIntegrity(bytes, integrity)) {
+  if (integrity !== undefined && !await matchesLockIntegrity(bytes, integrity)) {
     return mismatch("GitHub archive does not match lockfile integrity");
   }
   const archive = await inspectArchive("GitHub Releases", bytes, downloaded ? "release" : "local").catch(() => undefined);

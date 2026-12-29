@@ -8,6 +8,8 @@
 - Require an immutable GitHub release attestation for individual packages or all shared mappings with `requireAttestation`. Miopa checks both assets and the tag commit. With `onDemand` enabled, it defers new archive downloads until requested. The mapping generator also supports `--require-attestation`.
 - Compare current and required checks with `miopa doctor --check-github --preview-verification` or `miopa check --projects ./miopa.projects.json --preview-verification`. The preview leaves applied policy revisions, caches and access deadlines unchanged. Both requirements are off by default.
 - Start with the [quick start](./README.md#quick-start) and follow the task guides in English or Japanese. Both sets of guides ship in the npm archive.
+- Read [pnpm 12 lockfiles with two YAML documents](./docs/getting-started.md#check-the-pnpm-lockfile-format). Miopa checks the configuration packages and pinned pnpm version alongside project dependencies. `miopa diff` labels boot entries even when the project uses the same version.
+- Verify pnpm tar hashes with `miopa check --verify-archives`. Only hashes of the compressed `.tgz` become allowlist pins.
 
 ## 0.15.0
 
@@ -153,6 +155,8 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - `requireAttestation` を有効にすると、Miopa は変更不可の GitHub リリースの証明を検証し、タグが指すコミットと二つの添付ファイルを照合します。パッケージごとに指定するか、共有ポリシーの配布設定すべてに適用できます。`onDemand` と併用すると、アーカイブ本体は要求を受けてから取得します。配布設定の生成時にも `--require-attestation` を指定できます。
 - `miopa doctor --check-github --preview-verification` と `miopa check --projects ./miopa.projects.json --preview-verification` で、現在の判定と検証を必須にした場合の判定を比較できます。適用済みのリビジョン、キャッシュ、利用期限は変更しません。既定の設定では署名もリリース証明も必須にしていません。
 - [クイックスタート](./README.ja.md#クイックスタート)と目的別ガイドに手順を整理しました。英語と日本語のガイドを npm のアーカイブにも同梱します。
+- [pnpm 12 が生成する二つの YAML 文書を含むロックファイル](./docs/getting-started.ja.md#pnpm-のロックファイル形式を確認する)に対応しました。プロジェクトの依存先に加え、設定用のパッケージや固定した pnpm のバージョンも検査します。`miopa diff` では、同じバージョンを両方で使っている場合も起動用のパッケージを区別できます。
+- `miopa check --verify-archives` で、pnpm が記録した展開後の tar のハッシュ値も検証できるようになりました。許可リストに固定するのは圧縮した `.tgz` のハッシュ値だけです。
 
 ### 0.15.0
 

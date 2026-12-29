@@ -1,6 +1,7 @@
 import { advice, type CheckOutcome } from "./check-advice";
 import { archiveFailure, archiveMetadata, verifyRegistryArchive, type ArchiveLock } from "./check-registry-archive";
 import { comparePin, registryRules, type RegistryRules } from "./registry-rules";
+import { archiveIntegrity } from "./lock-integrity";
 import { resolveAuthorizationHeader } from "./npmrc";
 import { openOsvReader } from "./osv-store";
 import { encodeMetadataRequestPath } from "./package-name";
@@ -97,7 +98,7 @@ export async function openRegistryCheck(options: EffectiveOptions, npmConfig: Np
       if (pin) {
         checks.Integrity = "PINNED " + pin + " (verified on download)";
         if (lock) {
-          const match = comparePin(pin, lock.integrity);
+          const match = comparePin(pin, archiveIntegrity(lock.integrity));
           if (match === "conflict") {
             const reason = "Lockfile integrity conflicts with the approved pin.";
             checks.Integrity = "BLOCK " + reason;

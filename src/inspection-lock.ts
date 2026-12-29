@@ -1,9 +1,10 @@
 import { extname } from "node:path";
 import semver from "semver";
-import { parseDocument } from "yaml";
 import { derivePackageNameFromPackagePath, extractPackageNameFromPnpmPackageKey } from "./lockfile-names";
+import type { LockIntegrity } from "./lock-integrity";
 import { isRegistryPackageName } from "./package-name";
 import { parsePolicyJson } from "./policy-json";
+import { pnpmDependencyGroups, pnpmDocuments, type PnpmDocument } from "./pnpm-lock";
 
 // Location identifies an installed npm path or a pnpm package, never a download URL.
 // Source fields are internal inputs to routing comparisons and may contain secrets.
@@ -14,10 +15,11 @@ export type LockedPackage = {
   alias?: string;
   version?: string;
   location: string;
+  pnpmBoot?: true;
   resolved?: string;
   registry?: string;
   routeSpec?: string;
-  integrity?: string;
+  integrity?: LockIntegrity;
   hasInstallScript: boolean;
   direct: boolean;
   kind: "registry" | "external" | "local";
@@ -243,8 +245,10 @@ function pnpmContext(row: LockedPackage, key: string) {
 
 const pnpmNamedKey = /^((?:@[^/@]+\/)?[^/@:]+)@(.+)$/;
 
-function pnpmPackage(key: string, entry: Entry, fallback?: string, inspect = true): LockedPackage {
+function pnpmPackage(key: string, entry: Entry, fallback?: string, inspect = true, tar = false): LockedPackage {
   const source = entry.resolution === undefined ? {} : object(entry.resolution);
+  if (source.revision !== undefined && (typeof source.revision !== "number" ||
+      !Number.isSafeInteger(source.revision) || source.revision < 0)) throw new Error();
   const bare = baseKey(key);
   const explicit = pnpmNamedKey.exec(bare);
   const target = explicit && nonRegistry.test(explicit[2]) ? explicit[2] : nonRegistry.test(bare) ? bare : undefined;
@@ -266,26 +270,37 @@ function pnpmPackage(key: string, entry: Entry, fallback?: string, inspect = tru
       (entry.version !== undefined && entry.version !== id.slice(parsed.length + 1)))) throw new Error();
   const rawVersion = entry.version ?? (parsed ? id.slice(parsed.length + 1) : external ? undefined : id);
   const version = rawVersion === undefined ? undefined : string(rawVersion);
+  const fields = sourceFields(inspect ? source : {}, source.tarball ?? source.repo ?? source.directory ?? target, registry);
   return {
     name: actual, ...(clientName !== actual && { clientName }), ...(version && { version }),
     location: actual + "@" + (routeSpec ?? version ?? "external"), ...(routeSpec && { routeSpec }),
     kind: target && workspace.test(target) ? "local" : external ? "external" : "registry",
-    ...sourceFields(inspect ? source : {}, source.tarball ?? source.repo ?? source.directory ?? target, registry),
+    ...fields,
+    // pnpm revisions always pin the tar stream, including revision zero.
+    ...(fields.integrity && (tar || source.revision !== undefined) && { integrity: { tar: fields.integrity } }),
     direct: false, hasInstallScript: inspect && scriptFlag(entry)
   };
 }
 
-function pnpmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): LockedPackage[] {
+function pnpmEntries({ lock, part }: PnpmDocument, purpose: LockPurpose, edges?: LockEdge[]): LockedPackage[] {
   const inspect = purpose !== "scan";
-  if (!["string", "number"].includes(typeof lock.lockfileVersion) || !/^(?:5|6|9)(?:\.\d+)?$/.test(String(lock.lockfileVersion))) throw new Error();
   if (lock.packages === undefined && lock.importers === undefined && !groups.some(key => key in lock)) throw new Error();
+  const target = lock.settings === undefined ? undefined : object(lock.settings).integrityTarget;
+  if (target !== undefined && target !== "resource" && target !== "tar") throw new Error();
   const packages = lock.packages === undefined ? [] : Object.entries(object(lock.packages));
   const rows = new Map<string, LockedPackage>();
   const indexed = new Map<string, LockedPackage[]>();
   type Binding = { alias: string; direct: boolean; routeSpec?: string; external?: string };
   const bindings = new Map<LockedPackage, Map<string, Binding>>();
   function record(key: string, entry: Entry, fallback?: string) {
-    const row = pnpmPackage(key, entry, fallback, inspect);
+    const row = pnpmPackage(key, entry, fallback, inspect, target === "tar");
+    const lookup = row.location;
+    if (part === "boot") {
+      // Only graph identities cross document boundaries. Keep lookup keys in
+      // their original pnpm form for aliases, named registries and snapshots.
+      row.location = "boot:" + lookup;
+      row.pnpmBoot = true;
+    }
     // Deduplicate peer contexts only if their source and integrity agree.
     const identity = JSON.stringify([row.location, row.clientName, row.kind, row.registry, row.resolved, row.integrity]);
     const saved = rows.get(identity) ?? row;
@@ -300,7 +315,7 @@ function pnpmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): Loc
         edges?.push({ child: saved, alias: saved.name, requirement: requested });
       }
     }
-    for (const alias of new Set(fallback ? [row.location] : [baseKey(key), row.location])) {
+    for (const alias of new Set(fallback ? [lookup] : [baseKey(key), lookup])) {
       const values = indexed.get(alias) ?? [];
       if (!values.includes(saved)) values.push(saved);
       indexed.set(alias, values);
@@ -311,7 +326,7 @@ function pnpmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): Loc
   function references(raw: unknown, direct: boolean, parentKey?: string) {
     const importer = object(raw);
     const specifiers = importer.specifiers === undefined ? {} : object(importer.specifiers);
-    for (const group of groups) {
+    for (const group of pnpmDependencyGroups(importer, direct && part === "boot")) {
       if (importer[group] === undefined) continue;
       for (const [dep, ref] of Object.entries(object(importer[group]))) {
         const alias = name(dep);
@@ -328,6 +343,8 @@ function pnpmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): Loc
         }
         if (!targets) {
           const row = record(key, {}, dep);
+          // A matching key in the other inventory cannot resolve a missing package.
+          if (part !== "single" && row.kind === "registry") throw new Error();
           // In a partial lock a missing resolution cannot establish origin.
           // The retrospective scanner filters private sources before requiring exact versions.
           if (packages.length && row.kind === "registry") delete row.version;
@@ -353,7 +370,7 @@ function pnpmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): Loc
       }
     }
   }
-  references(lock, true);
+  if (part === "single") references(lock, true);
   if (lock.importers !== undefined) for (const raw of Object.values(object(lock.importers))) references(raw, true);
   if (lock.snapshots !== undefined) for (const [key, value] of Object.entries(object(lock.snapshots))) {
     const snapshot = object(value);
@@ -379,41 +396,55 @@ function pnpmEntries(lock: Entry, purpose: LockPurpose, edges?: LockEdge[]): Loc
 
 export const invalidLockfile = "Invalid, unreadable or unsupported lockfile. Expected an npm or pnpm lockfile.";
 
+function validateRecords(records: LockedPackage[]) {
+  for (const row of records) {
+    if (row.version !== undefined ? !exact(row.version) : row.kind === "registry") throw new Error();
+    if (row.registry !== undefined) {
+      const base = new URL(row.registry);
+      if (!/^https?:$/.test(base.protocol)) throw new Error();
+    }
+    if (row.resolved && row.kind === "registry") {
+      const url = new URL(row.resolved, "https://relative.invalid/");
+      if (!/^https?:$/.test(url.protocol)) row.kind = "external";
+    }
+  }
+}
+
+// Doctor also examines raw selectors and routes. Before trusting either
+// inventory, validate its references against its own package index.
+export function validatePnpmInventory(document: PnpmDocument) {
+  try {
+    validateRecords(pnpmEntries(document, "inspection"));
+  } catch {
+    throw new Error(invalidLockfile);
+  }
+}
+
 // Use the same identities for scans, preflight checks and allowlist generation.
 export function lockRecords(file: string, content: string, purpose: LockPurpose, edges?: LockEdge[]): LockedPackage[] {
   const extension = extname(file).toLowerCase();
   if (extension === ".json") return npmEntries(object(parsePolicyJson(content)), purpose, edges);
   if (extension !== ".yaml" && extension !== ".yml") throw new Error();
-  const doc = parseDocument(content);
-  if (doc.errors.length || doc.warnings.length) throw new Error();
-  return pnpmEntries(object(doc.toJS()), purpose, edges);
+  return pnpmDocuments(content, file).flatMap(document => pnpmEntries(document, purpose, edges));
 }
 
 export function parseInspectionLock(
   file: string, content: string, purpose: "inspection" | "generation" | "prune" = "inspection", edges?: LockEdge[]
 ): LockedPackage[] {
   try {
-    if (purpose === "prune") edges ??= [];
-    const records = lockRecords(file, content, purpose, edges);
+    // Publish graph evidence only after every document and record is valid.
+    const graph: LockEdge[] | undefined = edges || purpose === "prune" ? [] : undefined;
+    const records = lockRecords(file, content, purpose, graph);
     // One conflicting alias or a shared npm install reached through both
     // registry and URL requirements could hide a reference during pruning.
-    if (purpose === "prune") for (const { requirement, child } of edges!) {
+    if (purpose === "prune") for (const { requirement, child } of graph!) {
       if (!requirement) continue;
       const target = aliasTarget.exec(requirement);
       if (target && name(target[1]) !== child.name) throw new Error();
       if (child.kind === "external" && (target || semver.validRange(requirement))) throw new Error();
     }
-    for (const row of records) {
-      if (row.version !== undefined ? !exact(row.version) : row.kind === "registry") throw new Error();
-      if (row.registry !== undefined) {
-        const base = new URL(row.registry);
-        if (!/^https?:$/.test(base.protocol)) throw new Error();
-      }
-      if (row.resolved && row.kind === "registry") {
-        const url = new URL(row.resolved, "https://relative.invalid/");
-        if (!/^https?:$/.test(url.protocol)) row.kind = "external";
-      }
-    }
+    validateRecords(records);
+    if (edges && graph) for (const edge of graph) edges.push(edge);
     return records;
   } catch {
     // Parser and URL errors can contain credentials, paths and fragments of the lockfile.

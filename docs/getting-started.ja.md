@@ -108,11 +108,16 @@ miopa doctor --setup --check-npm --require-running
 
 ## pnpm のロックファイル形式を確認する
 
-Miopa が読み取れるのは、YAML 文書が一つだけ入った `pnpm-lock.yaml` です。ワークスペース内でプロジェクトごとにロックファイルを分ける場合も、各ファイルに同じ条件が適用されます。
+pnpm が生成した `pnpm-lock.yaml` をそのまま使えます。Miopa は、YAML 文書が一つの形式（ロックファイルのバージョン 5、6、9）と、[pnpm 12 が生成する二つの文書を含む形式](https://pnpm.io/lockfile)に対応しています。ワークスペースでファイルを共有する場合も、プロジェクトごとに分ける場合も同じです。
 
-たとえば `package.json` に `"packageManager": "pnpm@12.23.0"` を指定すると、pnpm 12.23.0 はツール用とプロジェクト用の二つの文書を同じファイルに書き込むことがあります。`---` の行の後に、行頭から始まる `lockfileVersion` が再び現れるか確認してください。ファイルの先頭に `---` が一つあるだけなら問題ありません。
+pnpm 12 は設定に応じて `---` で区切った二つの文書を出力することがあります。たとえば、`package.json` に `"packageManager": "pnpm@12.23.0"` と記載して、pnpm のバージョンを固定した場合です。`pnpm-workspace.yaml` で `configDependencies` を指定した場合もこの形式になります。二つの文書の `lockfileVersion` は同じ値（バージョン 9 系）です。
 
-文書が二つあると、`miopa check` は `LOCKFILE_INVALID`、`generate-allowlist` は `GENERATION_FAILED` を表示します。`miopa run` は pnpm を起動する前に停止します。いずれも終了コードは 2 です。どちらの文書も削除しないでください。プロジェクトでこの形式が必要な場合、Miopa ではそのロックファイルを検査できません。
+- 一つ目は起動用の文書（boot）です。`configDependencies` には設定用のパッケージが、`packageManagerDependencies` には pnpm 本体のバージョンが記録されます。片方だけの場合もあります。
+- 二つ目の文書にはプロジェクトとワークスペースの各メンバーの依存関係が記録されます。Miopa は文書ごとに依存関係をたどり、両方の文書に記録されたパッケージを検査します。
+
+`miopa generate-allowlist --lockfile ./pnpm-lock.yaml --plan` で[許可リストの変更案を確認します](./allowlist.ja.md#許可リストを更新する前に差分を確認する)。変更案に別の OS や CPU 向けの pnpm 実行ファイルが含まれることがあります。手元の環境にインストールするのが一つでも、Miopa は記録されたすべてのバージョンを検査します。内容を確認して変更案を適用したら、インストール前に `miopa check` を実行してください。
+
+どちらかの文書に不備がある場合、二つの文書で `lockfileVersion` が異なる場合、文書が三つ以上ある場合は、Miopa がファイル全体を拒否します。文書を手作業で削除せず、プロジェクトで指定したバージョンの pnpm でファイルを作り直し、差分を確認してください。
 
 ## 取得を記録して許可リストを適用する
 

@@ -85,7 +85,10 @@ Miopa を実行するアカウントで [GitHub の認証](./github-releases.ja.
 | `GITHUB_POLICY_BLOCK`、`ALLOWLIST_MISS`、`DENYLIST_MATCH` | リリースの配布条件、許可リスト、緊急ブロックリストを確認します。 |
 | `GITHUB_INTEGRITY_MISMATCH`、`PIN_MISMATCH`、`INTEGRITY_MISMATCH` | インストールを中止し、信頼できる配布物とメタデータ、ロックファイル、承認済みのハッシュ値を照合します。 |
 | `CLIENT_REGISTRY_BYPASS`、`LOCKED_ROUTE_BYPASS` | `miopa doctor` と `miopa check` でクライアントの設定と固定した URL を確認します。 |
-| `LOCKFILE_INVALID`、`CLIENT_UNAVAILABLE` | 表示されたロックファイルまたはクライアントの問題を解消してから、もう一度検査します。pnpm では[一つのファイルに複数の YAML 文書が入っていないか](./getting-started.ja.md#pnpm-のロックファイル形式を確認する)も確認してください。 |
+| `LOCKFILE_INVALID` | エラーに表示されたファイルのパスと形式を確認します。pnpm では[ロックファイル形式](./getting-started.ja.md#pnpm-のロックファイル形式を確認する)に従い、pnpm 12 が出力した二つの文書は両方とも残します。どちらかが壊れていたら、プロジェクトで指定したバージョンの pnpm でファイルを作り直します。 |
+| `CLIENT_UNAVAILABLE` | インストール済みのクライアントとワークスペースの設定を確認します。`pnpm config list --json` で設定用パッケージが未導入との警告が出た場合は、承認済みの配布元からそのパッケージを復元して再試行します。出力内容は公開しないでください。 |
+
+Windows で `configDependencies` を使う場合、Miopa は設定用パッケージをインストールせずにメンバーを調べるため、ワークスペースの検索パターンを pnpm に渡します。`pnpm.cmd` に安全に渡せない文字がパターンに含まれているときは、`pnpm.exe` があるディレクトリを `PATH` の先頭に置いて再試行してください。除外指定を含め、パターンは変更する必要がありません。
 
 警告の後で取得を拒否した場合、理由コードは拒否の理由を示します。先に出た警告と対応案も表示します。Miopa は提案した操作を自動で実行しません。未知の理由コードを受け取った場合は、終了コードと判定結果を確認してください。
 

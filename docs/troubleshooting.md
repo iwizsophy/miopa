@@ -75,7 +75,10 @@ Use `reasonCode` in automation. Read `reason` (or `error`) and `suggestions` for
 | `GITHUB_POLICY_BLOCK`, `ALLOWLIST_MISS`, `DENYLIST_MATCH` | Review the applicable release, allowlist or denylist rule. |
 | `GITHUB_INTEGRITY_MISMATCH`, `PIN_MISMATCH`, `INTEGRITY_MISMATCH` | Stop installation and compare trusted bytes, metadata, lockfile and approved hashes. |
 | `CLIENT_REGISTRY_BYPASS`, `LOCKED_ROUTE_BYPASS` | Check the effective client settings and locked URLs with `miopa doctor` and `miopa check`. |
-| `LOCKFILE_INVALID`, `CLIENT_UNAVAILABLE` | Fix the listed lockfile or client before relying on the project report. For pnpm, [check for multiple YAML documents](./getting-started.md#check-the-pnpm-lockfile-format). |
+| `LOCKFILE_INVALID` | Check the path and format of the reported lockfile. For pnpm, check the [pnpm lockfile format](./getting-started.md#check-the-pnpm-lockfile-format). Keep both documents in a pnpm 12 lockfile. If either is broken, regenerate the file with the project's pnpm version. |
+| `CLIENT_UNAVAILABLE` | Check the installed client and workspace settings. If `pnpm config list --json` warns that settings from a configuration package are missing, restore the package from an approved source before retrying. Keep the output private. |
+
+On Windows, when a project declares `configDependencies`, Miopa passes the workspace patterns to pnpm to discover members without installing configuration packages. If a pattern contains characters that Miopa cannot safely pass to `pnpm.cmd`, put the directory containing `pnpm.exe` first on `PATH` and retry. Keep the original patterns, including exclusions.
 
 If a later block follows an earlier warning, the block supplies the reason code. The warning and its suggested response remain visible. Miopa prints suggestions without applying them. Use the exit code and status for new or unrecognized codes.
 
