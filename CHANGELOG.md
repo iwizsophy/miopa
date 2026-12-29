@@ -2,6 +2,12 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Run `miopa run -- npm ci` or `miopa run -- pnpm install --frozen-lockfile` to start a temporary listener, check the locked dependencies and install in one command. The preflight runs even when the client has cached every package. A busy port no longer causes Miopa to truncate an existing audit log.
+- Preview generated pin changes with `miopa generate-allowlist --plan`. Review the effects of manual and shared rules and use `--apply <planId>` to save the reviewed update. Both steps support `--json`.
+- Combine npm and pnpm lockfiles with `miopa generate-allowlist --projects ./miopa.projects.json --plan`. The report identifies which projects need each version. Missing inputs or conflicting sources or digests stop the update.
+
 ## 0.14.0
 
 - Run `miopa cache list` to see GitHub Releases cache usage by package, source and version. It includes earlier sources and separates archive and metadata sizes from SQLite file sizes.
@@ -133,6 +139,12 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- `miopa run -- npm ci` または `miopa run -- pnpm install --frozen-lockfile` で、一時サーバーの起動から依存関係の検査、インストール、停止までを実行できます。クライアントのキャッシュに全パッケージがあっても検査します。ポートが使用中の場合は既存の監査ログを上書きしません。
+- `miopa generate-allowlist --plan` で、許可リストの変更点と、手動ルールや共有ポリシーを考慮した結果を確認できます。更新案を保存するには `--apply <planId>` を指定します。確認と保存の両方で `--json` を使えます。
+- `miopa generate-allowlist --projects ./miopa.projects.json --plan` で、npm と pnpm のロックファイルをまとめて読み、各バージョンを必要とするプロジェクトを確認できます。Miopa は入力の不足、配布元の食い違い、ハッシュ値の矛盾を検出すると更新を中止します。
 
 ### 0.14.0
 

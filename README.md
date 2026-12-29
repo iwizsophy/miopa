@@ -112,6 +112,8 @@ Use one of `--plan`, `--setup` or `--check-github` at a time. `--setup` covers t
    miopa generate-allowlist --lockfile ./package-lock.json --out ./miopa.allowlist.json
    ```
 
+   These two commands write immediately. For an existing list, [review the changes first](#review-an-allowlist-before-saving). If several projects share it, [combine their lockfiles](#combine-projects-in-one-allowlist).
+
    To route installs through Miopa while creating a lockfile, start it with `miopa start --mode through` and point npm at it as in step 1. This mode skips the local allowlist and audit logs. Any shared policy still applies. Stop the server before continuing to step 3.
 
 3. **Apply the allowlist.** Review the `generated` versions and hashes and add any `manual` rules you need. Run the following in the server's directory. Clients continue using the same registry URL.
@@ -119,6 +121,8 @@ Use one of `--plan`, `--setup` or `--check-github` at a time. `--setup` covers t
    ```bash
    miopa start
    ```
+
+For a single frozen install, skip the separate `miopa start` in step 3 and [run Miopa for that install](#check-and-install-with-a-temporary-registry).
 
 The default mode is `enforce`. It reads `./miopa.allowlist.json` from the current directory. Use `--allowlist <path>` to select another file. For `start`, command-line options take precedence over `MIOPA_*` environment variables, followed by `./miopa.config.json` and the built-in defaults.
 
@@ -511,6 +515,25 @@ By default, `doctor` checks local routes. Add `--check-github` to see the creden
 
 Miopa checks the latest matching stable release and versions covered by `keepVersions`. With `onDemand`, it checks all eligible versions. It reads asset listings, including sizes and SHA-256 declarations, without downloading the archives or their metadata files. It does not update caches. A private repository may look missing when access is denied. Check the repository name and read permissions. A GitHub finding (`FAIL`) returns 1. An incomplete diagnosis (`ERROR`), including a temporary outage or invalid configuration, returns 2 and takes precedence.
 
+## Check and install with a temporary registry
+
+Install the requested package manager on `PATH` first. Run one of these commands in a trusted project with an existing lockfile. The examples use a separate server directory.
+
+```sh
+miopa run --server-dir ../gate -- npm ci
+miopa run --server-dir ../gate -- pnpm install --frozen-lockfile
+```
+
+Omit `--server-dir` when the server files are in the current directory. Use `--project <dir>` to select the client directory and `--config <file>` to select a server configuration. As with `check`, a relative configuration path uses the server directory when specified. Without a server directory, an explicit configuration selects its parent as the server directory.
+
+Point the client's default registry and the routes for locked packages at the exact numeric loopback URL (for example `registry=http://127.0.0.1:4873/`). The host must be `127.0.0.1` or `::1`. Stop any existing listener first. The command leaves `.npmrc` and lockfiles alone. Only the two frozen commands above are supported. Append `--ignore-scripts` to either command to request that the client skip lifecycle scripts.
+
+Miopa disables Corepack downloads and automatic pinning for the child. For pnpm it also requests that the client skip `.pnpmfile` hooks and automatic toolchain downloads. Use a normal `pnpm-lock.yaml` (including one per workspace member if configured). Branch-specific lockfiles and disabled lockfiles are unsupported.
+
+Miopa starts its own listener using normal startup policy, archive sync and logging settings. As with `start`, a configured audit log is overwritten on startup in `enforce` and `record`. Use a separate log or save the previous copy first. It checks the selected workspace locks against the active rules and checks GitHub listings for GitHub dependencies. A `REMOTE` result confirms a listing. It does not verify the archive bytes. A warning or a listed archive can proceed. Exit 1 stops an install for a block, missing version or bypass. Exit 2 indicates incomplete checks, changed inputs, startup or execution errors. On success, Miopa runs the client, closes the listener and returns the client's exit code. Miopa also stops the child and closes the listener when it handles `SIGINT` (130) or `SIGTERM` (143).
+
+This preflight runs even with a warm npm cache or pnpm store. It does not inspect the contents of those caches. Running a client directly skips this preflight. Miopa removes its environment settings, GitHub token variables, `NPM_TOKEN`, `NODE_AUTH_TOKEN` and upstream auth variables referenced by its npm configuration from the client's environment. Package scripts still run as your user and may read your files. Use trusted projects and protect credentials separately.
+
 ## Check locked versions before installing
 
 Run `miopa check` in the consuming project before `npm ci` or `pnpm install --frozen-lockfile`. Miopa reads the installed client's settings and checks the route and download policy for each locked version, including transitive dependencies. You can run it with the server stopped.
@@ -645,6 +668,34 @@ Extra properties are allowed. Miopa reserves `integrity` for `pin` rules. Use un
 `generate-allowlist` combines the versions from `--logs` and `--lockfile` when you specify both. It skips local downloads when reading audit logs. It reads the lockfile independently, so a package served by the local registry can still contribute a pin through the lockfile. Supported inputs are `package-lock.json`, `npm-shrinkwrap.json`, and `pnpm-lock.yaml`. The command preserves `manual` rules and extra properties on package entries. It does not read `package.json`.
 
 Miopa-generated `400`, `403`, `404`, `502`, and `503` responses use a stable JSON body with `statusCode`, `error`, `code`, and `message`. Upstream errors are passed through for packages served exclusively by the upstream registry.
+
+### Review an allowlist before saving
+
+Regeneration rebuilds the generated pins from the selected inputs. A single project's lockfile can remove versions needed by another project. Keep the existing allowlist in the output location so Miopa can compare the approved hashes.
+
+```sh
+miopa generate-allowlist --lockfile ./package-lock.json --plan
+miopa generate-allowlist --logs ./miopa.log.jsonl --plan --json
+```
+
+The offline preview writes no files. It shows `ADD`, `REMOVE`, `UPDATE` (digest change) and `KEEP` for generated pins. A removal can still be allowed by a manual rule. If a manual rule continues to allow an omitted version, Miopa retains its generated hash. `before` and `after` show local grants, integrity and effective decisions. `ALLOW` and `BLOCK` describe the reviewed rules for the selected mode. In `record` and `through`, the local list is inactive. A shared allowlist still applies. `LOCAL` uses separate local or GitHub controls. `REVIEW` needs a time or malware check. Run `miopa check` to confirm real client routes and delivery conditions.
+
+The preview uses the current directory's server settings and any required saved policy. Select another context with `--server-dir` or `--config`. Use `--policy-file` to simulate a trusted policy file. These flags do not select an output. Set `--out` explicitly for a custom list. Without `--plan` or `--apply`, the existing single-lock and log commands still write immediately.
+
+### Combine projects in one allowlist
+
+Use the [project list](#review-several-projects-together) accepted by `miopa check`. List every consumer. Paths are relative to the list. Miopa does not discover unlisted users.
+
+```sh
+miopa generate-allowlist --projects ./miopa.projects.json --plan --json
+miopa generate-allowlist --projects ./miopa.projects.json --apply <planId>
+```
+
+Review the plan, then replace `<planId>` with the complete `sha256:…` value from the preview. Repeat the same input, output and configuration arguments. The ID binds the review to this machine's inputs and destination. It is not a signature. Save only after independently checking new pins. A project list requires `--plan` or `--apply <planId>`. Do not combine it with log or single-lock inputs, including `MIOPA_LOGS` and `MIOPA_LOCKFILE`.
+
+The report lists the projects that need each version. For example, if Web uses 2.0.0 and Tools uses 1.0.0, both pins remain. Repeated references produce one pin. Missing files, conflicting source evidence or hashes, and changed plans stop the whole update. The command checks explicit lockfile evidence offline and does not run clients. It edits only the selected local allowlist. Restart a running Miopa to load the change. Workspace links, bundled packages and direct URL dependencies do not generate registry pins. `--projects` cannot check unrecorded client routing. Use `miopa check --projects ./miopa.projects.json` for that step.
+
+With `--plan` or `--apply`, `--json` returns a single report. Exit 0 means preview or save succeeded, 1 means a conflict or changed plan, and 2 means invalid input or an incomplete operation. Check `applied` to tell a preview from a save. If `PLAN_CHANGED` appears, run `--plan` again. Do not reuse an old ID. If a write was interrupted, make sure no writer is running before removing a leftover `<output>.miopa-pending` file.
 
 ### Pin the archive for one version
 

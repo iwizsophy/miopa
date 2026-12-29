@@ -987,7 +987,7 @@ async function buildRuntime(options: EffectiveOptions): Promise<RuntimeContext> 
   const security = securityPolicy(options.security);
   const rules = await registryRules(options);
 
-  const { npmConfig, packageSources, reassign, loadArchives, releases } = await loadRegistryRouting(options);
+  const { npmConfig, credentialVariables, packageSources, reassign, loadArchives, releases } = await loadRegistryRouting(options);
   const localPackages = await loadArchives();
   const releaseCache = await syncGitHubReleases(options, releases, localPackages);
   let osv;
@@ -999,20 +999,21 @@ async function buildRuntime(options: EffectiveOptions): Promise<RuntimeContext> 
   }
   return {
     security,
+    credentialVariables,
     osv,
     rules,
     packageSources,
     reassign,
     localPackages,
     releaseCache,
-    logger: options.mode === "through" ? new NoopAuditLogger() : new AuditLogger(options.logFilePath),
+    logger: options.mode === "through" ? new NoopAuditLogger() : new AuditLogger(),
     mode: options.mode,
     npmConfig,
     options
   };
 }
 
-async function prepareServer(options: StartCommandOptions, listen: boolean): Promise<FastifyInstance> {
+async function prepareServer(options: StartCommandOptions, listen: boolean) {
   let manager: Awaited<ReturnType<typeof managedRuntime>> | undefined;
   const app = Fastify({
     logger: false
@@ -1131,22 +1132,44 @@ async function prepareServer(options: StartCommandOptions, listen: boolean): Pro
   app.all("/*", handler);
 
   try {
-    manager = await managedRuntime(options, buildRuntime, listen ? async () => {
-      await app.listen({ host: options.host, port: options.port });
-    } : undefined);
-    return app;
+    manager = await managedRuntime(options, buildRuntime, async runtime => {
+      if (listen) await app.listen({ host: options.host, port: options.port });
+      if (options.logFilePath && runtime.logger instanceof AuditLogger) await runtime.logger.openFile(options.logFilePath);
+    });
+    return { app, manager };
   } catch (error) {
     await app.close();
     throw error;
   }
 }
 
-export function createServer(options: StartCommandOptions): Promise<FastifyInstance> {
-  return prepareServer(options, false);
+export async function createServer(options: StartCommandOptions): Promise<FastifyInstance> {
+  return (await prepareServer(options, false)).app;
 }
 
 export async function startServer(options: StartCommandOptions): Promise<FastifyInstance> {
-  const app = await prepareServer(options, true);
+  const { app } = await prepareServer(options, true);
   console.error(`miopa listening on http://${options.host}:${options.port}`);
   return app;
+}
+
+// The client must inspect the same in-memory rules and routing snapshot as
+// requests. Never attach to an existing listener or reopen configuration here.
+export async function withTemporaryServer(options: StartCommandOptions,
+  use: (runtime: RuntimeContext, current: () => boolean) => Promise<number>) {
+  const { app, manager } = await prepareServer(options, true);
+  try {
+    const runtime = await manager.acquire();
+    if (!runtime) throw new Error("Delivery suspended.");
+    try {
+      return await use(runtime, () => {
+        const state = manager.status();
+        return state.delivery === "ACTIVE" && state.revision === (runtime.options.policyRevision ?? null);
+      });
+    } finally {
+      await manager.release(runtime);
+    }
+  } finally {
+    await app.close();
+  }
 }
