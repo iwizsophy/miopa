@@ -83,7 +83,14 @@ export type GenerateAllowlistCommandOptions = {
   cwd: string;
   logsPath?: string;
   lockfilePath?: string;
+  projectsPath?: string;
   outPath: string;
+  plan?: boolean;
+  apply?: string;
+  json?: boolean;
+  serverDir?: string;
+  config?: string;
+  policyFile?: string;
 };
 
 export type AuditEvent = {
@@ -111,6 +118,7 @@ export type AuditEvent = {
 };
 
 export type RuntimeContext = {
+  credentialVariables?: ReadonlySet<string>;
   security?: SecurityPolicy;
   osv?: OsvStore;
   rules: import("./registry-rules").RegistryRules;

@@ -30,12 +30,13 @@ export const checkUsage = "miopa check [--projects <path> | [--lockfile <path>] 
 
 type Context = {
   client: Awaited<ReturnType<typeof inspectClient>>;
-  routing: Awaited<ReturnType<typeof loadRegistryRouting>>;
+  routing: Pick<Awaited<ReturnType<typeof loadRegistryRouting>>, "npmConfig" | "packageSources" | "releases" | "suspendedVersions">;
   local: LocalPackages;
   policy: Awaited<ReturnType<typeof openRegistryCheck>>;
   github: GitHubCheck;
   gates: URL[];
   verifyArchives: boolean;
+  signal?: AbortSignal;
 };
 
 const bypass = (code: CheckReasonCode, reason: string): Decision => ({ status: "BYPASS", source: "external", reason, ...advice(code) });
@@ -156,7 +157,7 @@ async function batch(entries: LockedPackage[], context: Context, candidate?: Pol
   let next = 0;
   async function worker() {
     // Let in-flight checks settle before closing their read-only databases.
-    while (next < rows.length && !expired(candidate)) {
+    while (next < rows.length && !context.signal?.aborted && !expired(candidate)) {
       const index = next++;
       const row = rows[index];
       const identity = { name: row.name, version: row.version, alias: row.alias };
@@ -169,6 +170,7 @@ async function batch(entries: LockedPackage[], context: Context, candidate?: Pol
     }
   }
   await Promise.all(Array.from({ length: Math.min(context.verifyArchives ? 2 : 6, rows.length) }, worker));
+  context.signal?.throwIfAborted();
   return next === rows.length ? results : undefined;
 }
 

@@ -80,7 +80,7 @@ async function detectManager(project: string): Promise<Manager> {
 
 // Resolve the installed executable before changing cwd. A project-local .cmd in
 // the directory being inspected must not shadow the package manager on PATH.
-async function findManager(manager: Manager): Promise<string> {
+export async function findManager(manager: Manager): Promise<string> {
   const names = process.platform === "win32" ? [manager + ".exe", manager + ".cmd"] : [manager];
   for (const part of (process.env.PATH ?? "").split(path.delimiter)) {
     const dir = part.replace(/^"(.*)"$/, "$1");
@@ -96,7 +96,21 @@ async function findManager(manager: Manager): Promise<string> {
   throw new Error(`Cannot find ${manager} on PATH to read the client configuration.`);
 }
 
-function clientCommand(manager: Manager, file: string) {
+export type ClientExecution = { file: string; env: NodeJS.ProcessEnv; signal?: AbortSignal };
+
+// Arguments are internal constants. No input from the CLI, project or lockfile
+// is interpolated into a command line, including on Windows.
+export function managerInvocation({ file, env }: ClientExecution, args: string[]) {
+  const batch = process.platform === "win32" && file.toLowerCase().endsWith(".cmd");
+  const executable = batch ? path.join(process.env.SystemRoot!, "System32", "cmd.exe") : file;
+  const argv = batch ? ["/d", "/v:off", "/s", "/c", `""%MIOPA_DOCTOR_CLIENT%" ${args.join(" ")}"`] : args;
+  return { executable, argv, options: {
+    env: batch ? { ...env, MIOPA_DOCTOR_CLIENT: file } : env,
+    windowsHide: true, windowsVerbatimArguments: batch
+  } };
+}
+
+function clientCommand(manager: Manager, { file, env: inherited, signal }: ClientExecution) {
   const overrides: Record<string, string> = {
     npm_config_offline: "true", npm_config_update_notifier: "false", npm_config_logs_max: "0",
     npm_config_ignore_scripts: "true", npm_config_manage_package_manager_versions: "false",
@@ -105,15 +119,12 @@ function clientCommand(manager: Manager, file: string) {
     COREPACK_ENABLE_NETWORK: "0", COREPACK_ENABLE_AUTO_PIN: "0", MIOPA_DOCTOR_CLIENT: file
   };
   const replaced = new Set(Object.keys(overrides).map(key => key.toLowerCase()));
-  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !replaced.has(key.toLowerCase()))), ...overrides };
+  const env = { ...Object.fromEntries(Object.entries(inherited).filter(([key]) => !replaced.has(key.toLowerCase()))), ...overrides };
   return async (args: string[], cwd: string): Promise<string> => {
-    const batch = process.platform === "win32" && file.toLowerCase().endsWith(".cmd");
-    // All arguments here are fixed by the diagnostic. Paths and package names never enter a shell command.
-    const executable = batch ? path.join(process.env.SystemRoot!, "System32", "cmd.exe") : file;
-    const argv = batch ? ["/d", "/v:off", "/s", "/c", `""%MIOPA_DOCTOR_CLIENT%" ${args.join(" ")}"`] : args;
+    const { executable, argv, options } = managerInvocation({ file, env }, args);
     try {
       const { stdout } = await exec(executable, argv, {
-        cwd, env, windowsHide: true, windowsVerbatimArguments: batch, maxBuffer: 16 * 1024 * 1024, timeout: 30000
+        cwd, ...options, signal, maxBuffer: 16 * 1024 * 1024, timeout: 30000
       });
       return stdout.trim();
     } catch (error) {
@@ -197,10 +208,10 @@ export function clientRegistries(settings: Settings, manager: Manager): ClientRe
     replaceRegistryHost: String(settings["replace-registry-host"] ?? "npmjs") };
 }
 
-export async function inspectClient(project: string, requested?: Manager) {
+export async function inspectClient(project: string, requested?: Manager, execution?: ClientExecution) {
   if (!(await stat(project)).isDirectory()) throw new Error("The client project must be a directory.");
   const manager = requested ?? await detectManager(project);
-  const run = clientCommand(manager, await findManager(manager));
+  const run = clientCommand(manager, execution ?? { file: await findManager(manager), env: process.env });
   let root = project;
   if (manager === "npm") {
     root = await run(["prefix"], project);
@@ -298,7 +309,7 @@ export async function inspectClient(project: string, requested?: Manager) {
       }
     }
     for (const key of ["npm_config_registry", "pnpm_config_registry"]) {
-      const value = Object.entries(process.env).find(([name]) => name.toLowerCase() === key)?.[1];
+      const value = Object.entries(execution?.env ?? process.env).find(([name]) => name.toLowerCase() === key)?.[1];
       if (value === registries.registry) origins.set("registry", key);
     }
   }

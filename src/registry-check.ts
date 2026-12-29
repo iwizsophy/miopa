@@ -9,13 +9,15 @@ import { checkMalware, checkReleaseAge, denylistBlock, publicNpm, securityPolicy
 import type { NpmConfig } from "./types";
 import type { EffectiveOptions } from "./policy-document";
 
-async function publicationTimes(registry: URL, config: NpmConfig, name: string): Promise<unknown> {
+async function publicationTimes(registry: URL, config: NpmConfig, name: string, stop?: AbortSignal): Promise<unknown> {
   const url = new URL(registry);
   url.pathname += encodeMetadataRequestPath(name).slice(1);
   const headers = new Headers({ accept: "application/json" });
   const auth = resolveAuthorizationHeader(config, url);
   if (auth) headers.set("authorization", auth);
-  const response = await fetch(url, { method: "GET", headers, redirect: "error", signal: AbortSignal.timeout(30_000) });
+  const timeout = AbortSignal.timeout(30_000);
+  const signal = stop ? AbortSignal.any([stop, timeout]) : timeout;
+  const response = await fetch(url, { method: "GET", headers, redirect: "error", signal });
   if (response.status !== 200 || response.headers.has("content-range")) {
     await response.body?.cancel();
     throw new Error("Registry metadata unavailable.");
@@ -46,7 +48,7 @@ function withWarnings(result: PolicyResult, warnings: Warning[], verified: boole
 // Each project shares a read-only OSV snapshot. Keep full package
 // documents only for the active workers and nearby versions of the same name.
 export async function openRegistryCheck(options: EffectiveOptions, npmConfig: NpmConfig, offline: boolean | "simulation",
-  verifyArchives = false, preparedRules?: RegistryRules) {
+  verifyArchives = false, preparedRules?: RegistryRules, signal?: AbortSignal) {
   if (verifyArchives && offline) throw new Error("Archive verification requires an online check.");
   const rules = preparedRules ?? await registryRules(options);
   const policy = securityPolicy(options.security);
@@ -143,7 +145,7 @@ export async function openRegistryCheck(options: EffectiveOptions, npmConfig: Np
       try {
         if (verifyArchives) time = (await metadata(source)).time;
         else {
-          if (!times.has(key)) times.set(key, publicationTimes(source, npmConfig, name));
+          if (!times.has(key)) times.set(key, publicationTimes(source, npmConfig, name, signal));
           time = await times.get(key);
         }
       } catch (error) {

@@ -23,6 +23,8 @@ Validate a proposed file before merging it. Compare revisions against the base c
 - `miopa check --policy-file <path>` evaluates a candidate in place of the cached shared document. It uses the same workstation settings, routing, local archives and registry checks as a normal check. The simulation stays offline by default. After reviewing the proposed sources, add `--check-github` to inspect release listings, `--check-npm` to look up public npm release dates, or both. Use `--fresh-github` to include live listings and check an empty GitHub archive cache. Use `policy diff` to check the revision against Git.
 - `miopa policy diff --base <ref> --projects <path>` compares both policy revisions against each named lockfile independently. A project that cannot be read is an error even if other projects have no findings. Project labels appear in the report. Lockfile paths and registry credentials do not.
 
+Use `miopa run --server-dir ../gate -- npm ci` or `miopa run --server-dir ../gate -- pnpm install --frozen-lockfile` to check an existing lockfile against the active policy immediately before installing. Configure the project's default registry and package routes to use the numeric loopback address first. The temporary listener runs normal startup synchronization. A failed or incomplete check prevents the install even with a populated client cache. The check does not verify bytes in the npm cache or pnpm store. See [the install guide](./README.md#check-and-install-with-a-temporary-registry) for credentials, logs and exit codes.
+
 ### Temporary suspension of internal versions
 
 The delivery contract covers three related problems.
@@ -274,8 +276,13 @@ If a later block follows an earlier warning, the block supplies the reason code.
 From a trusted lockfile, prepare a candidate list and review its diff before committing it in the policy repository. Keep the previous list in the output file when regenerating it. Otherwise Miopa cannot compare the new hashes with the old ones.
 
 ```sh
-miopa generate-allowlist --lockfile ./package-lock.json --out ./miopa.allowlist.json
+miopa generate-allowlist --lockfile ./package-lock.json --out ./miopa.allowlist.json --plan
+miopa generate-allowlist --lockfile ./package-lock.json --out ./miopa.allowlist.json --apply <planId>
 ```
+
+For multiple consumers, replace `--lockfile ./package-lock.json` in both commands with `--projects ./miopa.projects.json` using the [same project list](#compare-projects). A new input set replaces the generated pins. An omitted project can lose its grants. The report lists project references and distinguishes removing a generated pin from losing effective access. Review manual rules, active shared constraints and conditional results as well as version and digest changes. Miopa refuses contradictory sources or digests for the same package version across the listed locks.
+
+The preview runs offline with the selected server settings and any required saved shared policy. Add `--policy-file` to evaluate a trusted candidate. This never activates a shared revision. The plan ID binds the inputs, existing output and review context. Substitute the full ID for `<planId>` after review. If anything relevant changes, preview again. The save step replaces only the specified local list. Check the actual clients with `miopa check --projects ./miopa.projects.json` before relying on these grants.
 
 Use `pnpm-lock.yaml` for pnpm. Copy the reviewed list, including its `packages` field, into the shared document's `allowlist`. The [allowlist schema](./miopa.allowlist.schema.json) applies to both lists. Use lowercase registry package names in the shared list. Invalid names and mixed-case keys fail validation. Pins cover the compressed registry archive. Use one canonical, padded SRI digest for each exact version. The generator selects SHA-512, SHA-384 or SHA-256 in that order. Legacy SHA-1 alone and audit logs alone supply version information only. Review digest-free pins separately. Miopa rejects duplicate JSON keys and inconsistent digests for the same name, version and hash algorithm across multiple lockfile entries, even if the strongest digest agrees. A digest identifies bytes and gives no assurance about the publisher or the safety of their code.
 

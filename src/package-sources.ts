@@ -114,14 +114,17 @@ export async function loadRegistryRouting(options: EffectiveOptions) {
     throw new Error("Upstream registry cannot point to Miopa itself.");
   }
   const configured = loadPackageSources(options.packageSources, selfRegistryUrls);
-  const npmConfig = await loadNpmConfig(options.cwd, { ignoredRegistries: selfRegistryUrls, upstreamRegistry: options.upstreamRegistry });
+  const credentialVariables = new Set<string>();
+  const npmConfig = await loadNpmConfig(options.cwd, {
+    ignoredRegistries: selfRegistryUrls, upstreamRegistry: options.upstreamRegistry, credentialVariables
+  });
   const importDirectory = importStoreDirectory(options.cwd, options.configPath);
   const imports = await readImportedArchives(importDirectory);
   const releases = releasePolicies(options.githubReleases, options.suspendedVersions);
   // Freeze .npmrc and the manual index at startup. Only release names and
   // source assignments may change when a new shared revision takes effect.
   const manualNames = new Set(imports.map(entry => entry.name));
-  function bindLocal(sources: PackageSources, names: Iterable<string>) {
+  function bindLocal(sources: PackageSources, names: Iterable<string>): PackageSources {
     const bound = new Map(sources);
     for (const name of [...manualNames, ...names]) {
       assertLocalAssignment(sources, npmConfig, name);
@@ -147,7 +150,7 @@ export async function loadRegistryRouting(options: EffectiveOptions) {
   if (options.sharedReleaseNames?.size && (options.localDir || imports.length)) {
     assertSharedArchives(options, await loadArchives());
   }
-  return { npmConfig, packageSources: bindLocal(configured, releases.keys()), reassign, selfRegistryUrls,
+  return { npmConfig, credentialVariables, packageSources: bindLocal(configured, releases.keys()), reassign, selfRegistryUrls,
     importDirectory, imports, releases, loadArchives, suspendedVersions: options.suspendedVersions };
 }
 

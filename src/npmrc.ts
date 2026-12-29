@@ -9,12 +9,14 @@ const DEFAULT_REGISTRY = "https://registry.npmjs.org/";
 type LoadNpmConfigOptions = {
   ignoredRegistries?: string[];
   upstreamRegistry?: string;
+  credentialVariables?: Set<string>;
 };
 
 type MutableNpmConfig = {
   defaultRegistry?: string;
   scopeRegistries: Record<string, string>;
   authEntries: Map<string, NpmAuthEntry>;
+  credentialVariables?: Set<string>;
 };
 
 export function normalizeRegistryUrl(value: string): string {
@@ -76,8 +78,9 @@ function setAuthProperty(
   config.authEntries.set(normalizedRegistryKey, entry);
 }
 
-function expandNpmrcValue(value: string): string {
+function expandNpmrcValue(value: string, credentialVariables?: Set<string>): string {
   return value.replace(/\$\{([a-zA-Z_][a-zA-Z_0-9]*)(\?)?\}/g, (_, key: string, optional?: string) => {
+    credentialVariables?.add(key.toLowerCase());
     const replacement = process.env[key];
     if (replacement !== undefined || optional) return replacement ?? "";
     throw new Error(`Missing environment variable ${key} used in .npmrc.`);
@@ -129,7 +132,7 @@ function parseLine(
   const registryKey = key.slice(0, colon);
   const normalized = normalizeRegistryKey(registryKey);
   if (![...ignoredRegistries.registryKeys].some(base => normalized.startsWith(base))) {
-    setAuthProperty(config, registryKey, properties[field as keyof typeof properties], expandNpmrcValue(value));
+    setAuthProperty(config, registryKey, properties[field as keyof typeof properties], expandNpmrcValue(value, config.credentialVariables));
   }
 }
 
@@ -158,6 +161,7 @@ export async function loadNpmConfig(
 ): Promise<NpmConfig> {
   const config: MutableNpmConfig = {
     scopeRegistries: {},
+    credentialVariables: options?.credentialVariables,
     authEntries: new Map<string, NpmAuthEntry>()
   };
   const ignoredRegistries = buildIgnoredRegistryState(options?.ignoredRegistries);

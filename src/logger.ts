@@ -1,17 +1,19 @@
-import { createWriteStream, type WriteStream } from "node:fs";
-
+import type { WriteStream } from "node:fs";
+import { open } from "node:fs/promises";
+import { finished } from "node:stream/promises";
 import type { AuditEvent } from "./types";
 
 export class AuditLogger {
-  private readonly logFileStream?: WriteStream;
+  private logFileStream?: WriteStream;
+  private completion?: Promise<Error | undefined>;
 
-  public constructor(logFilePath?: string) {
-    if (logFilePath) {
-      this.logFileStream = createWriteStream(logFilePath, {
-        encoding: "utf8",
-        flags: "w"
-      });
-    }
+  // Open only after the listener has been acquired. A second process must
+  // never truncate the audit log of the instance already using the port.
+  public async openFile(logFilePath: string): Promise<void> {
+    const file = await open(logFilePath, "w");
+    this.logFileStream = file.createWriteStream({ encoding: "utf8" });
+    // Observe asynchronous write failures immediately and surface them on close.
+    this.completion = finished(this.logFileStream, { cleanup: true }).then(() => undefined, (error: Error) => error);
   }
 
   public log(event: AuditEvent): void {
@@ -21,20 +23,9 @@ export class AuditLogger {
   }
 
   public async close(): Promise<void> {
-    if (!this.logFileStream) {
-      return;
-    }
-
-    await new Promise<void>((resolve, reject) => {
-      this.logFileStream!.end((error?: Error | null) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-
-        resolve();
-      });
-    });
+    this.logFileStream?.end();
+    const error = await this.completion;
+    if (error) throw error;
   }
 }
 

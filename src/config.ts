@@ -82,6 +82,11 @@ function parseArgs(args: string[], allowed: string[]): ParsedArgs {
     const key = arg.slice(2, equals < 0 ? undefined : equals);
     if (!arg.startsWith("--") || !allowed.includes(key)) throw new Error("Unknown command argument. See miopa help.");
     if (Object.hasOwn(parsed, key)) throw new Error(`Duplicate --${key} option.`);
+    if (key === "plan" || key === "json") {
+      if (equals >= 0) throw new Error("Unexpected value on a boolean option.");
+      parsed[key] = true;
+      continue;
+    }
     let value = equals < 0 ? undefined : arg.slice(equals + 1);
     if (value === undefined && args[index + 1] !== undefined && !args[index + 1].startsWith("--")) value = args[++index];
     if (value === undefined && key === "expose-request-id-header") parsed[key] = true;
@@ -246,8 +251,13 @@ export function resolveGenerateAllowlistCommandOptions(
   args: string[],
   cwd: string
 ): GenerateAllowlistCommandOptions {
-  const options = ["logs", "lockfile", "out"];
+  const options = ["logs", "lockfile", "projects", "out", "plan", "apply", "json", "server-dir", "config", "policy-file"];
   const parsed = parseArgs(args, options);
+  const reviewing = parsed.plan || parsed.apply;
+  if ((parsed.plan && parsed.apply) || (parsed.apply && !/^sha256:[0-9a-f]{64}$/.test(String(parsed.apply))) ||
+      (!reviewing && (parsed.json || parsed["server-dir"] || parsed.config || parsed["policy-file"]))) {
+    throw new Error("Choose --plan or --apply <planId> for a reviewed update.");
+  }
   const cliLogsPath = getString(parsed.logs, process.env.MIOPA_LOGS, undefined, undefined);
   const lockfilePath = getString(
     parsed.lockfile,
@@ -255,6 +265,10 @@ export function resolveGenerateAllowlistCommandOptions(
     undefined,
     undefined
   );
+  const projects = parsed.projects as string | undefined;
+  if (projects && (!reviewing || cliLogsPath || lockfilePath)) {
+    throw new Error("Use --projects with --plan or --apply and without --logs or --lockfile.");
+  }
   const outPath = getString(
     parsed.out,
     process.env.MIOPA_OUT,
@@ -266,10 +280,16 @@ export function resolveGenerateAllowlistCommandOptions(
     cwd,
     logsPath: cliLogsPath
       ? path.resolve(cwd, cliLogsPath)
-      : lockfilePath
+      : lockfilePath || projects
         ? undefined
         : path.resolve(cwd, "./miopa.log.jsonl"),
     lockfilePath: lockfilePath ? path.resolve(cwd, lockfilePath) : undefined,
-    outPath: path.resolve(cwd, outPath!)
+    ...(projects && { projectsPath: path.resolve(cwd, projects) }),
+    outPath: path.resolve(cwd, outPath!),
+    ...(reviewing && {
+      plan: !!parsed.plan, apply: parsed.apply as string | undefined, json: !!parsed.json,
+      serverDir: parsed["server-dir"] as string | undefined, config: parsed.config as string | undefined,
+      policyFile: parsed["policy-file"] as string | undefined
+    })
   };
 }
