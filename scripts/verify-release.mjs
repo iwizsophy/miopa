@@ -50,6 +50,14 @@ async function verifyArchive(bytes, developmentManifest) {
     "THIRD-PARTY-NOTICES.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", schema, example,
     "dist/cli.js", "dist/index.js", "dist/index.d.ts"
   ]);
+  // Require both languages and reject any other file that happens to be in docs/.
+  for (const topic of [
+    "getting-started", "configuration", "cli", "allowlist", "internal-packages", "github-releases",
+    "security", "shared-policy", "verification", "cache", "troubleshooting"
+  ]) {
+    expected.add(`docs/${topic}.md`);
+    expected.add(`docs/${topic}.ja.md`);
+  }
   for (const source of readdirSync("src", { recursive: true })) {
     if (!source.endsWith(".ts") || source.endsWith(".d.ts")) continue;
     const base = "dist/" + source.slice(0, -3).replaceAll("\\", "/");
