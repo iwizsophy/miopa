@@ -232,6 +232,7 @@ At each `miopa start`, Miopa selects the **highest stable version** in `versionR
 
 - `keepLatest` limits the number of previously downloaded, unprotected versions in the tracking range (default **3**, minimum **1**). On the first start Miopa fetches only the latest tracking version. With this example, if 1.4.0, 1.4.1 and 1.4.2 were already published, only 1.4.2 is fetched from the 1.x series.
 - `keepVersions` takes exact versions or npm semver ranges (default `[]`). Miopa fetches **all** matching stable releases and keeps them in addition to the ordinary limit. Use an exact version here for builds that rely on an older lockfile. The npm `latest` tag points to the highest stable version available locally, including protected and manually registered versions. To install from the tracking range specifically, use `npm install @company/tool@1.x`.
+- `requireAttestation` requires a [verified immutable release](#verify-an-immutable-release) with both assets (default `false`). With `onDemand: true`, startup verifies metadata for the selection and defers new archive downloads until clients request them.
 - `revalidateIntervalMinutes` sets how long Miopa can reuse a successful check of a cached release. Use a whole number from 0 to 5 (default 5). Set it to `0` to check on every request.
 - `offlineGraceHours` limits offline use to a whole number of hours from 0 to 72 (default 72), measured from the last successful check of each version. Set it to `0` to disable offline use.
 - Miopa stores archives in the user's cache outside the project. Set `MIOPA_RELEASE_CACHE_DIR` to an absolute directory to choose the location. The config path, package name, repository and asset pattern identify the cache. Miopa prunes old archives after a successful update and keeps their checksums to detect replacements. [Changes to release availability](#what-happens-if-a-release-disappears) take precedence over retention settings.
@@ -244,7 +245,7 @@ For the default `enforce` mode, create `miopa.allowlist.json` with `{"packages":
 
 ### Fetch missing releases during installation
 
-Set `onDemand` to `true` for each package that needs older versions or releases published while Miopa is running. The default is `false`. Startup selection stays the same. For example, two dependencies can require `@framework/core` 1.x and 2.x in the same installation.
+Set `onDemand` to `true` for each package that needs older versions or releases published while Miopa is running. The default is `false`. Startup selects the same versions with either setting. For example, two dependencies can require `@framework/core` 1.x and 2.x in the same installation.
 
 ```json
 {
@@ -266,7 +267,20 @@ Register each internal dependency under its own exact name in `githubReleases` o
 - When a client asks for a version list, Miopa checks GitHub for stable releases matching `versionRange` or `keepVersions`. For versions without a local archive, it reads the [release metadata](#publish-and-refresh-release-metadata) if available. npm or pnpm chooses a version from the returned manifests. Even a frozen pnpm install can request this list.
 - New Miopa URLs include the version and SHA-512. A direct request from `npm ci` can fetch just the locked version on a cache miss. Standard paths such as `/@framework/core/-/core-1.6.0.tgz` also work if routed to this proxy. Digest-only URLs under `/-/miopa-local/` may require scanning candidates. Use `miopa doctor --project ./app --server-dir ./gate` to check for lockfile URLs that bypass Miopa. Miopa does not rewrite lockfiles or follow arbitrary URLs.
 - Before listing a version without a local archive, Miopa checks that GitHub still lists the matching asset with the expected size and SHA-256.
-- Downloads use the startup verification rules. Use `keepVersions` to download older versions before going offline. Only verified archives within the offline grace period are available during an outage. Miopa never falls back to the public registry for these packages.
+- Downloads use the startup verification rules. Before going offline, add older versions to `keepVersions`. If both `onDemand` and `requireAttestation` are enabled, also request each archive through Miopa while online. Only verified archives within the offline grace period are available during an outage. Miopa never falls back to the public registry for these packages.
+
+### Verify an immutable release
+
+Before publishing, check the final archive and its metadata with `miopa release verify`. Attach **both** files to the draft and publish an [immutable release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases). Once published, its assets cannot be amended. If an immutable release lacks metadata, publish a corrected version.
+
+For consumers, install a GitHub CLI that supports [`gh release verify`](https://cli.github.com/manual/gh_release_verify) on PATH and [authenticate to GitHub.com](#authenticate-to-a-private-release-repository), even for a public release. Check access in the actual repository first. To require verification for `@framework/core`, add `"requireAttestation": true` next to `"onDemand": true` in its mapping. Restart after local changes. For shared mappings you can also set `sharedPolicy.requireAttestation` on each machine.
+
+Miopa matches GitHub's verified release statement against the repository, release ID, tag, tag commit and SHA-256 of both the `.tgz` and `.tgz.metadata.json`. It checks the metadata against the listed archive. This establishes which files belong to a release. It does not identify the build workflow or certify the safety of the code.
+
+- With both options enabled, startup and version listings fetch evidence and metadata without downloading new archives. Miopa checks the actual bytes and manifest on a package request. To test downloads without installing or populating the cache, use `check --verify-archives`.
+- The server can reuse a matching verified release and metadata. Offline use also requires a valid access grant and cached bytes. Existing access checks and emergency suspensions still apply. To fetch fresh evidence use `miopa refresh`.
+- Missing or conflicting evidence prevents distribution, including from a warm cache. A loose or imported copy of **any** version of the same package conflicts with the requirement. Miopa never sends the reserved name to public npm. See [preview verification requirements](#preview-verification-requirements) before enabling this option.
+
 
 ### Publish and refresh release metadata
 
@@ -320,7 +334,7 @@ Use a trusted shared policy and grant read access to the mapped GitHub repositor
 Miopa queries only repositories needed to check assigned dependencies or locked versions. If it sees the proposed tag in the target repository, the published archives and metadata must match the local files by name, size and SHA-256. A mismatch gives `RELEASE_TAG_CONFLICT` and invalidates the simulation. Publish changed files under a new version. An offline check or a check that never needs the target repository cannot detect a tag conflict.
 
 - Miopa follows npm aliases and checks assigned runtime, optional and peer dependencies. It skips development dependencies and unassigned names. Use a boolean for `peerDependenciesMeta.<name>.optional`. The string `"false"` is invalid. A local or registry assignment without a GitHub mapping needs separate review.
-- For each matching stable version available on a fresh workstation, Miopa reads the verified local manifest or downloads its `.tgz.metadata.json`. It checks the sidecar against GitHub's size and SHA-256, then checks the package identity and archive details. A missing sidecar now gives `REVIEW` even when the archive is listed. A corrupt one gives `FAIL`.
+- For each matching stable version available on a fresh workstation, Miopa reads the verified local manifest or downloads its `.tgz.metadata.json`. It checks the sidecar against GitHub's size and SHA-256, then checks the package identity and archive details. A missing sidecar gives `REVIEW` by default and `FAIL` when that dependency requires a release attestation. A corrupt sidecar gives `FAIL`. Check attestations for the proposed files after publication.
 - Different outcomes across eligible versions require review. Miopa leaves version resolution to npm and pnpm. When a dependency path revisits the same name and version, it stops that path and marks `cycle`. It still checks other branches.
 
 The JSON `dependencies` array includes `dependencyPath` from the proposed package to each result. Each step identifies the package by `name` and, when resolved, `version`. Dependency steps include `kind`, `optional`, and the requested `range` and `alias` when applicable. Problems include `reasonCode` and `suggestions`. Inspect the deepest failing path first. A required `FAIL` or `REVIEW` returns 1. Findings through optional dependencies give `WARN` and allow success. Access errors or incomplete checks take precedence and return 2. Miopa limits inspection to 64 dependency levels, 10,000 dependency results and 32 MiB of remote metadata per run.
@@ -348,9 +362,9 @@ Miopa compares the current listings with the proposed tag added, under the same 
 
 #### Add metadata to an existing release
 
-The filename must match the archive name exactly, including `.tgz`, followed by `.metadata.json`. To add metadata to an existing release, use its original archive and upload only the JSON. The generator refuses to overwrite a different file. The UTF-8 JSON (up to 1 MiB) contains `schemaVersion: 1`, the normalized package manifest including dependencies, and the archive's name, size, SHA-256 and SHA-512 integrity. Review the manifest before sharing it.
+The filename must match the archive name exactly, including `.tgz`, followed by `.metadata.json`. To add metadata to an existing **mutable** release, use its original archive and upload only the JSON. The generator refuses to overwrite a different file. The UTF-8 JSON (up to 1 MiB) contains `schemaVersion: 1`, the normalized package manifest including dependencies, and the archive's name, size, SHA-256 and SHA-512 integrity. Review the manifest before sharing it.
 
-With `onDemand: true`, startup still fetches the latest matching archive and those selected by `keepVersions`. For other versions, Miopa downloads only missing, changed or damaged metadata. The SQLite cache survives restarts and ordinary archive eviction. `keepLatest` limits retained archives. If a release has no JSON, Miopa inspects its archive and caches the result. The first lookup can still download every such archive.
+With `onDemand: true` and the default `requireAttestation: false`, startup still fetches the latest matching archive and those selected by `keepVersions`. For other versions, Miopa downloads only missing, changed or damaged metadata. The SQLite cache survives restarts and ordinary archive eviction. `keepLatest` limits retained archives. If a release has no JSON, Miopa inspects its archive and caches the result. The first lookup can still download every such archive. Requiring attestations disables this fallback.
 
 Only use publishers you trust. Clients see the dependencies before the archive arrives. Miopa checks the JSON against GitHub's SHA-256 and the archive's identity. It verifies the actual manifest and SHA-512 before serving the archive. Invalid JSON excludes that candidate without falling back to the archive. Once a mismatch is known, Miopa rejects the same pair of files even after a restart.
 
@@ -361,7 +375,7 @@ miopa refresh
 miopa refresh @framework/core --config ./miopa.config.json
 ```
 
-With `onDemand: true`, `miopa refresh` also fetches all eligible JSON files again, even if unchanged. For releases without JSON it checks retained archives or downloads missing ones for inspection. With `onDemand: false`, it checks existing entries without fetching new packages or metadata files. A failed refresh keeps the previous metadata except where the rules below require removal. The command continues with other packages and exits with an error if any failed.
+With `onDemand: true`, `miopa refresh` fetches all eligible JSON files again, even if unchanged. Without an attestation requirement it can inspect a retained or downloaded archive when JSON is missing. With `onDemand: false`, it checks existing entries only. When evidence is required, both modes recheck the attestation and metadata. A failed refresh keeps previous metadata unless the rules below require removal. A failed verification can also suspend access until verification succeeds. The command continues with other packages and exits with an error if any failed.
 
 ### What happens if a release disappears?
 
@@ -383,7 +397,7 @@ These checks cover the GitHub Releases cache managed by Miopa. They do not remov
 
 ### Authenticate to a private release repository
 
-Run these steps on the machine and under the account that starts Miopa. Replace `company/tool` with the `repository` from your configuration. Public releases also support anonymous access.
+Run these steps on the machine and under the account that starts Miopa. Replace `company/tool` with the `repository` from your configuration. Public releases support anonymous reads except when verifying attestations.
 
 **With GitHub CLI.** Install the CLI, then sign in with a GitHub account that can read the repository. If you are already signed in, start with the second command. The last command lists release tags and checks read access to this particular repository. [GitHub CLI installation](https://cli.github.com/) · [CLI sign-in](https://cli.github.com/manual/gh_auth_login)
 
@@ -513,7 +527,7 @@ miopa doctor @team/widget --server-dir ../gate --check-github
 
 By default, `doctor` checks local routes. Add `--check-github` to see the credential source without the token, check the live shared policy and inspect the release repositories. This works before the first sync, even without a lockfile. In `enforce` mode provide the local allowlist. A package name limits release checks to that name and its alias targets.
 
-Miopa checks the latest matching stable release and versions covered by `keepVersions`. With `onDemand`, it checks all eligible versions. It reads asset listings, including sizes and SHA-256 declarations, without downloading the archives or their metadata files. It does not update caches. A private repository may look missing when access is denied. Check the repository name and read permissions. A GitHub finding (`FAIL`) returns 1. An incomplete diagnosis (`ERROR`), including a temporary outage or invalid configuration, returns 2 and takes precedence.
+Miopa checks the latest matching stable release and versions covered by `keepVersions`. With `onDemand`, it checks all eligible versions. It reads asset listings, including sizes and SHA-256 declarations. For required attestations it also verifies the statement and downloads the metadata JSON. It never downloads archives or updates caches during diagnosis. A private repository may look missing when access is denied. Check the repository name and read permissions. A GitHub finding (`FAIL`) returns 1. An incomplete diagnosis (`ERROR`), including a temporary outage or invalid configuration, returns 2 and takes precedence.
 
 ## Check and install with a temporary registry
 
@@ -549,7 +563,7 @@ Use the same `--project`, `--server-dir`, `--config`, `--manager`, `--gate-url` 
 
 - By default, Miopa checks registry policy. It uses local OSV data and fetches public npm metadata only when it needs a publication date. Use `--offline` to prevent registry requests. If Miopa needs a publication date in that mode, it reports `ERROR`.
 - Miopa checks manual archives locally. If the hash differs from the one recorded for the same GitHub release, Miopa reports `BLOCK` even after the cached archive has been evicted.
-- By default, Miopa checks the GitHub Releases cache without contacting GitHub. If the cache needs online verification, retry with `--check-github` to check release and asset listings. This option cannot be combined with `--offline` and does not update the cache or extend the offline deadline.
+- By default, Miopa checks the GitHub Releases cache without contacting GitHub. If the cache needs online verification, retry with `--check-github` to check release and asset listings. When attestations are mandatory, offline checks require recorded proof and matching metadata. Online checks verify the statement and published metadata again. This option cannot be combined with `--offline` and does not update the cache or extend the offline deadline.
 
 Add `--verify-archives` for an online check of the actual files. Miopa downloads eligible registry archives and GitHub release assets, even for a cached release. It checks the package name and version, lockfile integrity, registry pins and distribution hashes where available. It verifies GitHub's size and SHA-256 and compares any published metadata with the archive. Registry version checks include build identifiers such as `+cpu.1`. For a registry archive, Miopa requires at least one of a lockfile integrity value, an approved pin or a registry integrity value. Registry downloads and redirects must stay within the configured origin and base path.
 
@@ -564,6 +578,22 @@ Use `--json` for per-package results in `packages`, counts in `summary` and the 
 | 2 | `ERROR` (incomplete check) or invalid input. This takes precedence over exit 1. |
 
 If npm's `replace-registry-host` is a full URL matching the locked archive's host and path prefix, Miopa reports `ERROR`. Check that setting for your installed npm version because rewrite behavior varies by version.
+
+### Preview verification requirements
+
+After registering [trusted policy keys](./POLICY.md#sign-and-verify-a-shared-policy), compare the current settings with mandatory signatures for any shared policy and mandatory attestations for every configured GitHub package.
+
+```sh
+miopa doctor --server-dir ../gate --check-github --preview-verification --json
+miopa check --projects ./miopa.projects.json --server-dir ../gate --preview-verification --json
+```
+
+`doctor` checks live sources, including eligible releases outside the locks. Its JSON separates `current` and `required`. See `routes` for routing problems, the affected settings and suggested fixes. `check` evaluates the actual project locks with the registry and numeric loopback address that `miopa run` requires. It tries GitHub online and can use a still-valid saved policy during an outage. Neither command applies a revision, changes settings, renews cache deadlines or starts an installation.
+
+In `check` JSON compare `currentStatus` with `status` on each package. The latter drives the project result. See `reasonCode`, `suggestions` and `verification.currentExitCode`. `verification.signature` distinguishes `VERIFIED`, `OFFLINE`, `REJECTED`, `UNCONFIRMED` and `NOT_CONFIGURED` (no shared policy). Even for empty locks, `verification.currentFailure` explains what prevents startup today. `verification.failure` gives the reason and suggested actions under enforcement. For example, a package can change from `REMOTE` to `BLOCK` with `GITHUB_ATTESTATION_MISSING`. Publish both assets on an immutable release before switching it on. `ERROR` means the check could not finish. Resolve access or CLI problems and retry.
+
+`REMOTE` still leaves the archive contents unchecked. Add `--verify-archives` to `check` for a download test. The preview implies `--check-github`. Do not combine it on `check` with `--offline`, `--fresh-github`, `--policy-file`, `--check-npm`, `--registry` or `--gate-url`. Recheck after changing the policy, release or client settings. `miopa run` performs its own checks even when the client cache is full.
+
 
 ### Can a new machine fetch a locked GitHub release?
 
@@ -745,6 +775,8 @@ Add `sharedPolicy` to the local `miopa.config.json`. Replace the repository name
 
 Only `repository` is required. The example shows the defaults for the other fields. Set `ref` to choose a branch, tag or commit.
 
+To authenticate the policy, [sign it and distribute the public key separately](./POLICY.md#sign-and-verify-a-shared-policy). Add the key to `sharedPolicy.trustedKeys`, [preview the impact](#preview-verification-requirements), then enable `sharedPolicy.requireSignature`. Both files must be at the same commit. Signing the policy and [verifying a release](#verify-an-immutable-release) are independent, opt-in controls.
+
 Run `miopa update-policy` from the server directory to refresh the local copy before diagnostics in CI. In the default `enforce` mode, prepare your local allowlist first. The running server checks the shared file at the next scheduled refresh. Restart Miopa to apply changes to local settings, `.npmrc`, the local allowlist or registered archives.
 
 ```sh
@@ -759,7 +791,7 @@ miopa start --config ./miopa.config.json
 - If access is revoked, the policy expires, content is invalid or a revision is rolled back or edited in place, Miopa refuses to start or suspends delivery on the running server (HTTP 503). Restore access or publish a corrected higher revision and run `miopa update-policy`.
 - A running server remembers the last accepted revision and file hash even if the cache disappears. Keep the policy cache across restarts so Miopa can still detect rollbacks.
 
-`doctor`, `check`, `explain`, `scan`, `import` and `refresh` normally use the cached policy. `doctor --check-github` and `doctor --setup` read the live policy. `check --policy-file` uses a candidate. On `check`, `--check-github` queries only GitHub Releases. `diff` compares local references and intervals without fetching policy content. See [shared policy details](./POLICY.md).
+`doctor`, `check`, `explain`, `scan`, `import` and `refresh` normally use the cached policy. `doctor --check-github` and `doctor --setup` read the live policy. `check --policy-file` uses a candidate. On `check`, `--check-github` alone queries only GitHub Releases. `check --preview-verification` also reads the shared policy from GitHub. `diff` compares local references and intervals without fetching policy content. See [shared policy details](./POLICY.md).
 
 ### Share GitHub Releases mappings
 
@@ -794,6 +826,8 @@ miopa policy validate --file next.policy.json
 
 Miopa proposes a new revision of `miopa.policy.json` on standard output. If the default file is absent, it starts at revision 1. An explicit `--file` must exist. Always redirect to a different file. Review the proposed source and run `miopa policy diff` after placing the candidate in your working tree.
 
+Add `--require-attestation` to verify the selected release and propose a rule with `requireAttestation: true`. Check the remaining eligible versions with `miopa doctor --check-github --preview-verification`.
+
 Miopa selects the highest stable version in range and validates the matching metadata against GitHub's file information. It downloads only the metadata and enables `onDemand` in the proposal. Use `--package` to require the expected name. For multiple packages or a nonstandard filename, specify `--asset-pattern "core-*.tgz"`. When ranges overlap in the same repository, Miopa also checks older releases for ambiguous tags or asset matches. Failures leave standard output empty and report errors on standard error. The optional `--keep-latest` prints a separate configuration hint on standard error. Merge it into the workstation's existing `sharedPolicy` to change retention for **all** shared packages. See the [policy guide](./POLICY.md#generate-a-mapping).
 
 ### Keep retired names private
@@ -817,7 +851,7 @@ miopa policy diff --base origin/main
 miopa policy diff --base origin/main --lockfile ../app/package-lock.json --json
 ```
 
-`validate` checks the candidate alone. `diff` checks the revision against Git and flags routing, allowlist and security changes that need review. An optional npm or pnpm lockfile shows changes in decisions for locked registry versions. Neither command uses the server cache or the network. Exit codes are 0 for no findings, 1 for changes requiring review and 2 for invalid input or a failed comparison. See the [review guide](./POLICY.md#review-a-policy-change) for limitations and CI output.
+`validate` checks the candidate alone. `diff` checks the revision against Git and flags routing, allowlist and security changes that need review. An optional npm or pnpm lockfile shows changes in decisions for locked registry versions. Neither command uses the server cache or the network. Exit codes are 0 for no findings, 1 for changes requiring review and 2 for invalid input or a failed comparison. For example, requiring a release attestation changes eligible versions from `ALLOW GitHub` to `REVIEW GitHub attestation`. See the [review guide](./POLICY.md#review-a-policy-change) for limitations and CI output.
 
 #### Review several projects together
 
@@ -876,7 +910,7 @@ miopa policy diff --base origin/main --projects ./miopa.projects.json
 miopa release impact @team/widget@1.4.2 --projects ./miopa.projects.json --policy-file ./miopa.policy.json --json
 ```
 
-Review the policy source before passing `--policy-file` to `release impact`. Miopa simulates stopping that version even if the policy does not yet list it as suspended. For a shared `local` assignment you can also simulate an exact prerelease version. For a matching GitHub package it reads release and asset listings, without fetching archives or changing the lock. A candidate is a suggestion. If the lock pins 1.4.2, a frozen install still needs that exact version. Update the dependency or its parent as needed, regenerate the lock and run `miopa check --fresh-github`. See the [recovery guide](./POLICY.md#preview-and-recover-from-a-suspension).
+Review the policy source before passing `--policy-file` to `release impact`. Miopa simulates stopping that version even if the policy does not yet list it as suspended. For a shared `local` assignment you can also simulate an exact prerelease version. For a matching GitHub package it reads release and asset listings. If attestations are required, only replacements with a verified statement and matching published metadata qualify. Miopa leaves the lock unchanged and downloads no archive bodies. A candidate is a suggestion. If the lock pins 1.4.2, a frozen install still needs that exact version. Update the dependency or its parent as needed, regenerate the lock and run `miopa check --fresh-github`. See the [recovery guide](./POLICY.md#preview-and-recover-from-a-suspension).
 
 Once each Miopa instance accepts the revision, it omits 1.4.2 from metadata and `latest` and refuses old URLs, cached copies and manual archives. The rule overrides `keepVersions` and on-demand downloads. Other approved versions remain eligible. Miopa never falls back to the public registry. Offline clients may still be on the prior policy. Miopa cannot recall installed copies or clear npm and pnpm caches.
 
@@ -901,7 +935,7 @@ miopa cache list
 miopa cache verify --json
 ```
 
-Both commands work locally without a running server. `list` ranks packages by payload size and breaks it down by source and version. It includes former repositories and patterns in this configuration's database. It shows retention, last check, offline deadline and restrictions. Archive and metadata bytes are separate from the total file sizes of SQLite, its write-ahead log and shared memory. Digest-only history is excluded from payloads.
+Both commands work locally without a running server. `list` ranks packages by payload size and breaks it down by source and version. It includes former repositories and patterns in this configuration's database. It shows retention, last check, offline deadline and restrictions. When attestations are required, `[restricted]` also covers missing verification records and records that do not match the archive and metadata digests. Start Miopa online to recheck versions from a previous configuration. Archive and metadata bytes are separate from the total file sizes of SQLite, its write-ahead log and shared memory. Digest-only history is excluded from payloads.
 
 `verify` runs SQLite's integrity check and checks stored archive hashes, package names, versions, metadata and policy suspensions. With both files present, it compares the manifests, size and integrity. Metadata alone cannot establish that the original body is still available.
 
@@ -918,7 +952,7 @@ miopa cache prune --projects ./miopa.projects.json --keep-latest 2
 miopa cache prune --projects ./miopa.projects.json --keep-latest 2 --apply
 ```
 
-Prune protects referenced versions across sources, including aliases and direct requests for standard npm or Miopa hash URLs. It also keeps `keepVersions` and the newest N other eligible cached bodies per source. Restricted and suspended versions do not count toward N. **The one-time minimum defaults to 1.** It can remove older bodies within the configured `keepLatest` count without changing that setting. Only unreferenced bodies with an on-demand route and a matching GitHub listing are candidates. Startup-only, inactive, restricted and suspended entries stay out of cleanup. Miopa checks GitHub listings without downloading archive bodies. `ON_DEMAND` describes the current listing and cannot guarantee a future download or offline access.
+Prune protects referenced versions across sources, including aliases and direct requests for standard npm or Miopa hash URLs. It also keeps `keepVersions` and the newest N other eligible cached bodies per source. Restricted and suspended versions do not count toward N. **The one-time minimum defaults to 1.** It can remove older bodies within the configured `keepLatest` count without changing that setting. Only unreferenced bodies with an on-demand route and a matching GitHub listing are candidates. Startup-only, inactive, restricted and suspended entries stay out of cleanup. Miopa checks GitHub listings and any required release statements and published metadata without downloading archive bodies. `ON_DEMAND` describes the current listing and cannot guarantee a future download or offline access.
 
 An unreadable or ambiguous lockfile, an inconclusive GitHub check or an integrity conflict blocks the entire cleanup. This includes a mismatch between a cached manifest and the archive. Check `unknownProjects` for unresolved references and `projects`, `availability` and `reason` for each decision. `reclaimableBytes` counts selected archive payloads. File sizes may shrink by a different amount. Metadata, digest history, name reservations and access records remain intact.
 
@@ -930,7 +964,7 @@ miopa cache repair --apply
 miopa cache verify
 ```
 
-Repair checks GitHub listings only for eligible damaged entries. A preview does not download archives. With `--apply`, Miopa downloads each candidate, verifies the recorded SHA-256, identity and available metadata, and restores only previously stored components. A legacy archive can supply derived metadata. An interrupted lookup or download, including a file disappearing after listing, holds back all writes. If downloaded contents fail validation, Miopa skips that version and can restore other verified entries. Review the `reason` on each `SKIP` entry.
+Repair checks GitHub listings only for eligible damaged entries. A preview does not download archives. With `--apply`, Miopa downloads each candidate, verifies the recorded SHA-256, identity and available metadata, and restores only previously stored components. When attestations are required, both preview and apply verify the release statement and download the published metadata. Only sources with optional attestations can use metadata derived from a legacy archive. An interrupted lookup or download, including a file disappearing after listing, holds back all writes. If downloaded contents fail validation, Miopa skips that version and can restore other verified entries. Review the `reason` on each `SKIP` entry.
 
 Miopa never resets the digest history, renews access, or automatically rebuilds a damaged database. Keep the original files if SQLite or a digest record cannot be verified.
 

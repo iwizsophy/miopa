@@ -1,7 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import path from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import semver from "semver";
+import { githubCli } from "./github-cli";
+import { bindAttestation, requireImmutable, verifyReleaseStatement, type VerifiedStatement } from "./release-attestation";
+import type { ReleaseFiles } from "./release-metadata";
 import { MissingReleaseArchive, type CheckedAsset, type ReleaseAsset, type ReleaseTag } from "./github-release-policy";
 
 const api = "https://api.github.com";
@@ -15,8 +19,9 @@ export async function githubAuthentication() {
   if (process.env.GH_TOKEN) return { source: "GH_TOKEN", token: process.env.GH_TOKEN };
   if (process.env.GITHUB_TOKEN) return { source: "GITHUB_TOKEN", token: process.env.GITHUB_TOKEN };
   try {
-    const result = await promisify(execFile)("gh", ["auth", "token", "--hostname", "github.com"],
-      { timeout: 5_000, windowsHide: true, encoding: "utf8" });
+    const executable = await githubCli();
+    const result = await promisify(execFile)(executable, ["auth", "token", "--hostname", "github.com"],
+      { cwd: path.dirname(executable), timeout: 5_000, windowsHide: true, encoding: "utf8" });
     const token = result.stdout.trim();
     if (token) return { source: "GitHub CLI", token };
   } catch {
@@ -157,6 +162,8 @@ function hasAssetIdentity(item: Partial<ReleaseAsset> | null): boolean {
 export class GitHubReleases {
   private readonly catalogs = new Map<string, Promise<ReleaseTag[]>>();
   private readonly revisions = new Map<string, number>();
+  private readonly statements = new Map<string, Promise<{ statement: VerifiedStatement; commit: string }>>();
+  private readonly metadataDownloads = new Map<string, Promise<Buffer>>();
   private readonly assetLists = new Map<string, Promise<ReleaseAsset[]>>();
   readonly credential: string;
 
@@ -233,6 +240,9 @@ export class GitHubReleases {
   private forget(repository: string) {
     this.session.forget(repository);
     this.catalogs.delete(repository);
+    for (const entries of [this.statements, this.metadataDownloads]) {
+      for (const key of entries.keys()) if (key.startsWith(repository + ":")) entries.delete(key);
+    }
     for (const key of this.assetLists.keys()) {
       if (key.startsWith(repository + ":")) this.assetLists.delete(key);
     }
@@ -303,7 +313,7 @@ export class GitHubReleases {
   }
 
   private async listTags(repository: string): Promise<ReleaseTag[]> {
-    const rows = await this.pages<{ id: number; tag_name: string; draft: boolean; prerelease: boolean; assets?: ReleaseAsset[] }>(
+    const rows = await this.pages<{ id: number; tag_name: string; draft: boolean; prerelease: boolean; immutable?: boolean; assets?: ReleaseAsset[] }>(
       repository, "");
     const tags: ReleaseTag[] = [];
     for (const row of rows) {
@@ -311,7 +321,8 @@ export class GitHubReleases {
           typeof row.tag_name !== "string") throw new Error("Invalid GitHub release entry.");
       const tag = semver.parse(row.tag_name);
       if (!row.draft && !row.prerelease && tag && !tag.prerelease.length) {
-        tags.push({ id: row.id, version: tag.version, tagName: row.tag_name, ...(Array.isArray(row.assets) &&
+        tags.push({ id: row.id, version: tag.version, tagName: row.tag_name, ...(row.immutable === true && { immutable: true }),
+          ...(Array.isArray(row.assets) &&
           row.assets.every(hasAssetIdentity) && { assets: row.assets }) });
       }
     }
@@ -327,6 +338,45 @@ export class GitHubReleases {
       this.assetLists.set(key, listing);
     }
     return listing;
+  }
+
+  private async verifiedTag(repository: string, name: string) {
+    // target_commitish can be a branch or unused when the tag already exists.
+    const url = new URL("/repos/" + repository + "/commits/tags/" + encodeURIComponent(name), api);
+    const response = await this.request(url, "application/vnd.github.sha");
+    if (response.status !== 200 || response.headers.has("content-range")) {
+      return this.reject(repository, response, "GitHub release commit", new GitHubIntegrityError("GitHub release tag missing."));
+    }
+    const commit = (await readText(response)).trim();
+    if (!/^[0-9a-f]{40}$/.test(commit)) throw new GitHubIntegrityError("Invalid GitHub tag commit.");
+    this.beforeRequest?.();
+    const statement = await verifyReleaseStatement(repository, name, this.token);
+    return { commit, statement };
+  }
+
+  async attest(repository: string, tag: ReleaseTag, files: ReleaseFiles) {
+    const { name } = requireImmutable(tag, files);
+    const key = repository + ":" + tag.id + ":" + name;
+    let pending = this.statements.get(key);
+    if (!pending) {
+      pending = this.verifiedTag(repository, name);
+      this.statements.set(key, pending);
+    }
+    const { statement, commit } = await pending;
+    return bindAttestation(statement, repository, tag, commit, files);
+  }
+
+  // Multiple packages or projects can use one release. Bound the memory for
+  // shared JSON reads to 16 entries, each limited to 1 MiB by releaseFiles.
+  publishedMetadata(repository: string, asset: CheckedAsset) {
+    const key = repository + ":" + asset.id + ":" + asset.digest + ":" + asset.size;
+    let pending = this.metadataDownloads.get(key);
+    if (!pending) {
+      pending = this.download(repository, asset, new GitHubIntegrityError("Published release metadata missing."));
+      if (this.metadataDownloads.size >= 16) this.metadataDownloads.delete(this.metadataDownloads.keys().next().value!);
+      this.metadataDownloads.set(key, pending);
+    }
+    return pending;
   }
 
   // After a failed archive GET, the release and its asset list may still

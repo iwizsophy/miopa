@@ -9,6 +9,8 @@ import { cacheUsage, runCache } from "../src/cache-command";
 import { resolveStartCommandOptions } from "../src/config";
 import { GitHubReleases } from "../src/github-releases";
 import { inspectArchive } from "../src/local-packages";
+import { releasePolicies } from "../src/github-release-policy";
+import { ReleaseAccess } from "../src/release-access";
 import { ReleaseCache, releaseCacheFile, sha256, sourceKey } from "../src/release-cache";
 import { policyDigest, policyFile } from "../src/policy-store";
 import { encodeMetadata } from "../src/release-metadata";
@@ -141,6 +143,50 @@ it("previews by default, then removes only confirmed, unreferenced bodies while 
   expect(snapshot()).toEqual({ ...before,
     archives: before.archives.map(row => row.version === removable ? { ...row, bytes: null } : row) });
   expect(await prune("--apply")).toMatchObject({ exitCode: 0, reclaimableBytes: 0, removedBytes: 0 });
+});
+
+it("never counts legacy grants toward the verified minimum after requiring attestations", async () => {
+  const settings = { [name]: { ...rule, onDemand: true, requireAttestation: true } };
+  await writeFile(path.join(cwd, "miopa.config.json"), JSON.stringify({ githubReleases: settings }));
+  const strict = releasePolicies(settings).get(name)!;
+  async function confirm(version: string) {
+    const archive = asset(version);
+    const metadata = encodeMetadata(await inspectArchive("tool.tgz", bodies.get(version)!), archive, "published");
+    db.prepare("INSERT OR REPLACE INTO metadata VALUES (?, ?, ?, 0, ?, ?)")
+      .run(key, version, archive.digest, sha256(metadata), metadata);
+    new ReleaseAccess(db).confirm(strict, key, version, Date.now(), 0, new GitHubReleases(token).credential, {
+      repository: strict.repository, releaseId: versions.indexOf(version) + 1, tag: "v" + version, commit: "ab".repeat(20),
+      archive, metadata: { name: archive.name + ".metadata.json", size: metadata.length, digest: sha256(metadata) }
+    });
+  }
+  await confirm(removable);
+  const before = snapshot();
+  const list = JSON.parse((await runCache(["list", "--json"], cwd)).lines[0]);
+  expect(list.sources[0].versions).toMatchObject([
+    { version: latest, restricted: true }, { version: removable, restricted: false },
+    { version: older, restricted: true }, { version: pinned, restricted: true }
+  ]);
+  const plan = await prune("--apply");
+  expect(plan).toMatchObject({ exitCode: 0, removedBytes: 0 });
+  expect(plan.entries[0]).toMatchObject({ version: latest, reason: "RESTRICTED" });
+  expect(plan.entries[1]).toMatchObject({ version: removable, reason: "KEEP_LATEST" });
+  expect(request).not.toHaveBeenCalled();
+  expect(snapshot()).toEqual(before);
+
+  // Once the newest grant is verified, an absent remote sidecar on the
+  // previous release must still stop deletion of the local copy.
+  await confirm(latest);
+  const verified = snapshot();
+  const changed = await prune("--apply");
+  expect(changed).toMatchObject({ exitCode: 1, removedBytes: 0 });
+  expect(changed.entries[1]).toMatchObject({ availability: "CONFLICT", decision: "KEEP" });
+  expect(snapshot()).toEqual(verified);
+
+  // An old process can replace a descriptor with a locally derived copy.
+  db.prepare("UPDATE metadata SET derived=1 WHERE version=?").run(latest);
+  db.prepare("UPDATE metadata SET digest=? WHERE version=?").run(sha256(Buffer.of(0)), removable);
+  const altered = JSON.parse((await runCache(["list", "--json"], cwd)).lines[0]);
+  expect(altered.sources[0].versions.every((entry: { restricted: boolean }) => entry.restricted)).toBe(true);
 });
 
 it("honors an explicit retained count and skips restricted versions without contacting GitHub", async () => {

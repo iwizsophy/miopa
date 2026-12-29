@@ -8,6 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { releaseCacheTestOptions } from "./release-cache-options";
 import { resolveStartCommandOptions } from "../src/config";
+import { GitHubCheck } from "../src/check-github";
+import { runCache } from "../src/cache-command";
+import { prepareGitHubDiagnosis, diagnoseReleases } from "../src/doctor-github";
+import { runImport } from "../src/import-package";
+import * as attestations from "../src/release-attestation";
 import { releasePolicies } from "../src/github-release-policy";
 import { releaseCacheFile, sha256, sourceKey } from "../src/release-cache";
 import { runGenerateMetadata } from "../src/release-metadata";
@@ -35,6 +40,9 @@ describe("GitHub release metadata", releaseCacheTestOptions, () => {
   let downloads: string[];
   let listings: string[];
   let online: boolean;
+  let immutable: boolean;
+  let status: number;
+  let commit: string;
   let apps: Awaited<ReturnType<typeof createServer>>[];
   let config: string;
 
@@ -94,6 +102,9 @@ describe("GitHub release metadata", releaseCacheTestOptions, () => {
     dbPath = releaseCacheFile(await resolveStartCommandOptions([], root));
     apps = [];
     releases = [];
+    immutable = false;
+    commit = "1a".repeat(20);
+    status = 200;
     downloads = [];
     listings = [];
     online = true;
@@ -104,10 +115,12 @@ describe("GitHub release metadata", releaseCacheTestOptions, () => {
         throw new Error("Unexpected request");
       }
       if (!online) throw new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } });
+      if (url.pathname.startsWith("/repos/team/core/commits/tags/v")) return new Response(commit);
       if (url.pathname === endpoint) {
+        if (status !== 200) return new Response(null, { status });
         listings.push("releases");
         return Response.json(releases.map(r => ({
-          id: r.id, tag_name: "v" + r.version, draft: false, prerelease: false, assets: r.summary ?? r.assets
+          id: r.id, tag_name: "v" + r.version, immutable, draft: false, prerelease: false, assets: r.summary ?? r.assets
         })));
       }
       for (const r of releases) {
@@ -547,5 +560,249 @@ describe("GitHub release metadata", releaseCacheTestOptions, () => {
     update(old, original);
     expect(await versions(app)).toHaveProperty([old.version]);
     expect((await app.inject(archiveURL(old.version))).rawPayload).toEqual(old.bytes);
+  });
+
+  describe("required GitHub release attestations", () => {
+    const strict = { ...rule, requireAttestation: true };
+    const policy = releasePolicies({ [name]: strict }).get(name)!;
+    const configure = (mapping = strict) => writeFile(config, JSON.stringify({ mode: "through", githubReleases: { [name]: mapping } }));
+    const countProofs = () => db(conn => conn.prepare("SELECT * FROM release_attestations").all());
+    const check = async (version: string, live: boolean, archives = false, integrity?: string) => {
+      const options = await resolveStartCommandOptions([], root);
+      const github = new GitHubCheck(options, live, archives);
+      try { return await github.inspect(policy, version, integrity); }
+      finally { github.close(); }
+    };
+    const statement = (repository: string, tag: string) => {
+      const release = releases.find(r => tag === "v" + r.version)!;
+      return { repository, tag, id: String(release.id), commit, files: new Map(release.assets.map(a => [a.name, a.digest])) };
+    };
+    beforeEach(async () => {
+      immutable = true;
+      await configure();
+      vi.spyOn(attestations, "verifyReleaseStatement").mockImplementation(async (repository, tag) => statement(repository, tag));
+    });
+
+    it("verifies both subjects, saves their binding and fetches historical JSON before the archive", async () => {
+      const first = await publish("1.0.0");
+      const latest = await publish("1.1.0");
+      const app = await start();
+      expect(downloads).toEqual([latest.json.name]);
+      expect(bodies()).toEqual([]);
+      clearCounts();
+      const offered = await versions(app);
+      expect(downloads).toEqual([first.json.name]);
+      expect(Object.keys(offered).sort()).toEqual([first.version, latest.version]);
+      expect(attestations.verifyReleaseStatement).toHaveBeenCalledTimes(2);
+      const proofs = countProofs().map(row => JSON.parse(String(row.body)));
+      expect(proofs).toHaveLength(2);
+      expect(proofs[0]).toMatchObject({ repository: rule.repository, tag: "v1.0.0", releaseId: 1, commit,
+        archive: { digest: first.tgz.digest, name: first.tgz.name }, metadata: { digest: first.json.digest, name: first.json.name } });
+      expect(JSON.stringify(proofs)).not.toContain("test-token");
+      clearCounts();
+      expect(await versions(app)).toEqual(offered);
+      expect(listings).toEqual(["releases"]);
+      expect(downloads).toEqual([]);
+      clearCounts();
+      expect((await app.inject(archiveURL(first.version))).rawPayload).toEqual(first.bytes);
+      expect(downloads).toEqual([first.tgz.name]);
+      clearCounts();
+      expect(await versions(await start())).toEqual(offered);
+      expect(downloads).toEqual([]);
+      expect(attestations.verifyReleaseStatement).toHaveBeenCalledTimes(2);
+      await runRefresh([], root);
+      expect(attestations.verifyReleaseStatement).toHaveBeenCalledTimes(4);
+      expect(downloads.sort()).toEqual([first.json.name, latest.json.name]);
+      expect((await check(first.version, false)).status).toBe("PASS");
+    });
+
+    it("checks online, setup and archive inspection without initializing a cache or downloading an archive for listings", async () => {
+      const entry = await publish("1.0.0");
+      expect((await check(entry.version, true)).status).toBe("REMOTE");
+      expect(downloads).toEqual([entry.json.name]);
+      const diagnosis = await prepareGitHubDiagnosis(await resolveStartCommandOptions([], root));
+      const report = await diagnoseReleases(diagnosis.setup!);
+      expect(report.lines.join()).toContain(commit);
+      expect(report.exitCode).toBe(0);
+      expect(await check(entry.version, true, false, "sha512-" + Buffer.alloc(64).toString("base64")))
+        .toMatchObject({ status: "BLOCK", reasonCode: "GITHUB_INTEGRITY_MISMATCH" });
+      expect(downloads).not.toContain(entry.tgz.name);
+      clearCounts();
+      expect((await check(entry.version, true, true)).status).toBe("PASS");
+      expect(downloads).toEqual([entry.json.name, entry.tgz.name]);
+      await expect(readFile(dbPath)).rejects.toHaveProperty("code", "ENOENT");
+    });
+
+    it.each(["repository", "tag", "id", "commit", "archive", "metadata"])("rejects a wrong %s before any asset GET", async field => {
+      const item = await publish("1.0.0");
+      vi.mocked(attestations.verifyReleaseStatement).mockImplementation(async (repository, tag) => {
+        const result = statement(repository, tag);
+        if (field === "archive" || field === "metadata") result.files.delete(field === "archive" ? item.tgz.name : item.json.name);
+        else Object.assign(result, { [field]: "private-response" });
+        return result;
+      });
+      const app = await start();
+      expect((await app.inject("/@team%2fcore")).statusCode).toBe(502);
+      expect((await app.inject(archiveURL(item.version))).statusCode).toBe(502);
+      expect(await check(item.version, true)).toMatchObject({ status: "BLOCK", reasonCode: "GITHUB_ATTESTATION_INVALID" });
+      expect(bodies().length).toBe(0);
+      expect(downloads).toEqual([]);
+      expect(countProofs()).toEqual([]);
+      expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toMatch(/test-token|private-response/);
+    });
+
+    it("distinguishes missing evidence and unavailable verification, including a legacy release", async () => {
+      const legacy = await publish("1.0.0", true);
+      const item = await publish("1.1.0");
+      expect(await check(legacy.version, true)).toMatchObject({ status: "BLOCK", reasonCode: "GITHUB_ATTESTATION_MISSING" });
+      immutable = false;
+      expect(await check(item.version, true)).toMatchObject({ status: "BLOCK", reasonCode: "GITHUB_ATTESTATION_MISSING" });
+      expect(attestations.verifyReleaseStatement).not.toHaveBeenCalled();
+      immutable = true;
+      vi.mocked(attestations.verifyReleaseStatement).mockRejectedValue(new attestations.AttestationError("GITHUB_ATTESTATION_UNAVAILABLE"));
+      expect(await check(item.version, true)).toMatchObject({ status: "ERROR", reasonCode: "GITHUB_ATTESTATION_UNAVAILABLE" });
+      const setup = (await prepareGitHubDiagnosis(await resolveStartCommandOptions([], root))).setup!;
+      expect((await diagnoseReleases(setup)).exitCode).toBe(2);
+      expect(downloads).toEqual([]);
+    });
+
+    it("refuses unsigned cache grants until a live check succeeds and rechecks cached evidence offline", async () => {
+      const item = await publish("1.0.0");
+      await configure({ ...strict, requireAttestation: false, onDemand: false });
+      await start();
+      expect(countProofs()).toEqual([]);
+      await configure();
+      online = false;
+      expect(await check(item.version, false)).toMatchObject({ status: "BLOCK", reasonCode: "GITHUB_RECHECK" });
+      expect((await (await start()).inject(archiveURL(item.version))).statusCode).not.toBe(200);
+      online = true;
+      clearCounts();
+      const app = await start();
+      expect(downloads).toEqual([item.json.name]);
+      expect((await app.inject(archiveURL(item.version))).rawPayload).toEqual(item.bytes);
+      expect(countProofs()).toHaveLength(1);
+      online = false;
+      expect((await (await start()).inject(archiveURL(item.version))).rawPayload).toEqual(item.bytes);
+      db(conn => conn.exec("UPDATE release_attestations SET body='{}'"));
+      expect((await check(item.version, false)).status).toBe("BLOCK");
+      expect((await app.inject(archiveURL(item.version))).statusCode).not.toBe(200);
+      expect((await (await start()).inject(archiveURL(item.version))).statusCode).not.toBe(200);
+    });
+
+    it("rejects a different verified commit for the same release even if both assets still match", async () => {
+      const item = await publish("1.0.0");
+      const url = archiveURL(item.version);
+      const app = await start();
+      expect((await app.inject(url)).rawPayload).toEqual(item.bytes);
+      const original = countProofs();
+      commit = "8f".repeat(20);
+      clearCounts();
+      expect(await check(item.version, true)).toMatchObject({ status: "BLOCK", reasonCode: "GITHUB_ATTESTATION_INVALID" });
+      expect(countProofs()).toEqual(original);
+      await expect(runRefresh([], root)).rejects.toThrow(/failed/);
+      expect((await app.inject(url)).statusCode).not.toBe(200);
+      online = false;
+      expect((await (await start()).inject(url)).statusCode).not.toBe(200);
+      expect(downloads).not.toContain(item.tgz.name);
+    });
+
+    it("requires fresh proof after a failed refresh even if listings still match", async () => {
+      const item = await publish("1.0.0");
+      const url = archiveURL(item.version);
+      const app = await start();
+      expect((await app.inject(url)).rawPayload).toEqual(item.bytes);
+      const verify = vi.mocked(attestations.verifyReleaseStatement);
+      verify.mockRejectedValue(new attestations.AttestationError("GITHUB_ATTESTATION_INVALID"));
+      await expect(runRefresh([], root)).rejects.toThrow(/failed/);
+      clearCounts();
+      verify.mockClear();
+      expect((await app.inject(url)).statusCode).not.toBe(200);
+      expect(verify).toHaveBeenCalled();
+      expect((await (await start()).inject(url)).statusCode).not.toBe(200);
+      online = false;
+      expect((await app.inject(url)).statusCode).not.toBe(200);
+      online = true;
+      verify.mockImplementation(async (repo, tag) => statement(repo, tag));
+      await runRefresh([], root);
+      expect((await app.inject(url)).rawPayload).toEqual(item.bytes);
+      expect(downloads).not.toContain(item.tgz.name);
+    });
+
+    it("requires a new proof if a legacy writer renews a grant without checking the statement", async () => {
+      const item = await publish("1.0.0");
+      const url = archiveURL(item.version);
+      const app = await start();
+      expect((await app.inject(url)).rawPayload).toEqual(item.bytes);
+      expect(countProofs()).toHaveLength(1);
+      db(conn => conn.exec("UPDATE release_checks SET checked = checked - 1"));
+      online = false;
+      expect((await check(item.version, false)).status).toBe("BLOCK");
+      expect((await app.inject(url)).statusCode).not.toBe(200);
+      online = true;
+      vi.mocked(attestations.verifyReleaseStatement).mockClear();
+      expect((await (await start()).inject(url)).rawPayload).toEqual(item.bytes);
+      expect(attestations.verifyReleaseStatement).toHaveBeenCalledOnce();
+    });
+
+    it.each(["mutable", "withdrawn", "denied", "metadata", "retagged"])("never lets a cached proof override a %s release", async reason => {
+      const item = await publish("1.0.0");
+      await configure({ ...strict, revalidateIntervalMinutes: 0 });
+      const app = await start();
+      const url = archiveURL(item.version);
+      expect((await app.inject(url)).statusCode).toBe(200);
+      if (reason === "mutable") immutable = false;
+      if (reason === "withdrawn") releases = [];
+      if (reason === "denied") status = 401;
+      if (reason === "retagged") item.id++;
+      if (reason === "metadata") update(item, Buffer.concat([item.data, Buffer.from(" ")]));
+      expect((await app.inject(url)).statusCode).not.toBe(200);
+      online = false;
+      expect((await (await start()).inject(url)).statusCode).not.toBe(200);
+      if (reason === "withdrawn" || reason === "denied") {
+        expect(countProofs()).toEqual([]);
+        expect(bodies()).toEqual([]);
+      }
+    });
+
+    it("detects metadata that disagrees with the actual archive and stops advertising the disproved version", async () => {
+      const old = await publish("1.0.0");
+      const latest = await publish("1.1.0");
+      const changed = JSON.parse(old.data.toString());
+      changed.manifest.dependencies = {};
+      update(old, Buffer.from(JSON.stringify(changed)));
+      const app = await start();
+      expect(Object.keys(await versions(app)).sort()).toEqual([old.version, latest.version]);
+      expect((await app.inject(archiveURL(old.version))).statusCode).toBe(502);
+      // The failed download has disproved the metadata. A cache inspection
+      // must already flag the entry before another network check or restart.
+      const inventory = await runCache(["list", "--json"], root);
+      expect(JSON.parse(inventory.lines[0]).sources[0].versions).toMatchObject([
+        { version: latest.version, restricted: false }, { version: old.version, restricted: true }
+      ]);
+      expect(Object.keys(await versions(app))).toEqual([latest.version]);
+      expect(await check(old.version, true)).toMatchObject({ status: "BLOCK", reasonCode: "GITHUB_INTEGRITY_MISMATCH" });
+    });
+
+    it("rejects a JSON descriptor for a different archive before fetching the body", async () => {
+      const item = await publish("1.0.0");
+      const changed = JSON.parse(item.data.toString());
+      changed.archive.sha256 = "sha256:" + "00".repeat(32);
+      update(item, Buffer.from(JSON.stringify(changed)));
+      expect(await check(item.version, true)).toMatchObject({ status: "BLOCK", reasonCode: "GITHUB_INTEGRITY_MISMATCH" });
+      await start();
+      expect(downloads).not.toContain(item.tgz.name);
+      expect(countProofs()).toEqual([]);
+    });
+
+    it("requires both assets even at a startup-only source and prevents manual substitution", async () => {
+      const item = await publish("1.0.0");
+      await configure({ ...strict, onDemand: false });
+      await expect(runImport([item.file], root)).rejects.toThrow(/attestations/);
+      const app = await start();
+      expect(Object.keys(await versions(app))).toEqual([item.version]);
+      expect(downloads).toEqual([item.json.name, item.tgz.name]);
+      await writeFile(config, JSON.stringify({ localDir: path.dirname(item.file), githubReleases: { [name]: strict } }));
+      await expect(start()).rejects.toThrow(/attestation/);
+    });
   });
 });

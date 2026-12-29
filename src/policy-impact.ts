@@ -33,7 +33,12 @@ function evaluator(doc?: PolicyDocument) {
     const aliasSource = alias && matchPackageSource(sources, alias);
     if (aliasSource && String(aliasSource) !== String(source)) return "REVIEW alias source";
     const release = releases.get(name);
-    if (release) return eligibleRelease(release, version) ? "ALLOW GitHub" : "BLOCK GitHub version";
+    if (release) {
+      if (!eligibleRelease(release, version)) return "BLOCK GitHub version";
+      // Offline diffs can identify a new requirement but cannot establish
+      // whether the locked release actually has matching evidence.
+      return release.requireAttestation ? "REVIEW GitHub attestation" : "ALLOW GitHub";
+    }
     if (source === "local") return "ALLOW local";
     if (rules.enforced && !rules.match(name, version)) return "BLOCK allowlist";
 

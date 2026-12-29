@@ -58,6 +58,24 @@ it("reports zero usage without creating a database on an empty workstation", asy
   await expect(stat(path.join(cwd, "releases"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("reports pre-attestation caches as restricted without creating the new table during inspection", async () => {
+  const config = path.join(cwd, "miopa.config.json");
+  const requireProof = (requireAttestation: boolean) => writeFile(config, JSON.stringify({
+    githubReleases: { widget: { ...rule, requireAttestation } }
+  }));
+  await requireProof(false);
+  const { cache } = await openCache();
+  cache.exec("DROP TABLE release_attestations");
+  const now = Date.now();
+  cache.prepare("INSERT INTO archives VALUES (?, '1.0.0', 'private-pin', ?)").run(current, Buffer.alloc(12));
+  cache.prepare("INSERT INTO release_checks VALUES (?, '1.0.0', ?, ?, 0, 'private-credential')").run(current, now, now + 3_600_000);
+  const entry = async () => (await listJson()).sources[0].versions[0];
+  expect(await entry()).toMatchObject({ archiveBytes: 12, restricted: false });
+  await requireProof(true);
+  expect(await entry()).toMatchObject({ archiveBytes: 12, restricted: true });
+  expect(cache.prepare("SELECT 1 FROM sqlite_schema WHERE name='release_attestations'").get()).toBeUndefined();
+});
+
 it("separates payload and live SQLite file sizes, excludes pins and orders sources and versions", async () => {
   await writeFile(path.join(cwd, "miopa.config.json"), JSON.stringify({
     githubReleases: { widget: { ...rule, keepLatest: 1, offlineGraceHours: 2 } }

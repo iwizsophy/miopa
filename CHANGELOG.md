@@ -2,6 +2,12 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Sign a shared policy with `miopa policy sign` and verify the exact bytes with `miopa policy verify`. Workstations can require an Ed25519 signature with `sharedPolicy.trustedKeys` and `requireSignature`. Offline checks respect key retirement and existing expiry limits.
+- Require an immutable GitHub release attestation for individual packages or all shared mappings with `requireAttestation`. Miopa checks both assets and the tag commit. With `onDemand` enabled, it defers new archive downloads until requested. The mapping generator also supports `--require-attestation`.
+- Compare current and required checks with `miopa doctor --check-github --preview-verification` or `miopa check --projects ./miopa.projects.json --preview-verification`. The preview leaves applied policy revisions, caches and access deadlines unchanged. Both requirements are off by default.
+
 ## 0.15.0
 
 - Run `miopa run -- npm ci` or `miopa run -- pnpm install --frozen-lockfile` to start a temporary listener, check the locked dependencies and install in one command. The preflight runs even when the client has cached every package. A busy port no longer causes Miopa to truncate an existing audit log.
@@ -139,6 +145,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- 配布担当者は `miopa policy sign` で共有ポリシーに署名できます。受け取ったファイルを手元で検証するには `miopa policy verify` を使います。各端末で `sharedPolicy.trustedKeys` に公開鍵を登録し、`requireSignature` を有効にすると、オフラインでも現在の鍵で署名を検証できる有効期限内のポリシーだけを使います。
+- `requireAttestation` を有効にすると、Miopa は変更不可の GitHub リリースの証明を検証し、タグが指すコミットと二つの添付ファイルを照合します。パッケージごとに指定するか、共有ポリシーの配布設定すべてに適用できます。`onDemand` と併用すると、アーカイブ本体は要求を受けてから取得します。配布設定の生成時にも `--require-attestation` を指定できます。
+- `miopa doctor --check-github --preview-verification` と `miopa check --projects ./miopa.projects.json --preview-verification` で、現在の判定と検証を必須にした場合の判定を比較できます。適用済みのリビジョン、キャッシュ、利用期限は変更しません。既定の設定では署名もリリース証明も必須にしていません。
+
 
 ### 0.15.0
 

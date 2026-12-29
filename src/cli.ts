@@ -6,6 +6,7 @@ import { runInstall, runUsage } from "./run-install";
 import { cacheUsage, runCache } from "./cache-command";
 import { runStatus, statusUsage } from "./status";
 import { runUpdatePolicy, updatePolicyUsage } from "./update-policy";
+import { policySignUsage, policyVerifyUsage } from "./policy-sign";
 import { policyAddUsage } from "./policy-add";
 import { policyRetireUsage } from "./policy-retire";
 import { policyDiffUsage, policyValidateUsage, runPolicyReview } from "./policy-review";
@@ -29,6 +30,8 @@ function printUsage(): void {
   ${statusUsage}
   ${cacheUsage}
   ${policyValidateUsage}
+  ${policySignUsage}
+  ${policyVerifyUsage}
   ${policyAddUsage}
   ${policyRetireUsage}
   ${policyDiffUsage}
@@ -60,7 +63,7 @@ async function main(): Promise<void> {
   if (!command || ["--help", "-h", "help"].includes(command) ||
       (addPolicy && rest.length === 3 && rest[1] === "github" && ["--help", "-h"].includes(rest[2])) ||
       (command === "release" && rest.length === 2 && ["verify", "impact"].includes(rest[0]) && ["--help", "-h"].includes(rest[1])) ||
-      (command === "policy" && rest.length === 2 && ["validate", "diff", "retire", "add"].includes(rest[0]) && ["--help", "-h"].includes(rest[1])) ||
+      (command === "policy" && rest.length === 2 && ["validate", "sign", "verify", "diff", "retire", "add"].includes(rest[0]) && ["--help", "-h"].includes(rest[1])) ||
       (["start", "status", "policy", "release", "generate-allowlist", "generate-metadata", "refresh", "import", "update-policy", "update-osv", "explain", "scan", "check", "diff"].includes(command) &&
         rest.length === 1 && ["--help", "-h"].includes(rest[0]))) {
     printUsage();
@@ -96,6 +99,7 @@ async function main(): Promise<void> {
     }
     if (command === "check") {
       console.error(`
+  --preview-verification   Compare current settings with mandatory policy signatures and release attestations online.
   --fresh-github   Compare live GitHub availability with an empty archive cache. Cannot be used offline.
   --projects       Read a trusted list of project names and lockfile paths relative to the list.
   --server-dir     Use one Miopa configuration directory for the listed projects.

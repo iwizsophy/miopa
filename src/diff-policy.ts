@@ -291,6 +291,13 @@ export async function comparePolicy(
         currentPolicy.maxAgeHours > previousPolicy.maxAgeHours)) {
       changes.push({ code: "SHARED_POLICY_CHANGED", subject: "sharedPolicy", reason: "Shared policy refresh interval or maximum age increased." });
     }
+    if (previousPolicy && currentPolicy && (!!previousPolicy.requireSignature !== !!currentPolicy.requireSignature ||
+        !isDeepStrictEqual(previousPolicy.trustedKeys, currentPolicy.trustedKeys))) {
+      changes.push({ code: "SHARED_POLICY_CHANGED", subject: "sharedPolicy", reason: "Shared policy signature requirement or trusted keys changed." });
+    }
+    if (previousPolicy && currentPolicy && !!previousPolicy.requireAttestation !== !!currentPolicy.requireAttestation) {
+      changes.push({ code: "SHARED_POLICY_CHANGED", subject: "sharedPolicy", reason: "Shared release attestation requirement changed." });
+    }
     if (old.upstream !== next.upstream) {
       changes.push({ code: "UPSTREAM_CHANGED", subject: "upstreamRegistry", reason: "Default upstream registry changed." });
     }

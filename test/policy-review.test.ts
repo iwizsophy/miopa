@@ -33,6 +33,9 @@ beforeAll(async () => {
   git("config", "user.email", "test@example.invalid");
   git("config", "user.name", "Fixture");
   await writeFile(file, original);
+  await writeFile(path.join(cwd, "releases.json"), JSON.stringify({
+    schemaVersion: 1, revision: 1, githubReleases: { a: release, b: { ...release, versionRange: "2.x", requireAttestation: true } }
+  }));
   await writeFile(path.join(cwd, "invalid"), "\ufeff" + original);
   await writeFile(path.join(cwd, "expired"), JSON.stringify({ ...valid, expiresAt: "2020-01-01T00:00:00Z" }));
   git("add", ".");
@@ -127,6 +130,31 @@ describe("miopa policy diff --projects", () => {
     expect(report.error).toContain("--projects");
     expect(report.error).not.toContain("projects.json");
     expect(report).not.toHaveProperty("projects");
+  }, 30_000);
+
+  it("shows affected locks when only the shared attestation requirement changes, without assuming access", async () => {
+    const candidate = (a: boolean, b: boolean) => JSON.stringify({
+      schemaVersion: 1, revision: 2, githubReleases: {
+        a: { ...release, requireAttestation: a }, b: { ...release, versionRange: "2.x", requireAttestation: b }
+      }
+    });
+    const options = [...args, "--file", "releases.json"];
+    await save({ projects: [app, shared] });
+    const pathToPolicy = path.join(cwd, "releases.json");
+    await writeFile(pathToPolicy, candidate(false, true));
+    expect((await json(0, ...options)).summary.affected).toBe(0);
+    await writeFile(pathToPolicy, candidate(true, false));
+    const report = await json(1, ...options);
+    expect(report.projects).toEqual([
+      { name: app.name, status: "CHANGED", impact: [
+        { name: "a", version: "1.0.0", before: "ALLOW GitHub", after: "REVIEW GitHub attestation" }
+      ] },
+      { name: shared.name, status: "CHANGED", impact: [
+        { name: "b", version: "2.0.0", before: "REVIEW GitHub attestation", after: "ALLOW GitHub" }
+      ] }
+    ]);
+    expect(report.summary).toEqual({ total: 2, affected: 2, newlyBlocked: 0, errors: 0 });
+    expect(report.reviews.map((item: { code: string }) => item.code)).toEqual(["GITHUB_RELEASES_CHANGED", "GITHUB_RELEASES_CHANGED"]);
   }, 30_000);
 
   it("distinguishes suspension, resumption and reason changes without publishing notes", async () => {

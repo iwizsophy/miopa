@@ -1,3 +1,5 @@
+import type { ReleaseProof } from "./release-attestation";
+import { attestedRelease, matchesProof } from "./release-evidence";
 import { ReleaseValidation } from "./release-validation";
 import { GitHubIntegrityError, GitHubAccessError, type GitHubReleases } from "./github-releases";
 import { MissingReleaseArchive, selectAsset, type ReleaseAsset, type ReleasePolicy, type ReleaseTag } from "./github-release-policy";
@@ -6,7 +8,7 @@ import { verifyArchive } from "./release-archive";
 import { sha256, sourceKey, type CachedMetadata, type ReleaseCache } from "./release-cache";
 import { compareMetadata, decodeMetadata, encodeMetadata, releaseFiles, type ReleaseFiles } from "./release-metadata";
 
-export type CatalogEntry = { files: ReleaseFiles; archive?: LocalArchive; update?: CachedMetadata };
+export type CatalogEntry = { files: ReleaseFiles; proof?: ReleaseProof; archive?: LocalArchive; update?: CachedMetadata };
 
 export function derivedMetadata(archive: LocalArchive, files: ReleaseFiles): CachedMetadata {
   const bytes = encodeMetadata(archive, files.archive, "derived");
@@ -25,7 +27,7 @@ export class ReleaseCatalog {
   }
 
   private files(version: string, assets: ReleaseAsset[]): ReleaseFiles {
-    const files = this.rule.onDemand ? releaseFiles(this.rule, version, assets)
+    const files = this.rule.onDemand || this.rule.requireAttestation ? releaseFiles(this.rule, version, assets)
       : { archive: selectAsset(this.rule, version, assets) };
     const previous = this.cache.rememberedDigest(this.key, version);
     if (previous !== undefined && previous !== files.archive.digest) {
@@ -72,18 +74,18 @@ export class ReleaseCatalog {
     try {
       entry = await this.readEntry(client, tag, mode);
     } catch (error) {
-      if (error instanceof GitHubAccessError || error instanceof GitHubIntegrityError || error instanceof MissingReleaseArchive) {
+      if (this.rule.requireAttestation || error instanceof GitHubAccessError || error instanceof GitHubIntegrityError || error instanceof MissingReleaseArchive) {
         this.validation.failure(error, tag.version);
       }
       throw error;
     }
-    this.validation.confirm(tag.version);
+    this.validation.confirm(tag.version, entry.proof);
     return entry;
   }
 
   private async readEntry(client: GitHubReleases, tag: ReleaseTag, mode: "list" | "download" | "refresh"): Promise<CatalogEntry> {
     const { version } = tag;
-    if (!this.rule.onDemand) {
+    if (!this.rule.onDemand && !this.rule.requireAttestation) {
       return { files: this.files(version, await client.assets(this.rule.repository, tag)) };
     }
     const missing = this.cache.missingArchive(this.key, version);
@@ -95,7 +97,15 @@ export class ReleaseCatalog {
         const files = this.files(version, tag.assets);
         this.checkHistory(version, files);
         const archive = this.reuse(version, files, saved);
-        if (archive) return { files, archive };
+        if (archive) {
+          if (!this.rule.requireAttestation) return { files, archive };
+          // Only a complete, matching immutable pair with an active grant
+          // can avoid the per-release asset request on a warm listing.
+          const proof = this.cache.access.proof(this.key, version);
+          if (proof && matchesProof(proof, tag, files) && this.cache.access.available(this.key, version)) {
+            return { files, archive, proof };
+          }
+        }
       }
     }
     const files = this.files(version, await client.assets(this.rule.repository, tag));
@@ -104,6 +114,10 @@ export class ReleaseCatalog {
     if (missing && mode !== "download") {
       if (missing.assetId === files.archive.id) await client.confirmArchive(this.rule.repository, files.archive);
       this.cache.clearMissing(this.key, version);
+    }
+    if (this.rule.requireAttestation) {
+      this.checkHistory(version, files);
+      return attestedRelease(client, this.rule, tag, files, this.cache, mode === "refresh");
     }
     if (mode !== "refresh") this.checkHistory(version, files);
     const cached = saved && this.reuse(version, files, saved);

@@ -49,7 +49,9 @@ async function availability(projection: ReleaseProjection, rule: ReleasePolicy, 
     const digest = "files" in listing ? listing.files.archive.digest : listing.proposed.digest;
     const local = projection.proposed.get(rule.name)!;
     const matches = digest === local.digest ? local.matchesIntegrity : undefined;
-    if (integrity !== undefined && !(matches ? matches(integrity) : compatibleLockIntegrity(integrity, digest))) {
+    const descriptor = "files" in listing && listing.verified;
+    const hash = descriptor ? Buffer.from(descriptor.integrity.slice(7), "base64").toString("base64url") : undefined;
+    if (integrity !== undefined && !(matches ? matches(integrity) : compatibleLockIntegrity(integrity, digest, hash))) {
       return { status: "BLOCK", ...diagnostic("GITHUB_INTEGRITY_MISMATCH", "Invalid or conflicting lockfile integrity.") };
     }
     return { status: "AVAILABLE" };

@@ -30,6 +30,7 @@ export async function runImport(args: string[], cwd: string) {
   const { npmConfig, packageSources, importDirectory, loadArchives, releases } = await loadRegistryRouting(options);
   assertLocalAssignment(packageSources, npmConfig, name);
   const releaseRule = releases.get(name);
+  if (releaseRule?.requireAttestation) throw new Error("Cannot import a package requiring GitHub release attestations: " + name);
   if (options.localDir) {
     assertNoLocalConflict((await loadArchives()).byName, registration);
   }

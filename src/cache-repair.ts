@@ -17,7 +17,8 @@ type Repair = Finding & { action: "SKIP" | "RESTORE" | "RESTORED"; reason: strin
 async function replacement(client: GitHubReleases, files: ReleaseFiles, rule: ReleasePolicy,
   version: string, local: LocalPackages) {
   const bytes = await client.download(rule.repository, files.archive);
-  const json = files.metadata && await client.download(rule.repository, files.metadata);
+  const json = files.metadata && (rule.requireAttestation ? await client.publishedMetadata(rule.repository, files.metadata)
+    : await client.download(rule.repository, files.metadata));
   try {
     const archive = await inspectBody(rule, version, bytes);
     assertNoLocalConflict(local.byName, { name: rule.name, version, integrity: archive.integrity });

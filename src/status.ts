@@ -1,6 +1,7 @@
 import semver from "semver";
 import { lstat } from "node:fs/promises";
 import { resolveInspectionBase } from "./config";
+import { cachedEvidence } from "./release-evidence";
 import { releasePolicies } from "./github-release-policy";
 import { inspectionArgs, inspectionError } from "./inspection";
 import { readSnapshot } from "./policy-store";
@@ -15,7 +16,8 @@ function iso(value: number | null | undefined) {
 }
 
 async function releaseStats(options: StartCommandOptions, shared: StartCommandOptions["githubReleases"]) {
-  const rules = [...releasePolicies(options.githubReleases).values(), ...releasePolicies(shared).values()];
+  const sharedRules = releasePolicies(shared);
+  const rules = [...releasePolicies(options.githubReleases).values(), ...sharedRules.values()];
   const summary = { packages: rules.length, cachedVersions: 0, archiveBytes: 0, metadataBytes: 0 };
   const versions: { name: string; version: string; checkedAt: string | null; graceUntil: string | null; restricted: boolean }[] = [];
   if (!rules.length) return { ...summary, versions };
@@ -29,11 +31,12 @@ async function releaseStats(options: StartCommandOptions, shared: StartCommandOp
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN");
-    const cached = db.prepare(`SELECT a.version, length(a.bytes) AS size, c.checked, c.expires, c.suspended
+    const cached = db.prepare(`SELECT a.version, a.digest, length(a.bytes) AS size, c.checked, c.expires, c.suspended
       FROM archives a LEFT JOIN release_checks c USING(source,version)
       WHERE a.source = ? AND a.bytes IS NOT NULL ORDER BY a.version`);
     const metadata = db.prepare("SELECT sum(length(bytes)) AS size FROM metadata WHERE source = ?");
     for (const rule of rules) {
+      const verify = rule.requireAttestation || (options.sharedPolicy?.requireAttestation && sharedRules.has(rule.name));
       const key = sourceKey(rule);
       summary.metadataBytes += Number(metadata.get(key)?.size ?? 0);
       for (const row of cached.iterate(key)) {
@@ -43,7 +46,8 @@ async function releaseStats(options: StartCommandOptions, shared: StartCommandOp
         summary.cachedVersions++;
         summary.archiveBytes += Number(row.size);
         versions.push({ name: rule.name, version: row.version, checkedAt: iso(checked),
-          graceUntil: iso(expiry), restricted: row.suspended !== 0 });
+          graceUntil: iso(expiry), restricted: row.suspended !== 0 ||
+            (!!verify && !cachedEvidence(db, rule, row.version, String(row.digest))) });
       }
     }
     return { ...summary, versions };

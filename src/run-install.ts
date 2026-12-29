@@ -6,9 +6,11 @@ import { singleReport } from "./check-report";
 import { resolveInspectionBase } from "./config";
 import { findManager, inspectClient } from "./doctor-client";
 import { releasePolicies } from "./github-release-policy";
-import { inspectionArgs, readProjectLock } from "./inspection";
+import { inspectionArgs, readProjectLock, supportsFrozenInstall } from "./inspection";
 import { parseInspectionLock } from "./inspection-lock";
 import { install, installEnvironment, type Install } from "./install-client";
+import { AttestationLocalError } from "./package-sources";
+import { PolicySignatureError } from "./policy-signature";
 import { openRegistryCheck } from "./registry-check";
 import { withTemporaryServer } from "./server";
 
@@ -63,12 +65,7 @@ export async function runInstall(args: string[], cwd: string): Promise<number> {
         return 1;
       }
       failure = "Check the selected lockfiles. Run requires an existing, supported lockfile for each workspace root.";
-      if (client.manager === "pnpm") {
-        const { settings } = client;
-        const branch = settings.gitBranchLockfile ?? settings["git-branch-lockfile"] ?? false;
-        const enabled = settings.useLockfile ?? settings["use-lockfile"] ?? settings.lockfile ?? true;
-        if (String(branch) !== "false" || String(enabled) !== "true") throw new Error();
-      }
+      if (!supportsFrozenInstall(client)) throw new Error();
       const readLocks = () => Promise.all(client.lockDirs.map(dir => readProjectLock(dir, client.manager)));
       const locks = await readLocks();
       stop.signal.throwIfAborted();
@@ -100,6 +97,11 @@ export async function runInstall(args: string[], cwd: string): Promise<number> {
   }
   try {
     const code = await run().catch(error => {
+      if (error instanceof PolicySignatureError || error instanceof AttestationLocalError) {
+        const code = error instanceof PolicySignatureError ? error.code : "GITHUB_ATTESTATION_LOCAL";
+        console.error("BLOCK [" + code + "] " + error.message);
+        return 1;
+      }
       if (!stop.signal.aborted) console.error("ERROR " + ((error as NodeJS.ErrnoException)?.code === "EADDRINUSE"
         ? "The Miopa port is already in use. Stop the other listener or change both registry settings." : failure));
       return 2;

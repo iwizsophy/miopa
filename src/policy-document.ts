@@ -103,7 +103,8 @@ function sharedReleases(
     sources.set(name, "local");
   }
   const shared = Object.entries(input).map(([name, rule]) =>
-    [name.toLowerCase(), { ...rule, keepLatest: options.sharedPolicy?.keepLatest }]);
+    [name.toLowerCase(), { ...rule, keepLatest: options.sharedPolicy?.keepLatest,
+      ...(options.sharedPolicy?.requireAttestation && { requireAttestation: true }) }]);
   return {
     packageSources: Object.fromEntries([...sources].map(([name, source]) => [name, String(source)])),
     githubReleases: { ...options.githubReleases, ...Object.fromEntries(shared) },
