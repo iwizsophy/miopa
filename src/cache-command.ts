@@ -3,15 +3,19 @@ import { resolveInspectionOptions } from "./config";
 import { inspectionArgs, inspectionError } from "./inspection";
 import { inventory, openInventory, usageLines } from "./cache-inventory";
 import { checkDatabase, maintenanceGuard } from "./cache-maintenance";
+import { prepareUsage, runPrepare } from "./cache-prepare";
 import { repairCache, repairLines } from "./cache-repair";
 import { verifyCache, verifyLines } from "./cache-verify";
 import { pruneCache, pruneLines } from "./cache-prune";
 
 export const cacheUsage = `miopa cache list [--server-dir <dir>] [--config <path>] [--json]
+  ${prepareUsage}
   miopa cache prune --projects <file> [--keep-latest <count>] [--apply] [--server-dir <dir>] [--config <path>] [--json]
   miopa cache verify [--server-dir <dir>] [--config <path>] [--json]
   miopa cache repair [--apply] [--server-dir <dir>] [--config <path>] [--json]
   List and verify are local. Prune and repair check GitHub and preview changes unless you specify --apply.
+  Prepare checks GitHub online. Review --plan, then pass its ID to --apply to save only missing archives
+  and recheck offline access. This does not prepare the npm cache, pnpm store or install scripts.
   Prune protects listed projects, keepVersions and the newest N regular versions (default 1).
   Only unreferenced older bodies listed for on-demand download can be removed.`;
 
@@ -21,6 +25,7 @@ const common = {
 
 export async function runCache(args: string[], cwd: string) {
   const [command, ...rest] = args;
+  if (command === "prepare") return runPrepare(rest, cwd);
   let error = cacheUsage;
   try {
     if (!["list", "prune", "verify", "repair"].includes(command)) throw new Error();

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { version as clientVersion } from "../package.json";
 import { resolveStartCommandOptions } from "./config";
 import { allowlistUsage, runGenerateAllowlist } from "./allowlist-command";
 import { startServer } from "./server";
@@ -24,6 +25,7 @@ import { refreshUsage, runRefresh } from "./refresh-metadata";
 
 function printUsage(): void {
   console.error(`Usage:
+  miopa --version
   miopa start [--config <path>] [--mode <record|enforce|through>] [--host <host>] [--port <port>] [--local-dir <folder>] [--allowlist <path>] [--log-file <path>] [--upstream-registry <url>] [--expose-request-id-header]
   ${runUsage}
   ${updatePolicyUsage}
@@ -52,10 +54,17 @@ function printUsage(): void {
 
 async function main(): Promise<void> {
   const [command, ...rest] = process.argv.slice(2);
+  if (command === "--version") {
+    if (rest.length) {
+      console.error("Usage: miopa --version");
+      process.exitCode = 2;
+    } else console.log(clientVersion);
+    return;
+  }
   const cwd = process.cwd();
   const addPolicy = command === "policy" && rest[0] === "add";
 
-  if (command === "cache" && (rest.length === 1 || rest.length === 2 && ["list", "prune", "verify", "repair"].includes(rest[0])) &&
+  if (command === "cache" && (rest.length === 1 || rest.length === 2 && ["list", "prepare", "prune", "verify", "repair"].includes(rest[0])) &&
       ["--help", "-h"].includes(rest.at(-1)!)) {
     console.log(cacheUsage);
     return;
@@ -97,12 +106,18 @@ async function main(): Promise<void> {
   --policy-file      Use a trusted policy file instead of the saved policy for the review.
   --json             Print one plan or error object for automation.`);
     }
+    if (command === "policy" && rest[0] === "validate") {
+      console.error(`
+  --min-client     Check the policy against an exact Miopa version, such as 0.15.0.
+  Exit 0 for compatible, 1 for incompatible, 2 for an unknown version or invalid input.`);
+    }
     if (command === "check") {
       console.error(`
   --preview-verification   Compare current settings with mandatory policy signatures and release attestations online.
   --fresh-github   Compare live GitHub availability with an empty archive cache. Cannot be used offline.
   --projects       Read a trusted list of project names and lockfile paths relative to the list.
   --server-dir     Use one Miopa configuration directory for the listed projects.
+  --stats          Report elapsed times, GitHub request and byte counts, and reused checks.
   --json           Include reasonCode and suggestions for problems, plus grouped issues with --projects.
   Example: miopa check --projects ./miopa.projects.json --server-dir ./gate --fresh-github --json`);
     }
@@ -174,8 +189,12 @@ async function main(): Promise<void> {
   }
 
   if (command === "cache" || command === "init" || command === "status" || command === "explain" || command === "doctor" || command === "scan" || command === "check" || command === "diff" || command === "policy" || command === "release") {
-    if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
-      console.log(command === "init" ? initUsage : doctorUsage);
+    if ((rest.length === 1 || command === "doctor" && rest.length === 2 && rest[0] === "--upgrade") &&
+        ["--help", "-h"].includes(rest.at(-1)!)) {
+      console.log(command === "init" ? initUsage : doctorUsage + `
+  --upgrade        Compare local settings, policy and optional locks with --from <version> offline.
+  --policy-file    Check a local candidate in place of a cached policy. Verify its signature separately.
+  Exit 0 for compatible, 1 for incompatible or 2 for an incomplete compatibility check.`);
       return;
     }
     try {

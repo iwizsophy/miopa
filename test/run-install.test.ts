@@ -10,7 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as manager from "../src/doctor-client";
 import * as installer from "../src/install-client";
 import { distribution } from "./distribution-fixture";
+import { runCache } from "../src/cache-command";
 import { runCheck } from "../src/check";
+import { resolveInspectionBase } from "../src/config";
+import { updatePolicy } from "../src/policy-store";
+import { createServer as createMiopa } from "../src/server";
 import { runInstall } from "../src/run-install";
 
 const npm = ["--", "npm", "ci"];
@@ -159,23 +163,82 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
     expect(output()).not.toContain("secret-");
   });
 
+  async function releaseProject(client: "npm" | "pnpm", integrity: string) {
+    const manifest = { name: "app", version, private: true, dependencies: { [name]: version } };
+    await file(project, "package.json", manifest);
+    const archive = name + "/-/" + name + "-" + version + ".tgz";
+    if (client === "npm") {
+      await lock({ "": manifest, ["node_modules/" + name]: { version, resolved: gate + archive, integrity } });
+    } else {
+      await rm(path.join(project, "package-lock.json"));
+      await file(project, "pnpm-lock.yaml", [
+        "lockfileVersion: '9.0'", "settings:", "  autoInstallPeers: true", "  excludeLinksFromLockfile: false",
+        "importers:", "  .:", "    dependencies:", "      " + name + ":", "        specifier: " + version,
+        "        version: " + version, "packages:", "  " + name + "@" + version + ":", "    resolution: {integrity: " + integrity + "}",
+        "snapshots:", "  " + name + "@" + version + ": {}", ""
+      ].join("\n"));
+    }
+  }
+
+  it.each(["npm", "pnpm"] as const)("installs a prepared, attested release with real %s during a GitHub outage", async client => {
+    // Exercise the actual offline deadline, independent of host time corrections
+    // while the external clients start. Timers and child processes stay real.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    const { strict, integrity, paths, api, other } = await distribution(root, name);
+    await releaseProject(client, integrity);
+    await config({ sharedPolicy: strict });
+    const options = await resolveInspectionBase(server, {});
+    await updatePolicy(options);
+    const lockfile = client === "npm" ? "package-lock.json" : "pnpm-lock.yaml";
+    const original = await readFile(path.join(project, lockfile));
+    await file(project, "projects.json", { projects: [{ name: "app", lockfile }] });
+    const prepare = async (...args: string[]) => {
+      const result = await runCache(["prepare", "--server-dir", server, "--projects", "projects.json", ...args, "--json"], project);
+      expect(result.exitCode, result.lines.join()).toBe(0);
+      return JSON.parse(result.lines[0]);
+    };
+    const plan = await prepare("--plan");
+    expect(plan.entries).toMatchObject([{ name, version, status: "DOWNLOAD" }]);
+    expect(paths).not.toContain(api + "/assets/11");
+    const prepared = await prepare("--apply", plan.planId);
+    expect(prepared).toMatchObject({ committed: true, entries: [{ offline: "PASS" }] });
+    const deadline = Date.parse(prepared.entries[0].offlineUntil);
+    expect(deadline).toBeGreaterThan(Date.now());
+    expect(paths.filter(url => url === api + "/assets/11")).toHaveLength(1);
+    expect(other).toEqual([]);
+
+    vi.mocked(fetch).mockRejectedValue(new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } }));
+    // "run" deliberately requires a live GitHub preflight. For a disconnected
+    // installation, start the regular registry and run the client separately.
+    const install = vi.spyOn(installer, "install");
+    expect(await run(...(client === "npm" ? npm : pnpm), "--ignore-scripts"), output()).toBe(2);
+    expect(output()).toContain("GITHUB_UNAVAILABLE");
+    expect(install).not.toHaveBeenCalled();
+    const app = await createMiopa(options);
+    try {
+      await app.listen({ host: local, port });
+      const env = installer.installEnvironment(client);
+      const executable = await manager.findManager(client);
+      const result = await installer.install({ file: executable, env }, { manager: client, ignoreScripts: true }, project, AbortSignal.timeout(20_000));
+      expect(result).toBe(0);
+      expect(JSON.parse(await readFile(path.join(project, "node_modules", name, "package.json"), "utf8"))).toMatchObject({ name, version });
+      expect(await readFile(path.join(project, lockfile))).toEqual(original);
+
+      // The 24-hour shared policy expires before the 72-hour release grant.
+      const url = "/" + name + "/-/" + name + "-" + version + ".tgz";
+      clock.mockReturnValue(deadline - 1);
+      expect((await app.inject(url)).statusCode).toBe(200);
+      clock.mockReturnValue(deadline);
+      const stopped = await app.inject(url);
+      expect(stopped.statusCode).toBe(503);
+      expect(stopped.body).toContain("MIOPA_POLICY_UNAVAILABLE");
+    } finally { await app.close(); }
+  });
+
   it.each([["npm", npm], ["pnpm", pnpm]] as const)(
     "matches the preview and stops before real %s starts with warm caches and rejected evidence", async (client, args) => {
       const { state, source, strict, integrity, paths, other, api } = await distribution(root, name);
-      const manifest = { name: "app", version, private: true, dependencies: { [name]: version } };
-      await file(project, "package.json", manifest);
-      const archive = name + "/-/" + name + "-" + version + ".tgz";
-      if (client === "npm") {
-        await lock({ "": manifest, ["node_modules/" + name]: { version, resolved: gate + archive, integrity } });
-      } else {
-        await rm(path.join(project, "package-lock.json"));
-        await file(project, "pnpm-lock.yaml", [
-          "lockfileVersion: '9.0'", "settings:", "  autoInstallPeers: true", "  excludeLinksFromLockfile: false",
-          "importers:", "  .:", "    dependencies:", "      " + name + ":", "        specifier: " + version,
-          "        version: " + version, "packages:", "  " + name + "@" + version + ":", "    resolution: {integrity: " + integrity + "}",
-          "snapshots:", "  " + name + "@" + version + ": {}", ""
-        ].join("\n"));
-      }
+      await releaseProject(client, integrity);
       const preview = async () => {
         await config({ sharedPolicy: source });
         const report = await runCheck(["--server-dir", server, "--preview-verification", "--manager", client, "--json"], project);

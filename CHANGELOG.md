@@ -2,6 +2,13 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- When inspecting server settings, Miopa rejects a missing `--server-dir` path even in `through` mode. Check the directory before running a project check or preparing an offline cache.
+- Use `miopa --version`, `doctor --upgrade --from` and `policy validate --min-client` to [check older clients](./docs/shared-policy.md#check-client-compatibility-before-rollout) before distributing changes to settings, shared policies and pnpm lockfiles.
+- [Prepare locked GitHub Releases versions for offline use](./docs/cache.md#prepare-for-offline-use) with `miopa cache prepare --projects <file> --plan`. Review the plan and apply its ID to download missing archives, recheck access and verify offline readiness.
+- `miopa check --projects <file> --verify-archives` reuses successful matching downloads within one run. Miopa checks each pnpm YAML mapping for duplicate keys in a single pass. [Add `--stats`](./docs/verification.md#measure-a-check) to measure elapsed time, GitHub requests, transferred archive and metadata bytes and reuse.
+
 ## 0.16.0
 
 - Use `miopa policy sign` and `miopa policy verify` to [sign and verify the exact bytes of a shared policy](./docs/shared-policy.md#sign-and-verify-a-shared-policy). Configure `sharedPolicy.trustedKeys` and enable `sharedPolicy.requireSignature` to require an Ed25519 signature. Offline checks use the currently trusted keys and respect both the policy and cache expiration dates.
@@ -148,6 +155,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- サーバーの設定を調べるときに、`--server-dir` の指定先が存在しない場合は `through` モードでもエラーになります。プロジェクトの検査やオフライン利用の準備の前に、ディレクトリを確認してください。
+- 設定、共有ポリシー、pnpm のロックファイルを配る前に[旧版との互換性](./docs/shared-policy.ja.md#配布前に互換性を確認する)を調べられます。`miopa --version` で実行中のバージョンを確認し、`doctor --upgrade --from` や `policy validate --min-client` で比較対象を指定してください。
+- `miopa cache prepare --projects <file> --plan` で、[オフラインで使う GitHub Releases のパッケージ](./docs/cache.ja.md#オフラインで使う版を準備する)をロックファイルから調べられます。計画の ID を指定して適用すると、Miopa は不足している本体を取得し、利用権限を再確認してオフラインで使えるか検査します。
+- `miopa check --projects <file> --verify-archives` では、条件が一致するプロジェクト間で本体の検証に成功した結果を再利用します。対象は同じ実行中に取得した本体です。pnpm のロックファイルでは、YAML のマッピングごとにキーの重複を一度の走査で確認します。[`--stats`](./docs/verification.ja.md#一括検査の所要時間と通信量を調べる) で所要時間、GitHub への通信回数、本体とメタデータの転送量、再利用の回数を確認できます。
 
 ### 0.16.0
 

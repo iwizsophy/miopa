@@ -748,6 +748,7 @@ describe.sequential("package manager compatibility e2e", () => {
     const cli = (args: string[]) => promisify(execFile)(process.execPath, [bin, ...args], {
       cwd: root, env: { ...env, NODE_PATH: path.join(project, "node_modules") }, timeout: 10000, windowsHide: true
     });
+    expect((await cli(["--version"])).stdout.trim()).toBe(pkg.version);
     const help = await cli(["--help"]);
     const commands = (text: string) => text.split(/\r?\n/).map(line => line.trim())
       .filter(line => line.startsWith("miopa ")).sort();
@@ -756,7 +757,7 @@ describe.sequential("package manager compatibility e2e", () => {
       expect(commands(guide), file).toEqual(commands(help.stderr));
     }
     for (const command of ["start", "generate-allowlist", "generate-metadata", "refresh", "import", "doctor", "check", "diff",
-      "release verify", "release impact", "policy add github"]) {
+      "release verify", "release impact", "policy add github", "cache prepare", "doctor --upgrade", "policy validate"]) {
       expect(help.stderr).toContain("miopa " + command + " ");
     }
 
@@ -830,6 +831,20 @@ describe.sequential("package manager compatibility e2e", () => {
           expect(generated.code, generated.stderr).toBe(0);
           const preflight = ["check", "--project", cwd, "--config", "imports.json", "--gate-url", gateUrl, "--offline", "--json"];
           expect(JSON.parse((await cli(preflight)).stdout).summary).toMatchObject({ total: 2, PASS: 2 });
+          await writeFile(path.join(root, "projects.json"), JSON.stringify({
+            projects: [{ name: "consumer", lockfile: path.relative(root, path.join(cwd, "package-lock.json")) }]
+          }));
+          const inputs = ["--projects", "projects.json", "--config", "imports.json", "--json"];
+          const upgrade = await cli(["doctor", "--upgrade", "--from", pkg.version, ...inputs]);
+          expect(JSON.parse(upgrade.stdout)).toMatchObject({ status: "COMPATIBLE", clientVersion: pkg.version });
+          const planned = JSON.parse((await cli(["cache", "prepare", "--plan", ...inputs])).stdout);
+          expect(planned).toMatchObject({ entries: [], committed: false, exitCode: 0 });
+          const prepared = await cli(["cache", "prepare", "--apply", planned.planId, ...inputs]);
+          expect(JSON.parse(prepared.stdout)).toMatchObject({ apply: true, committed: false, exitCode: 0 });
+          const stats = await cli(["check", "--offline", "--stats", "--gate-url", gateUrl, ...inputs]);
+          expect(JSON.parse(stats.stdout)).toMatchObject({
+            summary: { packages: { total: 2, PASS: 2 } }, stats: { github: { requests: 0 } }
+          });
           const clean = await runCommand("npm", ["ci", "--no-audit", "--ignore-scripts"], {
             cwd, env: getBaseEnv(cwd, path.join(cwd, "ci-cache"), path.join(cwd, "user.npmrc"))
           });

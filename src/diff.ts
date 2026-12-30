@@ -3,21 +3,10 @@ import { defaultConfigName } from "./config";
 import { compareManifest, comparePackages, type Review } from "./diff-dependencies";
 import { openComparison } from "./diff-git";
 import { comparePolicy } from "./diff-policy";
-import { findLock, inspectionArgs, inspectionError, inspectionOptions, projectInput } from "./inspection";
+import { inspectionArgs, inspectionError, inspectionOptions, projectInput, projectLock } from "./inspection";
 import { parseInspectionLock } from "./inspection-lock";
 
 export const diffUsage = "miopa diff [--base <ref>] [--project <dir>] [--lockfile <path>] [--manager npm|pnpm] [--server-dir <dir>] [--config <path>] [--json]";
-
-type ReadText = (file: string) => Promise<string | undefined>;
-type Input = ReturnType<typeof projectInput>;
-
-async function projectLock({ project, file, manager }: Input, read: ReadText) {
-  if (manager) return findLock(project, manager, read, file);
-  const npm = await findLock(project, "npm", read);
-  const pnpm = await findLock(project, "pnpm", read);
-  if (npm && pnpm) throw new Error();
-  return npm ?? pnpm;
-}
 
 function versionText(entries: ReturnType<typeof comparePackages>[number]["after"]) {
   return entries.map(row => (row.version ?? row.kind) + " (" + (row.direct ? "direct" : "transitive") +

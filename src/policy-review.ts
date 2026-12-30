@@ -1,4 +1,5 @@
 import path from "node:path";
+import { compatibilityReport, releaseFeatures } from "./compatibility";
 import { openComparison, readReviewFile } from "./diff-git";
 import { compareSharedPolicy } from "./diff-policy";
 import { inspectionArgs, inspectionError } from "./inspection";
@@ -9,7 +10,7 @@ import { retirePackage } from "./policy-retire";
 import { policyImpact } from "./policy-impact";
 import { impactLine, projectImpacts, projectLines } from "./policy-projects";
 
-export const policyValidateUsage = "miopa policy validate [--file <path>] [--json]";
+export const policyValidateUsage = "miopa policy validate [--file <path>] [--min-client <version>] [--json]";
 export const policyDiffUsage = "miopa policy diff --base <ref> [--file <path>] [--lockfile <path> | --projects <path>] [--json]";
 
 export async function runPolicyReview(args: string[], cwd: string) {
@@ -22,11 +23,11 @@ export async function runPolicyReview(args: string[], cwd: string) {
     if (command !== "validate" && command !== "diff") throw new Error();
     error = command === "validate" ? policyValidateUsage : policyDiffUsage;
     const values = inspectionArgs(rest, {
-      file: { type: "string" }, json: { type: "boolean" },
+      file: { type: "string" }, "min-client": { type: "string" }, json: { type: "boolean" },
       base: { type: "string" }, lockfile: { type: "string" }, projects: { type: "string" }
     });
     if (values.lockfile && values.projects) throw new Error();
-    if (command === "diff" ? !values.base : values.base || values.lockfile || values.projects) throw new Error();
+    if (command === "diff" ? !values.base || values["min-client"] : values.base || values.lockfile || values.projects) throw new Error();
     const file = path.resolve(cwd, values.file ?? "miopa.policy.json");
     error = "Cannot resolve --base to a local Git commit.";
     const git = values.base ? await openComparison(cwd, values.base, policyReadOptions) : undefined;
@@ -41,6 +42,12 @@ export async function runPolicyReview(args: string[], cwd: string) {
     }
     const status = { revision: next.revision, expiresAt: next.expiresAt ?? null };
     if (!git) {
+      if (values["min-client"]) {
+        error = "Supply an exact Miopa version for --min-client, for example 0.15.0.";
+        return compatibilityReport(values["min-client"], [
+          { source: "policy", revision: next.revision, features: releaseFeatures(next) }
+        ], !!values.json, status);
+      }
       const message = "Valid shared policy revision " + next.revision +
         (next.expiresAt ? ", expires " + next.expiresAt : "") + ".";
       return { lines: [values.json ? JSON.stringify({ ...status, exitCode: 0 }) : message], exitCode: 0 };
