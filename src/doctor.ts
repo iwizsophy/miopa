@@ -2,6 +2,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { resolveInspectionBase, resolveInspectionOptions } from "./config";
 import { prepareGitHubDiagnosis, diagnoseReleases, doctorPreview } from "./doctor-github";
+import { runUpgrade, upgradeUsage } from "./doctor-upgrade";
 import { runSetup } from "./doctor-setup";
 import { inspectionError } from "./inspection";
 import { routeFinding, routePlan, planLines, type RouteFinding } from "./doctor-plan";
@@ -16,9 +17,11 @@ import { extractTarballPackageName, isRegistryPackageName } from "./package-name
 import { localTarballMarker } from "./local-packages";
 import { hasInvalidArchiveMarker, isWithinRegistry, loadRegistryRouting, matchPackageSelector, matchPackageSource, registryTarballMarker } from "./package-sources";
 
-export const doctorUsage = "miopa doctor [package] [--project <dir>] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--manager npm|pnpm] [--registry <url>] [--check-github [--preview-verification [--json]] | --plan [--json] | --setup [--check-npm] [--require-running] [--json]]";
+export const doctorUsage = "miopa doctor [package] [--project <dir>] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--manager npm|pnpm] [--registry <url>] [--check-github [--preview-verification [--json]] | --plan [--json] | --setup [--check-npm] [--require-running] [--json]]" +
+  "\n  " + upgradeUsage;
 
 export async function runDoctor(args: string[], cwd: string): Promise<{ lines: string[]; exitCode: number }> {
+  if (args.includes("--upgrade")) return runUpgrade(args, cwd);
   if (!args.some(arg => ["--preview-verification", "--plan", "--setup", "--json", "--check-npm", "--require-running"].includes(arg))) return diagnose(args, cwd, () => {});
   let failure = doctorUsage;
   try {

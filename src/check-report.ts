@@ -1,3 +1,4 @@
+import { statisticsLines, type CheckStatistics } from "./check-stats";
 import type { checkError, CheckOutcome } from "./check-advice";
 import type { PreviewFailure } from "./policy-preview";
 import type { LockedPackage } from "./inspection-lock";
@@ -11,7 +12,7 @@ export type Decision = CheckOutcome<"PASS" | "WARN" | "REMOTE" | "SKIP" | "BLOCK
 };
 
 export type PackageResult = Decision & Pick<LockedPackage, "name" | "alias" | "version">;
-type Mode = { simulation?: boolean; freshGithub?: boolean; verificationPreview?: boolean };
+type Mode = { stats?: CheckStatistics; simulation?: boolean; freshGithub?: boolean; verificationPreview?: boolean };
 export type VerificationSummary = {
   currentExitCode: number; currentRevision?: number; requiredRevision?: number;
   signature: "NOT_CONFIGURED" | "VERIFIED" | "OFFLINE" | "REJECTED" | "UNCONFIRMED";
@@ -75,7 +76,7 @@ function resultLines(result: CheckResult, mode: Mode, grouped = false) {
 }
 
 export function singleReport(result: CheckResult, mode: Mode, json: boolean) {
-  const lines = json ? [JSON.stringify({ ...result, ...mode })] : [...modeLines(mode), ...resultLines(result, mode)];
+  const lines = json ? [JSON.stringify({ ...result, ...mode })] : [...modeLines(mode), ...resultLines(result, mode), ...statisticsLines(mode.stats)];
   return { lines, exitCode: result.exitCode };
 }
 
@@ -127,7 +128,8 @@ export function projectsReport(projects: ProjectResult[], mode: Mode, json: bool
         issue.reason + " (" + issue.projects.join(", ") + ")",
       ...actions(issue.suggestions)
     ]),
-    "Projects: " + summary.total + " (ok: " + summary.ok + ", failed: " + summary.failed + ", errors: " + summary.errors + ")"
+    "Projects: " + summary.total + " (ok: " + summary.ok + ", failed: " + summary.failed + ", errors: " + summary.errors + ")",
+    ...statisticsLines(mode.stats)
   ];
   return { lines, exitCode };
 }

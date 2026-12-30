@@ -9,6 +9,7 @@ import { cacheProjects } from "../src/cache-projects";
 import { invalidLockfile, parseInspectionLock, type LockEdge } from "../src/inspection-lock";
 import { compatibleLockIntegrity, matchesLockIntegrity, proposalIntegrity } from "../src/lock-integrity";
 import { pinCandidates } from "../src/lockfile";
+import { pnpmDocuments } from "../src/pnpm-lock";
 import { policyImpact } from "../src/policy-impact";
 import { references } from "../src/release-recovery";
 
@@ -33,6 +34,41 @@ const project = {
   snapshots: { "app@1.0.0": {} }
 };
 const stream = (...parts: unknown[]) => parts.map(part => "---\n" + stringify(part)).join("");
+
+describe("pnpm mapping keys", () => {
+  it.each([
+    'extra: [{ name: A, "na\\u006de": SECRET }]',
+    'extra:\n  entry:\n    resolution: one\n    "resolution": SECRET',
+    'extra: {1: one, 01: SECRET}',
+    'extra: {true: one, TRUE: SECRET}',
+    'extra: {null: one, ~: SECRET}',
+    'extra: {1: one, "1": SECRET}',
+    'extra: {true: one, "true": SECRET}',
+    'extra: {null: one, "": SECRET}',
+    'field: &name resolution\nextra: {resolution: one, *name : SECRET}'
+  ])("rejects duplicate scalar keys before converting nested mappings to objects (%s)", entry => {
+    expect(() => pnpmDocuments("lockfileVersion: 9\n" + entry)).toThrow(/^Invalid YAML in pnpm-lock.yaml\.$/);
+  });
+
+  it.each(["extra: {[one, two]: value}", "field: &key [one, two]\nextra: {*key : value}"])(
+    "rejects collection keys before conversion (%s)", entry => {
+      expect(() => pnpmDocuments("lockfileVersion: 9\n" + entry)).toThrow(/^Invalid YAML in pnpm-lock.yaml\.$/);
+    });
+
+  it("keeps distinct scalar aliases and shared values", () => {
+    const [doc] = pnpmDocuments("lockfileVersion: 9\nfield: &name resolution\nextra: {*name : &v 1, other: *v}");
+    expect(doc.lock.extra).toEqual({ resolution: 1, other: 1 });
+  });
+
+  it("checks even the last key of a large mapping and keeps different maps independent", () => {
+    const packages = Array.from({ length: 2000 }, (_, i) => "  pkg-" + i + "@1.0.0: {}").join("\n");
+    const content = "lockfileVersion: 9\npackages:\n" + packages + "\nsnapshots:\n" + packages + "\n";
+    const [doc] = pnpmDocuments(content);
+    expect(Object.keys(doc.lock.packages as object)).toHaveLength(2000);
+    expect(doc.lock.snapshots).toEqual(doc.lock.packages);
+    expect(() => pnpmDocuments(content + "  'pkg-0@1.0.0': {}\n")).toThrow(/Invalid YAML/);
+  });
+});
 
 describe("pnpm 12 boot and project documents", () => {
   it("reads both direct groups, aliases, optional binaries and workspace dependencies", () => {

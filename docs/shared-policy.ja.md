@@ -8,6 +8,7 @@
 - [共有ポリシーに署名する](#共有ポリシーに署名する)
 - [GitHub Releases の配布設定を共有する](#github-releases-の配布設定を共有する)
 - [GitHub Releases から配布設定案を作る](#github-releases-から配布設定案を作る)
+- [配布前に互換性を確認する](#配布前に互換性を確認する)
 - [共有ポリシーの変更をマージ前に確認する](#共有ポリシーの変更をマージ前に確認する)
 - [複数のプロジェクトへの影響をまとめて調べる](#複数のプロジェクトへの影響をまとめて調べる)
 - [配信を停止する前に利用中のプロジェクトを調べる](#配信を停止する前に利用中のプロジェクトを調べる)
@@ -178,6 +179,37 @@ Miopa は `miopa.policy.json` の次のリビジョンを標準出力に書き�
 miopa policy add github company/framework-core --version-range "2.x" --package @framework/core --asset-pattern "core-*.tgz" --file miopa.policy.json > next.policy.json
 miopa policy validate --file next.policy.json
 ```
+
+## 配布前に互換性を確認する
+
+Miopa 0.15.0 は `requireAttestation` を認識できず、値が `false` でもポリシーを受け付けません。配布担当者は新しい CLI で次のコマンドを実行してください。比較対象には開発者の端末と CI で使っている Miopa のうち、最も古いバージョンを指定します。
+
+```sh
+miopa --version
+miopa policy validate --file ./miopa.policy.json --min-client 0.15.0 --json
+miopa doctor --upgrade --from 0.15.0 --server-dir ../gate --policy-file ./miopa.policy.json --projects ./miopa.projects.json --json
+```
+
+- `policy validate --min-client` は配布予定のポリシーだけを調べます。`--min-client` を省略すると、従来どおりポリシーを検証します。
+- `doctor --upgrade` は端末の設定と共有ポリシーを調べます。既定では現在のディレクトリから設定を読みます。別の場所を指定するには `--server-dir` または `--config` を使います。サーバー用のディレクトリが存在しない場合は `UNCONFIRMED` になります。ディレクトリに設定ファイルがなく、ファイルの指定もなければ、既定の設定を使います。共有ポリシーを使っている場合は、現在の署名要件と有効期限を満たす保存済みのポリシーを読みます。
+- `--policy-file` を指定すると、保存済みのポリシーに代えて、配布予定のファイルの形式、有効期限、端末の配布設定との競合を調べます。端末や共有ポリシーで以前に予約したパッケージ名も照合します。診断で予約の記録は変わりません。候補ファイルの署名は `policy verify` で別途検証してください。
+- ロックファイルも調べるには、`--project <dir>`、`--lockfile <path>`、[`--projects <path>`](#複数のプロジェクトへの影響をまとめて調べる) のいずれかを指定します。一覧内の相対パスは一覧ファイルの場所が基準です。
+
+診断は端末内で完結します。Miopa は旧版や npm、pnpm を実行せず、ファイルを変更しません。取得やインストールの成否は診断の対象外です。
+
+| 検出する項目 | 必要な Miopa のバージョン |
+| --- | --- |
+| 端末の `sharedPolicy.trustedKeys`、`sharedPolicy.requireSignature`、`sharedPolicy.requireAttestation` | 0.16.0 |
+| 端末の設定や共有ポリシーの `githubReleases.<name>.requireAttestation`。`false` も対象 | 0.16.0 |
+| pnpm の起動用とプロジェクト用に分かれた二つの文書、`settings.integrityTarget: tar`、各パッケージの `resolution.revision`。値が 0 の場合も対象 | 0.16.0 |
+
+比較対象は `0.15.0`、`0.16.0`、実行中の CLI のバージョンです。先頭の `v` や範囲指定は使えません。
+
+- `COMPATIBLE`（終了コード 0）なら、指定したバージョンは検出した項目に対応しています。
+- `INCOMPATIBLE`（1）なら、先に開発者の端末と CI の Miopa を更新してください。再診断してから設定やポリシーを配布します。
+- 比較対象にないバージョンや、読み取れない入力があれば `UNCONFIRMED`（2）を優先します。引数の誤りも終了コード 2 です。
+
+JSON の `clientVersion` は実行中のバージョン、`baseline` は比較対象です。`checks` で入力元、該当するプロジェクト名やリビジョン、`features` にある設定の位置と理由を確認できます。問題があれば `error` と `actions` を確認してください。`requiredVersion` が `null` なら表の項目は検出されていません。これより古いバージョンでの動作は保証しません。
 
 ## 共有ポリシーの変更をマージ前に確認する
 

@@ -76,7 +76,7 @@ Miopa を実行するアカウントで [GitHub の認証](./github-releases.ja.
 | `POLICY_EXPIRED` | 有効なポリシー案を用意します。期限が切れた時点のプロジェクトの途中結果は破棄され、後続のプロジェクトも同じエラーになります。 |
 | `GITHUB_NOT_RETAINED` | 設定を変更する前に `--fresh-github` で添付ファイルの一覧を確認します。 |
 | `GITHUB_NOT_SELECTED` | `currentStatus` と `status` を比較し、必要時に取得する設定や起動時の対象を確認します。 |
-| `GITHUB_CACHE_MISS`、`GITHUB_RECHECK` | オンラインで再確認します。キャッシュにない場合も公開されていることがあります。 |
+| `GITHUB_CACHE_MISS`、`GITHUB_RECHECK` | キャッシュにない場合も公開されていることがあります。オンラインで[キャッシュの準備](./cache.ja.md#オフラインで使う版を準備する)を済ませてから、`check --offline` を再実行してください。 |
 | `GITHUB_RELEASE_MISSING`、`GITHUB_ARCHIVE_MISSING` | 配布担当者に正式版のタグと該当するアーカイブを確認します。 |
 | `GITHUB_ACCESS_DENIED`、`GITHUB_UNCONFIRMED` | リポジトリの権限と認証情報を確認します。非公開リポジトリでは権限不足でも 404 が返ることがあります。 |
 | `GITHUB_RELEASE_AMBIGUOUS`、`GITHUB_ASSETS_INVALID` | タグや添付ファイルの重複、ファイルサイズとハッシュ値を配布担当者に確認します。 |

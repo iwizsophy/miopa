@@ -1,5 +1,5 @@
 import path from "node:path";
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 
 import { validateUnreserve } from "./name-reservations";
 import { parsePolicyJson } from "./policy-json";
@@ -157,6 +157,9 @@ export async function resolveInspectionBase(cwd: string, values: InspectionPaths
   const directory = values["server-dir"] && path.resolve(cwd, values["server-dir"]);
   const config = explicit && path.resolve(directory || cwd, explicit);
   const server = directory || (config ? path.dirname(config) : defaultRoot);
+  // An optional config may be absent inside a real directory. A missing
+  // server root must never turn into an empty plan or a default route.
+  if (!(await stat(server)).isDirectory()) throw new Error("Expected a server directory.");
   return resolveStartCommandOptions(config ? ["--config", config] : [], server);
 }
 

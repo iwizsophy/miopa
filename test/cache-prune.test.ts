@@ -94,6 +94,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   db.close();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   await rm(cwd, { recursive: true, force: true });
@@ -287,7 +288,9 @@ it.each([latest, pinned])("does not count a damaged protected version %s as usab
   expect(snapshot()).toEqual(before);
 });
 
-it.each(["lock", "revision", "later revision", "unchanged"])("checks the live shared policy before the final lock check (%s)", async change => {
+it.each(["lock", "revision", "later revision", "clock rollback", "unchanged"])("checks the live shared policy before the final lock check (%s)", async change => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   const sharedPolicy = { repository: "team/policies" };
   const body = JSON.stringify({ schemaVersion: 1, revision: 1, githubReleases: { [name]: { ...rule, onDemand: true } } });
   await writeFile(path.join(cwd, "miopa.config.json"), JSON.stringify({ sharedPolicy }));
@@ -304,6 +307,7 @@ it.each(["lock", "revision", "later revision", "unchanged"])("checks the live sh
     if (!String(url).includes("/team/policies/contents/")) return serve(url, init);
     checks++;
     if (checks === 2 && change === "lock") await lock(removable);
+    if (checks === 2 && change === "clock rollback") clock.mockReturnValue(now - 1);
     const changed = change === "revision" || (checks === 2 && change === "later revision");
     return new Response(changed ? body.replace('"revision":1', '"revision":2') : body);
   });

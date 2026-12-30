@@ -159,6 +159,13 @@ function hasAssetIdentity(item: Partial<ReleaseAsset> | null): boolean {
   return typeof item?.name === "string" && typeof item.state === "string";
 }
 
+// Optional, invocation-local counters. Count asset attempts separately from
+// HTTP requests (which include redirects) and bytes read from asset bodies.
+export type ReleaseTraffic = {
+  requests: number; releasePages: number; assetPages: number; archives: number; metadata: number;
+  archiveBytes: number; metadataBytes: number;
+};
+
 export class GitHubReleases {
   private readonly catalogs = new Map<string, Promise<ReleaseTag[]>>();
   private readonly revisions = new Map<string, number>();
@@ -168,7 +175,7 @@ export class GitHubReleases {
   readonly credential: string;
 
   constructor(private readonly token?: string, private readonly session = new GitHubSession(),
-    private readonly beforeRequest?: () => void) {
+    private readonly beforeRequest?: () => void, private readonly traffic?: ReleaseTraffic) {
     this.credential = createHash("sha256").update(token ?? "").digest("hex");
   }
 
@@ -182,6 +189,7 @@ export class GitHubReleases {
     }
     if (etag) headers["if-none-match"] = etag;
     try {
+      if (this.traffic) this.traffic.requests++;
       const response = await fetch(url, { headers, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
       if (url.origin === api && response.status < 400) this.session.succeeded(this.credential);
       return response;
@@ -257,6 +265,7 @@ export class GitHubReleases {
       visited.add(url.search);
       const key = url.href + ":" + this.credential;
       const saved = this.session.get(key);
+      if (this.traffic) this.traffic[assets ? "assetPages" : "releasePages"]++;
       const response = await this.request(url, "application/vnd.github+json", saved?.etag);
       const etag = response.headers.get("etag");
       // RFC 9110 §13.1.2: If-None-Match uses weak comparison. GitHub can
@@ -359,7 +368,11 @@ export class GitHubReleases {
     const key = repository + ":" + tag.id + ":" + name;
     let pending = this.statements.get(key);
     if (!pending) {
-      pending = this.verifiedTag(repository, name);
+      pending = this.verifiedTag(repository, name).catch(error => {
+        // Share an in-flight lookup, but let the next project retry a failure.
+        if (this.statements.get(key) === pending) this.statements.delete(key);
+        throw error;
+      });
       this.statements.set(key, pending);
     }
     const { statement, commit } = await pending;
@@ -372,7 +385,11 @@ export class GitHubReleases {
     const key = repository + ":" + asset.id + ":" + asset.digest + ":" + asset.size;
     let pending = this.metadataDownloads.get(key);
     if (!pending) {
-      pending = this.download(repository, asset, new GitHubIntegrityError("Published release metadata missing."));
+      pending = this.download(repository, asset, new GitHubIntegrityError("Published release metadata missing."))
+        .catch(error => {
+          if (this.metadataDownloads.get(key) === pending) this.metadataDownloads.delete(key);
+          throw error;
+        });
       if (this.metadataDownloads.size >= 16) this.metadataDownloads.delete(this.metadataDownloads.keys().next().value!);
       this.metadataDownloads.set(key, pending);
     }
@@ -401,6 +418,8 @@ export class GitHubReleases {
   // The caller may distinguish a vanished sidecar from a missing archive.
   // Only a successful read-access probe after an API 404/410 can establish that.
   async download(repository: string, asset: ReleaseAsset & { digest: string }, missingMetadata?: Error): Promise<Buffer> {
+    const archive = /\.tgz$/i.test(asset.name);
+    if (this.traffic) this.traffic[archive ? "archives" : "metadata"]++;
     let url = new URL("/repos/" + repository + "/releases/assets/" + asset.id, api);
     for (let redirects = 0; redirects <= 5; redirects++) {
       const response = await this.request(url, "application/octet-stream");
@@ -410,6 +429,7 @@ export class GitHubReleases {
         try {
           for await (const chunk of response.body) {
             received += chunk.length;
+            if (this.traffic) this.traffic[archive ? "archiveBytes" : "metadataBytes"] += chunk.length;
             if (received > asset.size) break;
             chunks.push(chunk);
           }
@@ -423,7 +443,7 @@ export class GitHubReleases {
       }
       const location = response.headers.get("location");
       if (![301, 302, 303, 307, 308].includes(response.status) || !location || !URL.canParse(location, url)) {
-        const missing = /\.tgz$/i.test(asset.name)
+        const missing = archive
           ? new MissingReleaseArchive("GitHub release archive returned HTTP " + response.status, asset.id) : missingMetadata;
         return this.reject(repository, response, "GitHub asset download", missing, url.origin === api);
       }

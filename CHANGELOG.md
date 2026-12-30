@@ -2,6 +2,14 @@
 
 [日本語](#日本語)
 
+## 0.17.0
+
+- [Check client compatibility](./docs/shared-policy.md#check-client-compatibility-before-rollout) before distributing settings, shared policies or pnpm lockfiles. Run `miopa --version` to identify the installed CLI. Use `miopa doctor --upgrade --from <version>` to check a workstation or `miopa policy validate --min-client <version>` to check a policy. Miopa reports unverified inputs separately from known incompatibilities.
+- [Prepare GitHub Releases packages for offline use](./docs/cache.md#prepare-for-offline-use) with `miopa cache prepare --projects <file> --plan`. Review the plan, then use `--apply <planId>` to download missing archives and verify offline access. Check `offlineUntil` for each version. Preparation covers the Miopa cache only.
+- `miopa check --projects <file> --verify-archives` reuses matching lockfile parses and successful GitHub archive checks within one run. Miopa still checks each project's registry settings and integrity requirements. [Add `--stats`](./docs/verification.md#measure-a-check) to see elapsed time, requests, bytes transferred and reuse counts.
+- Miopa checks each pnpm YAML mapping for duplicate keys in one pass. It rejects keys that become identical after conversion, such as `1` and `"1"`.
+- When inspecting server settings, Miopa reports an error if the path supplied to `--server-dir` is missing or points to a file, even in `through` mode.
+
 ## 0.16.0
 
 - Use `miopa policy sign` and `miopa policy verify` to [sign and verify the exact bytes of a shared policy](./docs/shared-policy.md#sign-and-verify-a-shared-policy). Configure `sharedPolicy.trustedKeys` and enable `sharedPolicy.requireSignature` to require an Ed25519 signature. Offline checks use the currently trusted keys and respect both the policy and cache expiration dates.
@@ -148,6 +156,14 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 0.17.0
+
+- 設定、共有ポリシー、pnpm のロックファイルを配布する前に[旧版との互換性](./docs/shared-policy.ja.md#配布前に互換性を確認する)を確認できます。端末で使っているバージョンは `miopa --version` で分かります。端末の診断には `miopa doctor --upgrade --from <version>`、共有ポリシーの検査には `miopa policy validate --min-client <version>` を使います。Miopa は互換性がない場合と確認できない場合を区別して報告します。
+- `miopa cache prepare --projects <file> --plan` で、[オフラインで使う GitHub Releases のパッケージ](./docs/cache.ja.md#オフラインで使う版を準備する)をロックファイルから調べられます。内容を確認してから `--apply <planId>` を指定すると、Miopa は不足している本体を取得し、オフラインで使えるか検査します。各バージョンの利用期限は `offlineUntil` で確認してください。準備の対象は Miopa のキャッシュだけです。
+- `miopa check --projects <file> --verify-archives` では、直前と拡張子も内容も同じロックファイルの解析結果を再利用します。GitHub から取得して検証を終えたアーカイブは、同じ実行中に条件が一致すれば再取得を省けます。Miopa は取得先の設定とハッシュ値をプロジェクトごとに確認します。[`--stats`](./docs/verification.ja.md#一括検査の所要時間と通信量を調べる) を加えると、所要時間、通信回数、転送量、再利用の回数が分かります。
+- Miopa は pnpm のロックファイルを読み込むときに、YAML のマッピングごとにキーの重複を一度の走査で確認します。`1` と `"1"` のように変換後のキーが重複する場合は、検査に失敗します。
+- サーバーの設定を調べるときに、`--server-dir` の指定先が存在しない場合やファイルを指定した場合は、`through` モードでもエラーになります。
 
 ### 0.16.0
 

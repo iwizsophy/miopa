@@ -57,7 +57,8 @@ beforeEach(async () => {
     if (name === "broken") throw new Error("SECRET failed client");
     const settings = { registry: gate, ...dirs.get(name) };
     return { root: project, manager, origins: new Map(), registries: client.clientRegistries(settings, manager), settings,
-      lockDirs: [project], manifests: [{ label: path.join(project, "package.json"), data: {} }], ignoredConfigs: [] };
+      lockDirs: [project], manifests: [{ label: path.join(project, "package.json"), data: {} }], ignoredConfigs: [],
+      version: async () => "12.0.0" };
   });
   await config({ githubReleases: { lib: rule } });
   await npm({ "node_modules/lib": { version } });
@@ -104,13 +105,25 @@ describe("check --projects", () => {
       ]
     });
     expect(vi.mocked(client.inspectClient).mock.calls).toEqual([
-      [path.join(root, "web"), "npm"], [path.join(root, "tools"), "pnpm"]
+      [path.join(root, "web"), "npm", undefined, { listedLock: true }],
+      [path.join(root, "tools"), "pnpm", undefined, { listedLock: true }]
     ]);
     expect(fetcher).toHaveBeenCalledTimes(3);
     const text = await runCheck([...flags, ...server, "--check-github"], root);
     expect(text.lines.join("\n")).toMatch(/OK Web[\s\S]*REMOTE lib@1.0.0[\s\S]*OK Tools/);
     expect(fetcher).toHaveBeenCalledTimes(6);
     expect(await readdir(root)).not.toContain("releases");
+  });
+
+  it("does not fall back to an empty through configuration for a missing server directory", async () => {
+    vi.stubEnv("MIOPA_MODE", "through");
+    const result = await report(2, "--server-dir", "SECRET", "--offline", "--stats");
+    expect(result.summary.errors).toBe(2);
+    expect(result.projects).toMatchObject([
+      { name: "Web", status: "ERROR", reasonCode: "CONFIG_INVALID" },
+      { name: "Tools", status: "ERROR", reasonCode: "CONFIG_INVALID" }
+    ]);
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("groups missing versions by cause across projects and prints guidance once, even for aliases", async () => {

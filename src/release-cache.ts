@@ -26,7 +26,7 @@ export function sourceKey(rule: Pick<ReleasePolicy, "name" | "repository" | "ass
   return JSON.stringify([rule.name, rule.repository, rule.assetPattern]);
 }
 
-function retentionPolicy(rule: ReleasePolicy): string {
+export function retentionPolicy(rule: ReleasePolicy): string {
   return JSON.stringify([rule.versionRange, rule.keepLatest, rule.keepVersions, rule.onDemand, [...(rule.suspended ?? [])].sort(), rule.requireAttestation]);
 }
 
@@ -36,40 +36,46 @@ export function sha256(bytes: Buffer): string {
 
 export type CachedMetadata = { archiveDigest: string; derived: boolean; digest: string; bytes: Buffer };
 
+export async function openReleaseDatabase(options: StartCommandOptions) {
+  const file = releaseCacheFile(options);
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  try {
+    if (!(await lstat(file)).isFile()) throw new Error("Expected a regular release cache file.");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA busy_timeout=5000; PRAGMA auto_vacuum=FULL; PRAGMA journal_mode=WAL;");
+    db.exec("CREATE TABLE IF NOT EXISTS archives (source TEXT, version TEXT, digest TEXT NOT NULL, bytes BLOB, PRIMARY KEY(source, version)) WITHOUT ROWID");
+    db.exec("CREATE TABLE IF NOT EXISTS retention (source TEXT PRIMARY KEY, policy TEXT NOT NULL) WITHOUT ROWID");
+    db.exec(`CREATE TABLE IF NOT EXISTS metadata (
+      source TEXT, version TEXT, archiveDigest TEXT NOT NULL, derived INTEGER NOT NULL,
+      digest TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(source, version)
+    ) WITHOUT ROWID`);
+    db.exec(`CREATE TABLE IF NOT EXISTS metadata_mismatches (
+      source TEXT, version TEXT, archiveDigest TEXT, digest TEXT,
+      PRIMARY KEY(source, version, archiveDigest, digest)
+    ) WITHOUT ROWID`);
+    db.exec(`CREATE TABLE IF NOT EXISTS missing_archives (
+      source TEXT, version TEXT, assetId INTEGER, PRIMARY KEY(source, version)
+    ) WITHOUT ROWID`);
+    return { db, access: new ReleaseAccess(db) };
+  } catch (error) { db.close(); throw error; }
+}
+
 export class ReleaseCache {
   private readonly frozen = new Set<string>();
-  readonly access: ReleaseAccess;
-  private constructor(private readonly db: DatabaseSync) { this.access = new ReleaseAccess(db); }
+  private constructor(private readonly db: DatabaseSync, readonly access: ReleaseAccess) {}
 
   static async open(options: StartCommandOptions): Promise<ReleaseCache> {
-    const file = releaseCacheFile(options);
-    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    const { db, access } = await openReleaseDatabase(options);
     try {
-      if (!(await lstat(file)).isFile()) throw new Error("Expected a regular release cache file.");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    const { DatabaseSync } = await import("node:sqlite");
-    const db = new DatabaseSync(file);
-    try {
-      db.exec("PRAGMA busy_timeout=5000; PRAGMA auto_vacuum=FULL; PRAGMA journal_mode=WAL;");
-      db.exec("CREATE TABLE IF NOT EXISTS archives (source TEXT, version TEXT, digest TEXT NOT NULL, bytes BLOB, PRIMARY KEY(source, version)) WITHOUT ROWID");
-      db.exec("CREATE TABLE IF NOT EXISTS retention (source TEXT PRIMARY KEY, policy TEXT NOT NULL) WITHOUT ROWID");
-      db.exec(`CREATE TABLE IF NOT EXISTS metadata (
-        source TEXT, version TEXT, archiveDigest TEXT NOT NULL, derived INTEGER NOT NULL,
-        digest TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(source, version)
-      ) WITHOUT ROWID`);
-      db.exec(`CREATE TABLE IF NOT EXISTS metadata_mismatches (
-        source TEXT, version TEXT, archiveDigest TEXT, digest TEXT,
-        PRIMARY KEY(source, version, archiveDigest, digest)
-      ) WITHOUT ROWID`);
-      db.exec(`CREATE TABLE IF NOT EXISTS missing_archives (
-        source TEXT, version TEXT, assetId INTEGER, PRIMARY KEY(source, version)
-      ) WITHOUT ROWID`);
       // Stage large protected ranges on disk; no network request holds a writer lock.
       db.exec("PRAGMA temp_store=FILE; CREATE TEMP TABLE pending(version TEXT PRIMARY KEY, digest TEXT, bytes BLOB)");
       db.exec("CREATE TEMP TABLE pending_metadata AS SELECT * FROM metadata WHERE 0");
-      return new ReleaseCache(db);
+      return new ReleaseCache(db, access);
     } catch (error) { db.close(); throw error; }
   }
 

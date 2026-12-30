@@ -117,9 +117,9 @@ For repeated installs, use `miopa start` and leave it running in a separate term
 | [Internal packages](./docs/internal-packages.md) | Import a local archive, reserve a name or scope and assign one source. |
 | [GitHub Releases](./docs/github-releases.md) | Authenticate, sync versions, publish metadata and verify a release before and after publication. |
 | [Public npm security checks](./docs/security.md) | Set a waiting period, block versions and check past downloads against OSV malware reports. |
-| [Shared policies](./docs/shared-policy.md) | Sign and distribute rules, review changes across projects and suspend or restore one version. |
-| [Pre-install checks](./docs/verification.md) | Check locked versions and archive bytes, compare dependencies and preview stricter rules. |
-| [GitHub Releases cache](./docs/cache.md) | Measure disk usage, preview cleanup and repair damaged entries. |
+| [Shared policies](./docs/shared-policy.md) | Check client compatibility, sign and distribute rules, review changes and suspend or restore a version. |
+| [Pre-install checks](./docs/verification.md) | Verify archives, compare dependencies, preview stricter rules and measure batch checks. |
+| [GitHub Releases cache](./docs/cache.md) | Prepare for offline use, measure disk usage, preview cleanup and repair damaged entries. |
 | [Troubleshooting](./docs/troubleshooting.md) | Trace unexpected routes, diagnose GitHub access and look up reason codes. |
 
 ## Security and limits
