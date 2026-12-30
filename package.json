@@ -54,11 +54,11 @@
   },
   "dependencies": {
     "ajv": "^8.17.1",
-    "fastify": "^5.2.1",
+    "fastify": "^5.12.10",
     "npm-package-arg": "^13.0.2",
     "picomatch": "^4.0.7",
-    "semver": "^7.7.2",
-    "tar": "^7.5.23",
+    "semver": "^7.8.6",
+    "tar": "^8.2.3",
     "yaml": "^2.8.3",
     "yauzl": "^3.4.0"
   },

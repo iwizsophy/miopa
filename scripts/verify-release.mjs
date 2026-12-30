@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
-import { once } from "node:events";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import semver from "semver";
-import { list } from "tar";
+import { entries } from "tar";
 
 const schema = "miopa.allowlist.schema.json";
 const example = "miopa.allowlist.example.json";
@@ -65,21 +64,12 @@ async function verifyArchive(bytes, developmentManifest) {
     expected.add(base + ".d.ts");
   }
 
-  const entries = [];
-  const parser = list({ strict: true, onReadEntry(entry) {
-    const chunks = [];
-    entries.push({ path: entry.path, type: entry.type, chunks });
-    entry.on("data", chunk => chunks.push(chunk));
-  } });
-  parser.on("ignoredEntry", entry => entries.push(entry));
-  const ended = once(parser, "end");
-  parser.end(bytes);
-  await ended;
-  for (const { path, type, chunks } of entries) {
+  for await (const entry of entries(bytes, { strict: true })) {
+    const { path, type } = entry;
     const file = path.slice("package/".length);
     assert(type === "File" && path.startsWith("package/") && expected.delete(file),
       `Unexpected, duplicate or non-regular archive entry: ${path}`);
-    const packed = Buffer.concat(chunks);
+    const packed = Buffer.from(await entry.bytes());
     if (file === "package.json" && developmentManifest) {
       const json = new TextDecoder("utf-8", { fatal: true }).decode(packed);
       assert(isDeepStrictEqual(JSON.parse(json), developmentManifest), "Packed package.json differs from the development manifest");

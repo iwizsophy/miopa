@@ -209,7 +209,7 @@ describe("local registry packages", () => {
     await writeFile(alternate, JSON.stringify({ name: "sample", version: "1.0.0" }));
     await link(alternate, path.join(directory, "package.json"));
     const tarFile = path.join(root, "fixture.tar");
-    create({ cwd: root, file: tarFile, sync: true }, [...entries]);
+    await create({ cwd: root, file: tarFile }, [...entries]);
     await writeFile(path.join(localDir, "invalid.tgz"), gzipSync(await readFile(tarFile)));
 
     await expect(start("through")).rejects.toThrow(/invalid\.tgz.*exactly one regular package\/package\.json/);
