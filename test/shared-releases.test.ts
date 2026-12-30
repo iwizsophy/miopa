@@ -27,7 +27,7 @@ const standard = (version: string) => "/" + name + "/-/widget-" + version + ".tg
 type App = Awaited<ReturnType<typeof createServer>>;
 type Archive = { repository: string; version: string; id: number; file: string; bytes: Buffer };
 
-describe("GitHub Releases from a shared policy", () => {
+describe("GitHub Releases from a shared policy", releaseCacheTestOptions, () => {
   let root: string;
   let document: object;
   let offline: boolean;
@@ -551,13 +551,13 @@ describe("GitHub Releases from a shared policy", () => {
     expect((await app.inject(standard("2.0.0"))).statusCode).toBe(404);
   });
 
-  it("never falls back for a missing shared package, including direct tarball requests", releaseCacheTestOptions, async () => {
+  it("never falls back for a missing shared package, including direct tarball requests", async () => {
     const app = await start();
     expect((await app.inject(metadata)).statusCode).toBe(404);
     expect((await app.inject(standard("1.0.0"))).statusCode).toBe(404);
   });
 
-  it("activates, replaces and removes a release source without serving obsolete URLs", releaseCacheTestOptions, async () => {
+  it("activates, replaces and removes a release source without serving obsolete URLs", async () => {
     const first = await publish("1.0.0");
     const other = await publish("1.0.0", "team/other");
     document = { schemaVersion: 1, revision: 1, ...reservation };

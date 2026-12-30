@@ -18,6 +18,7 @@ import { updatePolicy } from "../src/policy-store";
 import { ReleaseCache, releaseCacheFile, sha256, sourceKey } from "../src/release-cache";
 import { encodeMetadata } from "../src/release-metadata";
 import { createServer } from "../src/server";
+import { releaseCacheTestOptions } from "./release-cache-options";
 
 const name = "@team/widget";
 const v1 = "1.0.0", v2 = "1.1.0";
@@ -140,7 +141,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe("cache prepare --until", () => {
+describe("cache prepare --until", releaseCacheTestOptions, () => {
   const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
   const prepare = (until: string, id?: string, code = 0) =>
     command(["--until", until, ...(id ? ["--apply", id] : ["--plan"])], code);
@@ -443,7 +444,7 @@ describe("cache prepare --until", () => {
   });
 });
 
-describe("cache prepare", () => {
+describe("cache prepare", releaseCacheTestOptions, () => {
   it("does not issue an empty plan for a missing server directory in through mode", async () => {
     vi.stubEnv("MIOPA_MODE", "through");
     for (const dir of ["SECRET", first.lockfile]) {
