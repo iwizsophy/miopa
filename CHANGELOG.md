@@ -2,12 +2,13 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.17.0
 
-- When inspecting server settings, Miopa rejects a missing `--server-dir` path even in `through` mode. Check the directory before running a project check or preparing an offline cache.
-- Use `miopa --version`, `doctor --upgrade --from` and `policy validate --min-client` to [check older clients](./docs/shared-policy.md#check-client-compatibility-before-rollout) before distributing changes to settings, shared policies and pnpm lockfiles.
-- [Prepare locked GitHub Releases versions for offline use](./docs/cache.md#prepare-for-offline-use) with `miopa cache prepare --projects <file> --plan`. Review the plan and apply its ID to download missing archives, recheck access and verify offline readiness.
-- `miopa check --projects <file> --verify-archives` reuses successful matching downloads within one run. Miopa checks each pnpm YAML mapping for duplicate keys in a single pass. [Add `--stats`](./docs/verification.md#measure-a-check) to measure elapsed time, GitHub requests, transferred archive and metadata bytes and reuse.
+- [Check client compatibility](./docs/shared-policy.md#check-client-compatibility-before-rollout) before distributing settings, shared policies or pnpm lockfiles. Run `miopa --version` to identify the installed CLI. Use `miopa doctor --upgrade --from <version>` to check a workstation or `miopa policy validate --min-client <version>` to check a policy. Miopa reports unverified inputs separately from known incompatibilities.
+- [Prepare GitHub Releases packages for offline use](./docs/cache.md#prepare-for-offline-use) with `miopa cache prepare --projects <file> --plan`. Review the plan, then use `--apply <planId>` to download missing archives and verify offline access. Check `offlineUntil` for each version. Preparation covers the Miopa cache only.
+- `miopa check --projects <file> --verify-archives` reuses matching lockfile parses and successful GitHub archive checks within one run. Miopa still checks each project's registry settings and integrity requirements. [Add `--stats`](./docs/verification.md#measure-a-check) to see elapsed time, requests, bytes transferred and reuse counts.
+- Miopa checks each pnpm YAML mapping for duplicate keys in one pass. It rejects keys that become identical after conversion, such as `1` and `"1"`.
+- When inspecting server settings, Miopa reports an error if the path supplied to `--server-dir` is missing or points to a file, even in `through` mode.
 
 ## 0.16.0
 
@@ -156,12 +157,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.17.0
 
-- サーバーの設定を調べるときに、`--server-dir` の指定先が存在しない場合は `through` モードでもエラーになります。プロジェクトの検査やオフライン利用の準備の前に、ディレクトリを確認してください。
-- 設定、共有ポリシー、pnpm のロックファイルを配る前に[旧版との互換性](./docs/shared-policy.ja.md#配布前に互換性を確認する)を調べられます。`miopa --version` で実行中のバージョンを確認し、`doctor --upgrade --from` や `policy validate --min-client` で比較対象を指定してください。
-- `miopa cache prepare --projects <file> --plan` で、[オフラインで使う GitHub Releases のパッケージ](./docs/cache.ja.md#オフラインで使う版を準備する)をロックファイルから調べられます。計画の ID を指定して適用すると、Miopa は不足している本体を取得し、利用権限を再確認してオフラインで使えるか検査します。
-- `miopa check --projects <file> --verify-archives` では、条件が一致するプロジェクト間で本体の検証に成功した結果を再利用します。対象は同じ実行中に取得した本体です。pnpm のロックファイルでは、YAML のマッピングごとにキーの重複を一度の走査で確認します。[`--stats`](./docs/verification.ja.md#一括検査の所要時間と通信量を調べる) で所要時間、GitHub への通信回数、本体とメタデータの転送量、再利用の回数を確認できます。
+- 設定、共有ポリシー、pnpm のロックファイルを配布する前に[旧版との互換性](./docs/shared-policy.ja.md#配布前に互換性を確認する)を確認できます。端末で使っているバージョンは `miopa --version` で分かります。端末の診断には `miopa doctor --upgrade --from <version>`、共有ポリシーの検査には `miopa policy validate --min-client <version>` を使います。Miopa は互換性がない場合と確認できない場合を区別して報告します。
+- `miopa cache prepare --projects <file> --plan` で、[オフラインで使う GitHub Releases のパッケージ](./docs/cache.ja.md#オフラインで使う版を準備する)をロックファイルから調べられます。内容を確認してから `--apply <planId>` を指定すると、Miopa は不足している本体を取得し、オフラインで使えるか検査します。各バージョンの利用期限は `offlineUntil` で確認してください。準備の対象は Miopa のキャッシュだけです。
+- `miopa check --projects <file> --verify-archives` では、直前と拡張子も内容も同じロックファイルの解析結果を再利用します。GitHub から取得して検証を終えたアーカイブは、同じ実行中に条件が一致すれば再取得を省けます。Miopa は取得先の設定とハッシュ値をプロジェクトごとに確認します。[`--stats`](./docs/verification.ja.md#一括検査の所要時間と通信量を調べる) を加えると、所要時間、通信回数、転送量、再利用の回数が分かります。
+- Miopa は pnpm のロックファイルを読み込むときに、YAML のマッピングごとにキーの重複を一度の走査で確認します。`1` と `"1"` のように変換後のキーが重複する場合は、検査に失敗します。
+- サーバーの設定を調べるときに、`--server-dir` の指定先が存在しない場合やファイルを指定した場合は、`through` モードでもエラーになります。
 
 ### 0.16.0
 
