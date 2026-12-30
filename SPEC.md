@@ -632,7 +632,7 @@ npm が `replace-registry-host` に従って書き換えた URL が Miopa を経
 
 - 設定はコマンドの実行ディレクトリを基準に 1 組だけ読み込む。`--server-dir` と `--config` を指定できる。サーバー用のディレクトリが存在しない場合は未確認とする。共有ポリシーがある場合、端末の署名要件と有効期限を満たす保存済みの文書を使う。`--policy-file` を指定した場合は候補の形式、有効期限、配布元の競合を調べる。端末と共有ポリシーの名前の予約履歴があれば照合に使い、記録は更新しない。候補の署名検証は 15.14 節の `policy verify` で別に行う。
 - `--project`、`--lockfile`、`--projects` のうち一つを指定した場合だけ、ロックファイルも検査する。`--project` で npm と pnpm の両方の形式を検出した場合は未確認とする。一覧の形式は 15.14 節に従う。あるプロジェクトを検査できない場合も残りの検査を続ける。
-- 比較対象は `0.15.0`、`0.16.0`、実行中の CLI のバージョン（開発版を含む）とする。`v` を付けず、完全なバージョン番号で指定する。端末の `sharedPolicy.trustedKeys`、`sharedPolicy.requireSignature`、`sharedPolicy.requireAttestation` と、端末または共有ポリシーの `githubReleases.<name>.requireAttestation` は 0.16.0 を必要とする。真偽値の項目は `false` でも同様とする。起動用とプロジェクト用の二つの YAML 文書、`settings.integrityTarget: tar`、`resolution.revision`（0 を含む）の処理にも 0.16.0 を必要とする。
+- 比較対象は `0.15.0`、`0.16.0`、`0.17.0`、実行中の CLI のバージョン（開発版を含む）とする。`v` を付けず、完全なバージョン番号で指定する。端末の `sharedPolicy.trustedKeys`、`sharedPolicy.requireSignature`、`sharedPolicy.requireAttestation` と、端末または共有ポリシーの `githubReleases.<name>.requireAttestation` は 0.16.0 を必要とする。真偽値の項目は `false` でも同様とする。起動用とプロジェクト用の二つの YAML 文書、`settings.integrityTarget: tar`、`resolution.revision`（0 を含む）の処理にも 0.16.0 を必要とする。
 - 判定は対応済みを `COMPATIBLE`（終了コード 0）、未対応を `INCOMPATIBLE`（1）、判定対象外のバージョンや確認できない入力を `UNCONFIRMED`（2）とする。大きい終了コードを優先する。引数の誤りや一覧の不備も 2 とする。
 - `--json` では `clientVersion`、`baseline`、`status`、`requiredVersion`、`checks`、`actions`、`exitCode` を返す。`checks` は入力元、該当するプロジェクトやリビジョン、検出した機能ごとの位置、理由、必要なバージョン、判定とエラーを含む。`requiredVersion` は検出した機能が必要とするバージョンの最大値で、該当項目がない場合は `null` とする。
 
