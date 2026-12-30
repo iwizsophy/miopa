@@ -185,7 +185,7 @@ Miopa checks GitHub at startup and periodically while running, even with `onDema
 
 - If a release or its `.tgz` disappears, Miopa removes that version from the list and stops serving its archive. Private repositories can return `404` when credentials lack access. Miopa checks the release list with the same credentials to distinguish a missing file from lost access.
 - If GitHub denies access to the repository, Miopa removes all versions from that repository in the current configuration's release cache. If Miopa cannot confirm repository access, it suspends delivery of all packages from that repository, even when a `404` on a new release prompted the check. The suspension survives restarts until Miopa confirms access.
-- During a network outage, GitHub server error or API rate limit, Miopa may serve a verified local copy within the grace period. Restarting Miopa, changing settings or using the cache cannot extend the deadline.
+- During a network outage, GitHub server error or API rate limit, `miopa start` may serve a verified local copy within the grace period. Restarting Miopa, changing settings or using the cache cannot extend the deadline. [Temporary installs with `miopa run`](./getting-started.md#install-during-a-github-outage) stop on API rate limits even with `--allow-cached-github`.
 
 When GitHub limits requests, the running Miopa process pauses new API calls with the affected credentials. A limit on anonymous requests pauses anonymous calls. Miopa follows `Retry-After`. If that header is absent and the remaining quota is zero, Miopa waits until `X-RateLimit-Reset`. Without a usable retry time, it waits one minute initially and doubles the delay on repeated limits up to one hour. The offline deadline still applies.
 

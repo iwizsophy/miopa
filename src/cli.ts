@@ -115,6 +115,7 @@ async function main(): Promise<void> {
       console.error(`
   --preview-verification   Compare current settings with mandatory policy signatures and release attestations online.
   --fresh-github   Compare live GitHub availability with an empty archive cache. Cannot be used offline.
+  --require-local  Use with --offline to require local delivery with an empty npm cache or pnpm store.
   --projects       Read a trusted list of project names and lockfile paths relative to the list.
   --server-dir     Use one Miopa configuration directory for the listed projects.
   --stats          Report elapsed times, GitHub request and byte counts, and reused checks.
@@ -127,7 +128,7 @@ async function main(): Promise<void> {
 
   if (command === "run") {
     if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
-      console.log(runUsage + "\n  Start a private loopback listener, check the selected lockfiles, then run the frozen install.\n  A failed or incomplete check stops the install even with a warm client cache.");
+      console.log(runUsage + "\n  Start a private loopback listener, check the selected lockfiles, then run the frozen install.\n  Use --allow-cached-github to check verified, unexpired archives on a temporary GitHub outage.\n  A failed or incomplete check stops the install even with a warm client cache.");
       return;
     }
     process.exitCode = await runInstall(rest, cwd);

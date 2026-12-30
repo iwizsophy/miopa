@@ -3,11 +3,14 @@ import { posix } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { parseAllowlist } from "../src/allowlist";
+import { prepareUsage } from "../src/cache-prepare";
+import { checkUsage } from "../src/check";
 import { parseConfigFile } from "../src/config";
 import { releasePolicies } from "../src/github-release-policy";
 import { loadPackageSources } from "../src/package-sources";
 import { parsePolicy } from "../src/policy-document";
 import { parseProjects } from "../src/policy-projects";
+import { runUsage } from "../src/run-install";
 
 const read = (file: string) => readFileSync(file, "utf8").replaceAll("\r\n", "\n");
 const pkg = JSON.parse(read("package.json"));
@@ -34,6 +37,11 @@ const pages = new Map([...files].filter(file => file.endsWith(".md")).map(file =
 }));
 
 describe("documentation", () => {
+  it.each(["docs/cli.md", "docs/cli.ja.md"])("keeps the offline options in %s aligned with CLI help", file => {
+    const lines = read(file).split("\n");
+    for (const usage of [checkUsage, prepareUsage, runUsage]) expect(lines).toContain(usage);
+  });
+
   it("links each README to its guides, their translations and the other README", () => {
     expect(guides.length).toBeGreaterThan(0);
     for (const suffix of [".md", ".ja.md"]) {

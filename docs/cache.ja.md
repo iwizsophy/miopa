@@ -55,11 +55,36 @@ miopa check --server-dir ../gate --projects ./miopa.projects.json --offline --js
 
 対象は GitHub Releases に割り当てたパッケージのうち、ロックファイルにバージョンが記録されたレジストリ経由の依存先です。間接依存も含みます。ワークスペースへのリンク、公開 npm や他のレジストリの依存先、手動で登録済みのバージョン（`skippedLocal`）は対象外です。npm のキャッシュや pnpm のストアは準備しません。インストールスクリプトを含むビルド全体がオフラインで成功する保証はありません。計画を作成しても以前の利用許可は取り消されません。配信状態を更新するにはオンラインでサーバーを起動するか、`miopa refresh` を実行してください。
 
+### 作業の終了日時を指定する
+
+作業が終わるまで使えるように準備するには、計画と適用の両方で `--until` を指定します。例の日時を作業終了予定の日時に置き換えてください。未来の日時を ISO 8601 形式で秒まで記載し、末尾に `Z` か UTC との時差を付けます。指定を省いたり、異なる時刻に変えたりする場合は計画を作り直してください。
+
+```sh
+miopa cache prepare --server-dir ../gate --projects ./miopa.projects.json --until 2030-01-15T17:00:00+09:00 --plan --json
+miopa cache prepare --server-dir ../gate --projects ./miopa.projects.json --until 2030-01-15T17:00:00+09:00 --apply <planId> --json
+miopa check --server-dir ../gate --projects ./miopa.projects.json --offline --require-local --json
+```
+
+利用期限が指定日時と同じ場合も、作業終了まで使うには再確認が必要です。Miopa は指定日時までに期限を迎えるバージョンを `RECHECK`（`GITHUB_GRANT_TOO_SHORT`）とし、現在の期限を `offlineUntil` に示します。`--until` を省略した場合の判定基準は、検査時点で利用できるかどうかです。
+
+計画を適用すると Miopa はオンラインで配布状況と権限を再確認します。検証済みの本体は再取得しません。指定日時を過ぎても使えるバージョンは更新の対象外です。
+
+指定日時（`until`）と最も早い期限（`earliestDeadline.at`）は UTC で表示します。期限を決めるパッケージは `packages`、影響を受けるプロジェクトは `projects` で確認できます。`policy` が `true` なら共有ポリシーの期限が一覧の全プロジェクトに適用されます。
+
+指定日時まで利用できない場合でも、手元で本体と利用権限を検証できれば現在の期限が分かります。有効な利用権限がない場合、Miopa は確認時刻と `offlineGraceHours` から期限を見積もります。見積もった期限が最も早ければ `estimated` は `true` です。計画を適用した後で実際の期限を確認してください。該当する期限がない場合の `earliestDeadline` は `null` です。
+
+- Miopa が以前に本体の欠落を記録した場合も `RECHECK`（`GITHUB_RECHECK`）になります。計画を表示した段階では記録が残ります。オンラインで配布状況を確認し、計画を適用してください。
+- `OFFLINE_GRACE_TOO_SHORT` の場合は猶予期間が足りません。作業開始の直前に準備するか、終了日時を早めてください。
+- `windowReason` が `POLICY_DEADLINE` なら、保存した共有ポリシーの期限が先に切れます。ポリシーの有効期限を確認し、オンラインで `miopa update-policy` を実行してください。キャッシュの準備では共有ポリシーの期限は延びません。
+- 検査中に指定日時を迎えると `UNTIL_ELAPSED` になります。未来の日時を指定して計画を作り直してください。
+
+期間を確保できなければ Miopa は全件の保存を中止します。最後に、今回準備しなかった依存先も含めて[手元から配信できるか](./verification.ja.md#手元のファイルだけで配信できるか調べる)を確認してください。
+
 ### 準備したパッケージを使う
 
 GitHub との通信が途切れたときは、準備に使ったサーバーのディレクトリで `miopa start` を実行します。設定ファイルを明示した場合は同じファイルを指定してください。Miopa が起動したら、別のターミナルでプロジェクトのディレクトリを開き、`npm ci` または `pnpm install --frozen-lockfile` を実行します。クライアントの取得先は Miopa のままにしてください。
 
-`miopa run` はインストール前に GitHub Releases の配布状況をオンラインで確認するため、通信できないと検査を完了できません。準備済みのパッケージでも、利用期限が切れた場合やアクセスを拒否された場合は配信できません。
+一度の操作でインストールするには [`miopa run --allow-cached-github`](./getting-started.ja.md#github-の通信障害時にインストールする) を使ってください。Miopa は最初に GitHub に接続を試みます。オプションを省いた場合は、GitHub で確認できなければインストールを中止します。期限が切れた場合やアクセスを拒否された場合はキャッシュを使えません。
 
 ## 削除候補と影響を確認する
 

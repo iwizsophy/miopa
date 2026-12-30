@@ -18,6 +18,7 @@ import { updatePolicy } from "../src/policy-store";
 import { ReleaseCache, releaseCacheFile, sha256, sourceKey } from "../src/release-cache";
 import { encodeMetadata } from "../src/release-metadata";
 import { createServer } from "../src/server";
+import { releaseCacheTestOptions } from "./release-cache-options";
 
 const name = "@team/widget";
 const v1 = "1.0.0", v2 = "1.1.0";
@@ -140,7 +141,310 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe("cache prepare", () => {
+describe("cache prepare --until", releaseCacheTestOptions, () => {
+  const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+  const prepare = (until: string, id?: string, code = 0) =>
+    command(["--until", until, ...(id ? ["--apply", id] : ["--plan"])], code);
+
+  it("renews only the short grant without downloading it, then serves both projects offline", async () => {
+    await configure({ offlineGraceHours: 1 });
+    await pnpm(v2);
+    await projects(first, second);
+    await apply((await plan()).planId);
+    const start = Date.now();
+    const initial = at(60);
+    vi.setSystemTime(start + 30 * 60_000);
+    database(db => db.prepare("UPDATE release_checks SET checked=?, expires=? WHERE version=?")
+      .run(Date.now(), Date.now() + 3_600_000, v2));
+    const grants = () => database(db => db.prepare("SELECT * FROM release_checks ORDER BY version").all());
+    const before = grants();
+    vi.setSystemTime(start + 55 * 60_000);
+    const until = at(25);
+    const renewed = at(60);
+    fetcher.mockClear();
+    const plain = await plan();
+    expect(plain).not.toHaveProperty("until");
+    expect(plain.entries[0]).toMatchObject({ status: "READY", offlineUntil: initial });
+    const preview = await prepare(until);
+    expect(preview).toMatchObject({ until, earliestDeadline: { at: initial, policy: false, estimated: false,
+      packages: [name + "@" + v1], projects: ["First"] }, entries: [
+      { status: "RECHECK", reason: "GITHUB_GRANT_TOO_SHORT", offlineUntil: initial },
+      { status: "READY", projects: ["Second"] }
+    ] });
+    expect((await prepare(initial)).entries[0].status).toBe("RECHECK");
+    expect((await prepare(at(4))).entries[0].status).toBe("READY");
+    const text = await runCache(["prepare", ...server, "--until", until, "--plan"], root);
+    expect(text.lines.join()).toContain(initial);
+    expect(text.lines.join()).toContain("--until " + until);
+    expect(grants()).toEqual(before);
+    const done = await prepare(until, preview.planId);
+    expect(done).toMatchObject({ committed: true, earliestDeadline: { at: at(35), projects: ["Second"] },
+      entries: [{ status: "READY", offline: "PASS", offlineUntil: renewed }, { status: "READY", offline: "PASS" }] });
+    expect(grants()[1]).toEqual(before[1]);
+    expect(downloads()).toEqual([]);
+    vi.setSystemTime(Date.parse(until));
+    fetcher.mockClear();
+    const strict = await runCheck([...server, "--offline", "--require-local", "--json"], root);
+    expect(strict.exitCode).toBe(0);
+    expect(JSON.parse(strict.lines[0]).projects.map((p: {packages: {delivery: string}[]}) => p.packages[0].delivery))
+      .toEqual(["LOCAL", "LOCAL"]);
+    expect(visited()).toEqual([]);
+  });
+
+  it("groups tied deadlines, reports the earliest versions and omits a deadline for untargeted projects", async () => {
+    await configure({ offlineGraceHours: 1 });
+    await pnpm(v2);
+    await projects(first, second);
+    const until = at(30);
+    const both = { at: at(60), packages: [name + "@" + v1, name + "@" + v2], projects: ["First", "Second"] };
+    const preview = await prepare(until);
+    expect(preview.earliestDeadline).toEqual({ ...both, estimated: true, policy: false });
+    const text = await runCache(["prepare", ...server, "--until", until, "--plan"], root);
+    expect(text.lines.join()).toContain("Earliest deadline (estimate)");
+    expect(text.lines.join()).toContain(both.packages.join(", ") + " [First, Second]");
+    const saved = await prepare(until, preview.planId);
+    expect(saved.earliestDeadline).toEqual({ ...both, estimated: false, policy: false });
+    database(db => db.prepare("UPDATE release_checks SET expires=? WHERE version=?")
+      .run(Date.parse(at(45)), v2));
+    expect((await prepare(until)).earliestDeadline).toEqual({ at: at(45), packages: [name + "@" + v2],
+      projects: ["Second"], estimated: false, policy: false });
+    await store(first.lockfile, { lockfileVersion: 3, packages: {} });
+    await projects(first);
+    fetcher.mockClear();
+    expect(await prepare(until)).toMatchObject({ until, earliestDeadline: null, entries: [] });
+    expect((await runCache(["prepare", ...server, "--until", until, "--plan"], root)).lines.join())
+      .not.toContain("Earliest deadline");
+    expect(visited()).toEqual([]);
+  });
+
+  it("binds the exact instant to the reviewed ID, without binding an estimated deadline", async () => {
+    vi.setSystemTime(new Date("2030-01-01T00:00:00Z"));
+    await configure({ offlineGraceHours: 1 });
+    await pnpm();
+    await projects(first, second);
+    const until = at(20);
+    const preview = await prepare("2030-01-01T09:20:00+09:00");
+    expect(preview).toMatchObject({ until, earliestDeadline: { at: at(60), estimated: true, projects: ["First", "Second"] },
+      entries: [{ status: "DOWNLOAD", offlineUntil: null }] });
+    expect((await apply(preview.planId, 2)).error).toContain("plan changed");
+    expect((await prepare(at(21), preview.planId, 2)).error).toContain("plan changed");
+    expect(downloads()).toEqual([]);
+    vi.setSystemTime(Date.now() + 60_000);
+    expect((await prepare(until)).planId).toBe(preview.planId);
+    const saved = await prepare(until, preview.planId);
+    expect(saved.earliestDeadline).toMatchObject({ at: at(60), estimated: false });
+    const current = await prepare(until);
+    expect((await prepare(until, current.planId)).committed).toBe(false);
+    expect(downloads()).toHaveLength(1);
+  });
+
+  it("rejects missing offsets, impossible dates, elapsed times and duplicates before loading any project", async () => {
+    for (const t of [at(0), at(-1), "2031-02-29T01:00:00Z", "2030-01-01", "2030-01-01T15:00:00", never]) {
+      expect((await prepare(t, undefined, 2)).error).toContain("--until");
+    }
+    expect((await command(["--plan", "--until", at(1), "--until", at(2)], 2)).error).toContain("--until");
+    expect(client.inspectClient).not.toHaveBeenCalled();
+    expect(visited()).toEqual([]);
+  });
+
+  it("refuses the exact grace limit and never creates a cache or a partial plan", async () => {
+    await configure({ offlineGraceHours: 1 });
+    for (const until of [at(60), at(61)]) {
+      expect(await prepare(until, undefined, 1)).toMatchObject({ planId: null, committed: false,
+        entries: [{ status: "BLOCKED", reason: "OFFLINE_GRACE_TOO_SHORT" }],
+        earliestDeadline: { at: at(60), estimated: true, projects: ["First"] } });
+    }
+    const text = await runCache(["prepare", ...server, "--until", at(60), "--plan"], root);
+    expect(text.lines.join()).toContain("OFFLINE_GRACE_TOO_SHORT Prepare closer");
+    expect(visited()).toEqual([]);
+    expect(await readdir(root)).not.toContain("cache");
+  });
+
+  it.each([true, false])("keeps the existing earlier deadline on an impossible interval (shared=%s)", async usePolicy => {
+    const policy = at(70);
+    if (usePolicy) {
+      shared = { schemaVersion: 1, revision: 1, expiresAt: policy,
+        githubReleases: { [name]: { ...rule, offlineGraceHours: 1 } } };
+      await store("server/miopa.config.json", { mode: "through", sharedPolicy: { repository: "team/settings" } });
+      await updatePolicy(await resolveInspectionBase(root, { "server-dir": "server" }));
+    } else await configure({ offlineGraceHours: 1 });
+    const current = at(60);
+    await apply((await plan()).planId);
+    vi.setSystemTime(Date.now() + 55 * 60_000);
+    fetcher.mockClear();
+    const reason = usePolicy ? "POLICY_DEADLINE" : "OFFLINE_GRACE_TOO_SHORT";
+    const until = usePolicy ? policy : at(60);
+    expect(await prepare(until, undefined, 1)).toMatchObject({
+      planId: null, entries: [{ status: "BLOCKED", reason, offlineUntil: current }],
+      earliestDeadline: { at: current, policy: false, estimated: false, projects: ["First"], packages: [name + "@" + v1] }
+    });
+    vi.stubEnv("GH_TOKEN", "different-credential");
+    expect((await prepare(until, undefined, 1)).entries[0].offlineUntil).toBeNull();
+    expect(visited()).toEqual([]);
+  });
+
+  it("does not advertise an expired grant when a blocked plan spans two projects", async () => {
+    await configure({ offlineGraceHours: 1 });
+    await pnpm(v2);
+    await projects(first, second);
+    await apply((await plan()).planId);
+    vi.setSystemTime(Date.now() + 55 * 60_000);
+    const until = at(75);
+    const inspect = GitHubCheck.prototype.inspect;
+    vi.spyOn(GitHubCheck.prototype, "inspect").mockImplementation(async function (this: GitHubCheck, ...args) {
+      if (args[1] === v2) vi.setSystemTime(Date.now() + 5 * 60_000);
+      return inspect.call(this, ...args);
+    });
+    const review = await prepare(until, undefined, 1);
+    expect(review.entries).toMatchObject([
+      { version: v1, status: "BLOCKED", offlineUntil: null },
+      { version: v2, status: "BLOCKED", offlineUntil: null }
+    ]);
+    expect(review.earliestDeadline).toMatchObject({ projects: ["First", "Second"], estimated: true });
+  });
+
+  it("clears a missing-archive record only after applying a fresh confirmation", async () => {
+    await apply((await plan()).planId);
+    database(db => db.exec("INSERT INTO missing_archives SELECT source, version, 100 FROM archives"));
+    const strict = () => runCheck([...server, "--offline", "--require-local", "--json"], root);
+    const until = at(10);
+    hook = async route => route === api + "/assets/100" ? new Response(null, { status: 503 }) : undefined;
+    expect(await prepare(until, undefined, 2)).toMatchObject({ planId: null, committed: false,
+      entries: [{ status: "UNCONFIRMED", reason: "GITHUB_UNAVAILABLE" }] });
+    expect((await strict()).exitCode).toBe(1);
+    hook = async route => route === api + "/assets/100" ? Response.json(asset(v1)) : undefined;
+    const review = await prepare(until);
+    expect(review.entries[0]).toMatchObject({ status: "RECHECK", reason: "GITHUB_RECHECK", offlineUntil: null });
+    expect((await strict()).exitCode).toBe(1);
+    const done = await prepare(until, review.planId);
+    expect(done).toMatchObject({ committed: true, entries: [{ status: "READY", offline: "PASS" }] });
+    expect((await strict()).exitCode).toBe(0);
+    database(db => expect(db.prepare("SELECT * FROM missing_archives").all()).toEqual([]));
+  });
+
+  it("reports the elapsed end time when it is reached inside the write transaction", async () => {
+    const until = at(10);
+    const review = await prepare(until);
+    const grant = ReleaseAccess.prototype.confirmInTransaction;
+    vi.spyOn(ReleaseAccess.prototype, "confirmInTransaction").mockImplementationOnce(function (this: ReleaseAccess, ...args) {
+      grant.call(this, ...args);
+      vi.setSystemTime(Date.parse(until));
+    });
+    expect(await prepare(until, review.planId, 2)).toMatchObject({ committed: false, planId: null, until,
+      windowReason: "UNTIL_ELAPSED", entries: [{ status: "UNCONFIRMED", reason: "UNTIL_ELAPSED" }] });
+    database(db => expect(db.prepare("SELECT * FROM archives").all()).toEqual([]));
+  });
+
+  it("includes the shared policy even when a project uses no GitHub archives", async () => {
+    const expiresAt = at(15);
+    shared = { schemaVersion: 1, revision: 1, expiresAt, githubReleases: { [name]: rule } };
+    await store("server/miopa.config.json", { mode: "through", sharedPolicy: { repository: "team/settings" } });
+    await updatePolicy(await resolveInspectionBase(root, { "server-dir": "server" }));
+    await projects(first, second);
+    await store(second.lockfile, "lockfileVersion: '9.0'\npackages: {}\n");
+    fetcher.mockClear();
+    expect(await prepare(expiresAt, undefined, 1)).toMatchObject({ planId: null, windowReason: "POLICY_DEADLINE",
+      earliestDeadline: { at: expiresAt, policy: true, projects: ["First", "Second"] },
+      entries: [{ status: "BLOCKED", reason: "POLICY_DEADLINE" }] });
+    const text = await runCache(["prepare", ...server, "--until", expiresAt, "--plan"], root);
+    expect(text.lines.join()).toContain("shared policy [First, Second]");
+    expect(text.lines.join()).toContain("POLICY_DEADLINE Check the shared policy expiry");
+    await projects(second);
+    expect(await prepare(at(16), undefined, 1)).toMatchObject({ planId: null, windowReason: "POLICY_DEADLINE", entries: [] });
+    expect(visited()).toEqual([]);
+    await projects(first);
+    const sufficient = await prepare(at(14));
+    expect(await prepare(at(14), sufficient.planId)).toMatchObject({ earliestDeadline: { at: expiresAt, policy: true },
+      entries: [{ offline: "PASS", offlineUntil: expiresAt }] });
+  });
+
+  it("invalidates a requested end reached while inspecting the release", async () => {
+    const until = at(1);
+    hook = async route => { if (route === api) vi.setSystemTime(Date.parse(until)); };
+    expect(await prepare(until, undefined, 2)).toMatchObject({ planId: null, windowReason: "UNTIL_ELAPSED" });
+    vi.setSystemTime(Date.parse(until) - 60_000);
+    const text = await runCache(["prepare", ...server, "--until", until, "--plan"], root);
+    expect(text.exitCode).toBe(2);
+    expect(text.lines.join()).toContain("UNTIL_ELAPSED Choose a future end time");
+    expect(downloads()).toEqual([]);
+  });
+
+  it("requires a live check for an archive marked missing even if its bytes are still present", async () => {
+    await apply((await plan()).planId);
+    database(db => db.exec("INSERT INTO missing_archives SELECT source, version, 100 FROM archives"));
+    fetcher.mockClear();
+    const result = await runCheck([...server, "--offline", "--require-local", "--json"], root);
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.lines[0]).projects[0].packages).toMatchObject([
+      { delivery: "MISSING", reasonCode: "GITHUB_ARCHIVE_MISSING" }
+    ]);
+    expect(visited()).toEqual([]);
+  });
+
+  it("does not report local delivery when the first grant expires during the next project", async () => {
+    await pnpm(v2);
+    await projects(first, second);
+    await apply((await plan()).planId);
+    const expires = Date.now() + 60_000;
+    database(db => db.prepare("UPDATE release_checks SET expires=? WHERE version=?").run(expires, v1));
+    const inspect = GitHubCheck.prototype.inspect;
+    vi.spyOn(GitHubCheck.prototype, "inspect").mockImplementation(async function (this: GitHubCheck, ...args) {
+      if (args[1] === v2) vi.setSystemTime(expires);
+      return inspect.call(this, ...args);
+    });
+    fetcher.mockClear();
+    const result = await runCheck([...server, "--offline", "--require-local", "--json"], root);
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.lines[0])).toMatchObject({ projects: [
+      { status: "ERROR", packages: [{ delivery: "UNKNOWN", status: "ERROR", reasonCode: "GITHUB_RECHECK" }] },
+      { status: "OK", packages: [{ delivery: "LOCAL", status: "PASS" }] }
+    ], issues: [{ reasonCode: "GITHUB_RECHECK", projects: ["First"] }] });
+    expect(visited()).toEqual([]);
+  });
+
+  it("requires an unexpired shared policy at the end of the local delivery check", async () => {
+    const expiresAt = at(15);
+    shared = { schemaVersion: 1, revision: 1, expiresAt, githubReleases: { [name]: rule } };
+    await store("server/miopa.config.json", { mode: "through", sharedPolicy: { repository: "team/settings" } });
+    await updatePolicy(await resolveInspectionBase(root, { "server-dir": "server" }));
+    await apply((await plan()).planId);
+    const inspect = GitHubCheck.prototype.inspect;
+    vi.spyOn(GitHubCheck.prototype, "inspect").mockImplementationOnce(async function (this: GitHubCheck, ...args) {
+      const outcome = await inspect.call(this, ...args);
+      vi.setSystemTime(Date.parse(expiresAt));
+      return outcome;
+    });
+    fetcher.mockClear();
+    const result = await runCheck(["--server-dir", "server", "--lockfile", first.lockfile, "--offline", "--require-local", "--json"], root);
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.lines[0])).toMatchObject({ exitCode: 2, reasonCode: "POLICY_UNAVAILABLE" });
+    expect(visited()).toEqual([]);
+  });
+
+  it("rolls back the entire write if a new grant is shorter than requested", async () => {
+    const until = at(60);
+    const grant = ReleaseAccess.prototype.confirmInTransaction;
+    vi.spyOn(ReleaseAccess.prototype, "confirmInTransaction").mockImplementationOnce(function (this: ReleaseAccess, ...args) {
+      args[0] = { ...args[0], offlineGraceHours: 1 };
+      grant.call(this, ...args);
+    });
+    expect((await prepare(until, (await prepare(until)).planId, 2)).error).toMatch(/Cannot commit/);
+    database(db => expect(db.prepare("SELECT * FROM archives").all()).toEqual([]));
+  });
+
+  it("detects a shortened but still live grant after commit", async () => {
+    const until = at(15);
+    const inspect = GitHubCheck.prototype.inspect;
+    vi.spyOn(GitHubCheck.prototype, "inspect").mockImplementationOnce(async function (this: GitHubCheck, ...args) {
+      database(db => db.prepare("UPDATE release_checks SET expires=?").run(Date.parse(until)));
+      return inspect.call(this, ...args);
+    });
+    expect(await prepare(until, (await prepare(until)).planId, 2)).toMatchObject({ committed: true, planId: null,
+      entries: [{ status: "UNCONFIRMED", offline: "ERROR", reason: "GITHUB_GRANT_TOO_SHORT" }] });
+  });
+});
+
+describe("cache prepare", releaseCacheTestOptions, () => {
   it("does not issue an empty plan for a missing server directory in through mode", async () => {
     vi.stubEnv("MIOPA_MODE", "through");
     for (const dir of ["SECRET", first.lockfile]) {

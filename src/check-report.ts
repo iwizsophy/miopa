@@ -6,13 +6,14 @@ import type { LockedPackage } from "./inspection-lock";
 export type Decision = CheckOutcome<"PASS" | "WARN" | "REMOTE" | "SKIP" | "BLOCK" | "MISSING" | "BYPASS" | "ERROR"> & {
   source: "registry" | "assigned" | "github" | "local" | "external" | "workspace" | "unknown";
   checks?: Record<string, string>;
+  delivery?: "LOCAL" | "NEEDS_REGISTRY" | "SKIP" | "MISSING" | "BLOCKED" | "BYPASS" | "UNKNOWN";
   currentStatus?: string;
   currentReason?: string;
   currentReasonCode?: string;
 };
 
 export type PackageResult = Decision & Pick<LockedPackage, "name" | "alias" | "version">;
-type Mode = { stats?: CheckStatistics; simulation?: boolean; freshGithub?: boolean; verificationPreview?: boolean };
+type Mode = { requireLocal?: boolean; stats?: CheckStatistics; simulation?: boolean; freshGithub?: boolean; verificationPreview?: boolean };
 export type VerificationSummary = {
   currentExitCode: number; currentRevision?: number; requiredRevision?: number;
   signature: "NOT_CONFIGURED" | "VERIFIED" | "OFFLINE" | "REJECTED" | "UNCONFIRMED";
@@ -41,6 +42,7 @@ export function checkResult(packages: PackageResult[], policyRevision?: number):
 }
 
 function modeLines(mode: Mode) {
+  if (mode.requireLocal) return ["Local delivery required: assuming empty client caches. Registry access counts as missing."];
   if (mode.verificationPreview) return ["Verification preview: required decisions, with current decisions in parentheses. No settings or grants changed."];
   return mode.freshGithub ? ["Fresh GitHub check: simulating an empty GitHub archive cache. Local sources are workstation-specific."] : [];
 }
@@ -67,7 +69,7 @@ function resultLines(result: CheckResult, mode: Mode, grouped = false) {
     ...(policyRevision ? [(mode.simulation ? "Simulation: " : "") + "Shared policy revision " + policyRevision] : []),
     ...packages.flatMap(pkg => [
       pkg.status + " " + label(pkg) + (pkg.alias ? " (alias " + pkg.alias + ")" : "") +
-        " [" + pkg.source + "] " + pkg.reason + (pkg.currentStatus ? " (current: " + pkg.currentStatus + (pkg.currentReasonCode ? " " + pkg.currentReasonCode : "") + ")" : "") +
+        " [" + pkg.source + "] " + (pkg.delivery ? "[" + pkg.delivery + "] " : "") + pkg.reason + (pkg.currentStatus ? " (current: " + pkg.currentStatus + (pkg.currentReasonCode ? " " + pkg.currentReasonCode : "") + ")" : "") +
         (pkg.reasonCode ? " [" + pkg.reasonCode + "]" : ""),
       ...(!grouped && pkg.suggestions ? actions(pkg.suggestions) : [])
     ]),

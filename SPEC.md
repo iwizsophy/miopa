@@ -500,6 +500,7 @@ miopa policy validate --min-client 0.15.0 --file ./miopa.policy.json --json
 miopa cache prepare --server-dir ./gate --projects ./miopa.projects.json --plan --json
 miopa cache prepare --server-dir ./gate --projects ./miopa.projects.json --apply <planId> --json
 miopa check --projects ./miopa.projects.json --server-dir ./gate --offline --json
+miopa check --projects ./miopa.projects.json --server-dir ./gate --offline --require-local --json
 miopa check --projects ./miopa.projects.json --server-dir ./gate --fresh-github --verify-archives --stats --json
 miopa start
 miopa start --mode record
@@ -631,7 +632,7 @@ npm が `replace-registry-host` に従って書き換えた URL が Miopa を経
 
 - 設定はコマンドの実行ディレクトリを基準に 1 組だけ読み込む。`--server-dir` と `--config` を指定できる。サーバー用のディレクトリが存在しない場合は未確認とする。共有ポリシーがある場合、端末の署名要件と有効期限を満たす保存済みの文書を使う。`--policy-file` を指定した場合は候補の形式、有効期限、配布元の競合を調べる。端末と共有ポリシーの名前の予約履歴があれば照合に使い、記録は更新しない。候補の署名検証は 15.14 節の `policy verify` で別に行う。
 - `--project`、`--lockfile`、`--projects` のうち一つを指定した場合だけ、ロックファイルも検査する。`--project` で npm と pnpm の両方の形式を検出した場合は未確認とする。一覧の形式は 15.14 節に従う。あるプロジェクトを検査できない場合も残りの検査を続ける。
-- 比較対象は `0.15.0`、`0.16.0`、実行中の CLI のバージョン（開発版を含む）とする。`v` を付けず、完全なバージョン番号で指定する。端末の `sharedPolicy.trustedKeys`、`sharedPolicy.requireSignature`、`sharedPolicy.requireAttestation` と、端末または共有ポリシーの `githubReleases.<name>.requireAttestation` は 0.16.0 を必要とする。真偽値の項目は `false` でも同様とする。起動用とプロジェクト用の二つの YAML 文書、`settings.integrityTarget: tar`、`resolution.revision`（0 を含む）の処理にも 0.16.0 を必要とする。
+- 比較対象は `0.15.0`、`0.16.0`、`0.17.0`、実行中の CLI のバージョン（開発版を含む）とする。`v` を付けず、完全なバージョン番号で指定する。端末の `sharedPolicy.trustedKeys`、`sharedPolicy.requireSignature`、`sharedPolicy.requireAttestation` と、端末または共有ポリシーの `githubReleases.<name>.requireAttestation` は 0.16.0 を必要とする。真偽値の項目は `false` でも同様とする。起動用とプロジェクト用の二つの YAML 文書、`settings.integrityTarget: tar`、`resolution.revision`（0 を含む）の処理にも 0.16.0 を必要とする。
 - 判定は対応済みを `COMPATIBLE`（終了コード 0）、未対応を `INCOMPATIBLE`（1）、判定対象外のバージョンや確認できない入力を `UNCONFIRMED`（2）とする。大きい終了コードを優先する。引数の誤りや一覧の不備も 2 とする。
 - `--json` では `clientVersion`、`baseline`、`status`、`requiredVersion`、`checks`、`actions`、`exitCode` を返す。`checks` は入力元、該当するプロジェクトやリビジョン、検出した機能ごとの位置、理由、必要なバージョン、判定とエラーを含む。`requiredVersion` は検出した機能が必要とするバージョンの最大値で、該当項目がない場合は `null` とする。
 
@@ -736,6 +737,16 @@ Miopa の設定は既定で各プロジェクトのルートから読む。`--se
 - ロックファイルに `integrity` があれば手元のアーカイブと照合する。手動で登録したアーカイブは同じ配布元・バージョンの検証履歴が GitHub Releases のキャッシュにあれば、その SHA-256 とも照合する。キャッシュから本体を削除した後も履歴を使い、この照合のために GitHub には接続しない。検証値が一致しなければ `BLOCK` とする。
 - GitHub Releases から取得するバージョンが `versionRange` と `keepVersions` のどちらにも該当しない場合は、GitHub に問い合わせずに `BLOCK` とする。ロックファイルに Miopa 経由の取得先が記録されていても、範囲外のバージョンには理由コード `GITHUB_POLICY_BLOCK` を返す。
 - GitHub Releases のキャッシュをオフラインで使う場合は認証情報と猶予期間も確認する。`--check-github` または `--verify-archives` があれば、GitHub のリリースと添付ファイルの一覧を確認し、公開中の一覧にないタグを保持件数に含めない。必要なアーカイブが見つからなければ `MISSING` とする。`--check-github` だけを指定した場合は本体を取得しない。リリース証明が必須なら、オフラインでは保存した検証結果と添付メタデータを確認し、オンラインでは 14.3.2 節に従って再検証する。通常の検査で起動時の取得対象にも保持対象にも該当せず、添付ファイルを確認していない場合は `GITHUB_NOT_RETAINED` として `--fresh-github` での確認を案内する。取得条件に合うアーカイブが一覧にあり、手元に本体がなければ `REMOTE` とする。どちらのオプションも `--offline` と併用できない。
+
+#### 手元のファイルだけで配信できるかの検査
+
+`--require-local` には `--offline` を必須とする。npm のキャッシュと pnpm のストアが空の状態を想定し、Miopa が手元の本体だけで配信できるかを検査する。クライアントのキャッシュやインストールスクリプトは検査しない。単一プロジェクトと一括検査のどちらでも JSON の `requireLocal` を `true` とし、各パッケージの `delivery` に次の値を示す。
+
+- 手動で配置、登録した本体や GitHub Releases のキャッシュを検証して配信できる場合は `LOCAL` とする。
+- `source` が `registry` または `assigned` で、通常の判定が `PASS` または `WARN` なら `NEEDS_REGISTRY` とする。判定を `MISSING`、理由コードを `REGISTRY_REQUIRED` とし、元の判定と理由を `currentStatus` と `currentReason` に残す。警告の理由コードは `currentReasonCode` に残し、対応案も保持する。
+- 本体の欠落は `MISSING`、配信拒否は `BLOCKED`、Miopa を経由しない取得は `BYPASS`、判定不能は `UNKNOWN`、ワークスペースへのリンクや同梱の依存先は `SKIP` とする。これらの判定と理由は変更しない。
+
+Miopa は結果をまとめる時点で、対象の全プロジェクトについて検査に使った利用権限と共有ポリシーの期限を確認する。検査中に GitHub の利用期限を迎えたバージョンは `ERROR`（`GITHUB_RECHECK`）とし、`delivery` に `UNKNOWN` を示す。保存した共有ポリシーが失効した場合は `POLICY_UNAVAILABLE`、候補が失効した場合は `POLICY_EXPIRED` で対象プロジェクトの検査を未完了とする。
 
 #### 署名とリリース証明を必須にした場合の判定
 
@@ -948,7 +959,13 @@ JSON の `dependencies` には経路と候補ごとに結果を出力する。`d
 
 `miopa cache prepare --projects <file>` では `--plan` または `--apply <planId>` のいずれか一方を必須とする。どちらもオンラインで実行する。全プロジェクトで一つのサーバー設定を使う。15.14 節の一覧と各ロックファイル、npm または pnpm の設定に従い、GitHub Releases から取得するバージョンを依存の深さにかかわらずパッケージ名とバージョンでまとめる。各プロジェクトの取得経路と検証条件を保持する。手動登録済みの同名同バージョンは `skippedLocal` に示し、他のレジストリやワークスペースのリンクは対象外とする。
 
-1. 計画時は共有ポリシーの配布内容との一致、配信停止、バージョン範囲、保持条件、認証情報、公開中の添付ファイル、必要なリリース証明とメタデータ、保存済みの本体と利用期限を確認する。本体のダウンロード、キャッシュの変更、利用期限の延長は行わない。
+`--until <timestamp>` で利用終了日時を指定できる。秒まで含む未来の ISO 8601 形式の日時に `Z` または UTC との時差を付ける。計画の ID には終了日時をミリ秒単位で含め、適用時には同じ時刻を必須とする。指定がなければ検査時点での利用可否を判定する。
+
+終了日時を指定した場合は JSON の `until` と `earliestDeadline.at` に指定日時と最も早い利用期限を UTC で示す。`earliestDeadline` には期限を決めるパッケージ名とバージョン（`packages`）、対象プロジェクト（`projects`）、共有ポリシーが期限を決めるかどうか（`policy`）と見積もりかどうか（`estimated`）を含める。共有ポリシーが期限を決める場合は全プロジェクトを対象とする。終了日時までの利用を認められない場合でも、手元の本体と利用権限を検証できれば現在の期限を示す。有効な利用権限がない場合は検査時刻と猶予期間から期限を見積もる。見積もりは利用許可に使わず、計画の ID にも含めない。該当する期限がなければ `earliestDeadline` は `null` とする。
+
+終了日時と同じかそれより早く利用期限を迎えるバージョンは、オンラインで再確認すれば期限を満たせる場合に `RECHECK`（`GITHUB_GRANT_TOO_SHORT`）とする。現在の利用期限は `offlineUntil` に残す。`offlineGraceHours` が不足する場合は `OFFLINE_GRACE_TOO_SHORT`、有効な共有ポリシーの期限が足りない場合は `POLICY_DEADLINE` で適用を拒否する。検査中や保存の確定前に指定日時を迎えた場合は `UNTIL_ELAPSED` で検査未完了とし、未確定の変更を取り消す。`POLICY_DEADLINE` と `UNTIL_ELAPSED` は `windowReason` にも示す。保存の直前と適用後にも、すべての利用期限が指定日時より後であることを確認する。
+
+1. 計画時は共有ポリシーの配布内容との一致、配信停止、バージョン範囲、保持条件、認証情報、公開中の添付ファイル、必要なリリース証明とメタデータ、保存済みの本体と利用期限を確認する。過去に本体の欠落を記録した場合は再確認を求め、計画を適用した時点で記録を解除する。本体のダウンロード、キャッシュの変更、利用期限の延長は行わない。
 2. `entries` の各項目に対象のバージョン、プロジェクト、判定、理由、猶予期間、オフライン利用期限を示す。判定は `READY`（準備済み）、`DOWNLOAD`（本体の取得が必要）、`RECHECK`（再確認が必要）、`BLOCKED`（配信不可）、`UNCONFIRMED`（未確認）とする。オフライン利用を無効にした場合や保持条件を満たせない場合は配信不可とする。`offlineUntil` はアクセス権と共有ポリシーの利用期限の早い方とし、利用を確認できない場合は `null` とする。プロジェクトの入力や実行の問題は `failures` に示す。
 3. 配信不可や未確認がなければ、入力、認証情報、対象のキャッシュの状態、リリースと添付ファイル、判定を反映した `planId` を小文字の 16 進数 64 桁で返す。適用時に計画を再計算し、指定された ID と照合する。保存済みの本体を再確認する場合は本体を再取得しない。準備済みのバージョンの利用期限は延長しない。
 4. 本体とメタデータ、ロックファイルのハッシュ値、取得 URL を検証し、配布状態と設定を再確認する。変更があれば適用を中止する。保存の直前に準備済みのバージョンを含む全対象の利用期限を確認し、期限切れがあれば書き込みを中止する。保存は全対象を一つのトランザクションで行い、破損した本体の上書きや別のバージョンの削除は行わない。`committed` は保存後の検査に失敗した場合も書き込みの有無を示す。
@@ -958,14 +975,20 @@ JSON の `dependencies` には経路と候補ごとに結果を出力する。`d
 
 ### 15.22 `run`
 
-`miopa run [--project <dir>] [--server-dir <dir>] [--config <path>] --` の後に `npm ci` または `pnpm install --frozen-lockfile` を指定する。末尾には `--ignore-scripts` だけを追加できる。Miopa は `PATH` 上にある指定のクライアントを使う。任意のコマンドやレジストリを上書きする引数は受け付けない。
+`miopa run [--project <dir>] [--server-dir <dir>] [--config <path>] [--allow-cached-github] --` の後に `npm ci` または `pnpm install --frozen-lockfile` を指定する。末尾には `--ignore-scripts` だけを追加できる。Miopa は `PATH` 上にある指定のクライアントを使う。任意のコマンドやレジストリを上書きする引数は受け付けない。
 
 1. 利用側のプロジェクトは `--project`、サーバーの作業ディレクトリは `--server-dir` で指定する。どちらの既定値も現在のディレクトリである。相対パスの `--config` は `--server-dir` を基準に解決する。設定ファイルだけを指定した場合は、その親ディレクトリをサーバーの作業ディレクトリとする。
 2. Miopa は通常の起動処理を実行し、`127.0.0.1` または `::1` で専用の一時サーバーを起動する。起動済みのサーバーには接続しない。ポートが使用中なら既存のログを上書きせずに停止する。待ち受け開始後のログの扱いは 15.2 節に従う。
 3. クライアントの既定レジストリと各パッケージの取得先が Miopa の URL と一致することを確認する。npm では `npm-shrinkwrap.json` を `package-lock.json` より優先する。pnpm では共有設定に従って各 `pnpm-lock.yaml` を読む。ブランチ別のロックファイルやロックファイルを使わない構成は受け付けない。
-4. 配信中のルールで 15.11 節の検査を行う。GitHub Releases の対象は公開一覧も確認する。クライアントのキャッシュの有無にかかわらず毎回検査する。キャッシュ内の本体の検証は含まない。`REMOTE` は公開一覧で確認できたことを示す。`REMOTE` や `WARN` だけでは処理を止めない。
+4. 配信中のルールで 15.11 節の検査を行う。GitHub Releases の対象は公開一覧も確認する。クライアントのキャッシュの有無にかかわらず毎回検査する。クライアントが保存した本体は検証しない。`REMOTE` は公開一覧で確認できたことを示す。`REMOTE` や `WARN` だけでは処理を止めない。
 5. インストール直前にクライアントの設定、読み取ったマニフェスト、ロックファイル、配信状態、適用中のリビジョンを再確認する。変更や更新待ちを検出したらインストールを中止する。Miopa は `.npmrc` やロックファイルを編集しない。
 6. インストールが終わると一時サーバーを閉じ、子プロセスの終了コードを返す。事前検査で拒否、欠落、経由漏れがあれば終了コードは 1、入力不備や起動失敗、検査未完了なら 2 とする。`SIGINT` または `SIGTERM` を受け取った場合は実行中のインストールを停止し、一時サーバーを閉じる。終了コードは順に 130、143 とする。
+
+`--allow-cached-github` を指定した場合も最初に GitHub に問い合わせる。一時的な通信障害や GitHub のサーバーエラーに限り、該当するバージョンについて 15.11 節のオフライン検査を行う。認証情報が一致し、配信が許可され、利用期限内の本体と必要なリリース証明を検証できた場合だけ処理を続ける。パッケージ名、バージョン、共有ポリシーの期限も考慮した利用期限を表示する。キャッシュを使うだけでは期限を延長しない。
+
+アクセス拒否、権限を確認できない応答、API の利用制限、証明書のエラー、配布物の削除、配信停止、ハッシュ値や証明の不一致は通信障害として扱わない。通信が途切れる前に確認した矛盾も拒否の対象とする。起動時に受けた API の利用制限は事前検査でも守る。リリースや添付ファイルの一覧を複数のページに分けて取得する途中で通信が途切れた場合は、同じ実行中にそのリポジトリのキャッシュで検査を代替しない（`GITHUB_UNCONFIRMED`）。
+
+キャッシュで検査を続けた場合は、クライアントの起動直前に認証情報、利用期限、キャッシュの変更の有無も確認する。ほかのレジストリの検査は省略しない。
 
 Miopa は同じ実行ファイルを使ってクライアントの設定確認とインストールを行う。どちらの場合も子プロセスに渡す環境変数から認証情報を除く。除外するのは `MIOPA_*` の設定、`GH_TOKEN`、`GITHUB_TOKEN`、`NODE_AUTH_TOKEN`、`NPM_TOKEN`、名前が `npm_config_` または `pnpm_config_` で始まり `_auth`、`token`、`password` のいずれかを含む変数、上流の認証設定で参照した変数である。子プロセスでは Corepack の自動取得と自動固定を無効にする。pnpm ではフックファイルの読み込みと実行環境の自動取得を抑止する設定を渡す。スクリプトのファイルへのアクセスは制限しない。
 

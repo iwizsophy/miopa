@@ -3,6 +3,8 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { releaseCacheFile } from "../src/release-cache";
 import { gunzipSync } from "node:zlib";
 import { create } from "tar";
 import { stringify } from "yaml";
@@ -19,6 +21,7 @@ import { runInstall } from "../src/run-install";
 
 const npm = ["--", "npm", "ci"];
 const pnpm = ["--", "pnpm", "install", "--frozen-lockfile"];
+const cached = "--allow-cached-github";
 const local = "127.0.0.1";
 const name = "miopa-run-widget";
 const version = "1.0.0";
@@ -208,12 +211,27 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
     expect(other).toEqual([]);
 
     vi.mocked(fetch).mockRejectedValue(new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } }));
-    // "run" deliberately requires a live GitHub preflight. For a disconnected
-    // installation, start the regular registry and run the client separately.
+    // The default still requires a live listing. The explicit fallback
+    // must use the original grant and serve a cold client on loopback.
     const install = vi.spyOn(installer, "install");
     expect(await run(...(client === "npm" ? npm : pnpm), "--ignore-scripts"), output()).toBe(2);
     expect(output()).toContain("GITHUB_UNAVAILABLE");
     expect(install).not.toHaveBeenCalled();
+    const args = client === "npm" ? npm : pnpm;
+    expect(await run(cached, ...args, "--ignore-scripts"), output()).toBe(0);
+    expect(install).toHaveBeenCalledOnce();
+    expect(install).toHaveBeenCalledWith(expect.anything(), { manager: client, ignoreScripts: true }, project, expect.any(AbortSignal));
+    expect(output()).toContain("PASS " + name + "@" + version + " [github] GitHub temporarily unavailable");
+    expect(output()).toContain("until " + new Date(deadline).toISOString());
+    expect(output()).not.toContain("secret-");
+    expect(JSON.parse(await readFile(path.join(project, "node_modules", name, "package.json"), "utf8"))).toMatchObject({ name, version });
+    expect(await readFile(path.join(project, lockfile))).toEqual(original);
+    const offline = await runCheck(["--server-dir", server, "--offline", "--require-local", "--manager", client, "--json"], project);
+    expect(offline.exitCode, offline.lines.join()).toBe(0);
+    expect(JSON.parse(offline.lines[0]).packages).toMatchObject([{ delivery: "LOCAL", source: "github", status: "PASS" }]);
+    await rm(path.join(project, "node_modules"), { recursive: true, force: true });
+    vi.stubEnv("npm_config_cache", path.join(root, "second-cache"));
+    vi.stubEnv("pnpm_config_store_dir", path.join(root, "second-store"));
     const app = await createMiopa(options);
     try {
       await app.listen({ host: local, port });
@@ -313,7 +331,7 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
     const find = vi.spyOn(manager, "findManager");
     for (const bad of [[], ["npm", "ci"], ["--", "npm", "install"], ["--", "pnpm", "install"], [...pnpm, "--no-frozen-lockfile"],
       [...npm, "--registry=SECRET"], ["--", "npm ci"], ["--", "node", "-e", "SECRET"], ["--mode", "through", ...npm],
-      ["--server-dir", ".", ...npm], ["--", "npm", "ci", "--", "SECRET"]]) {
+      ["--server-dir", ".", ...npm], [cached, cached, ...npm], [...npm, cached], ["--", "npm", "ci", "--", "SECRET"]]) {
       expect(await run(...bad)).toBe(2);
     }
     expect(find).not.toHaveBeenCalled();
@@ -328,6 +346,280 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
       vi.spyOn(manager, "inspectClient").mockResolvedValue(client);
       vi.spyOn(installer, "install").mockResolvedValue(0);
     });
+    async function prepareRelease() {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+      const fixture = await distribution(root, name);
+      await releaseProject("npm", fixture.integrity);
+      await config({ githubReleases: { [name]: { ...fixture.release, offlineGraceHours: 1 } } });
+      const options = await resolveInspectionBase(server, {});
+      const app = await createMiopa(options);
+      await app.close();
+      const cache = (action: (db: DatabaseSync) => void) => {
+        const db = new DatabaseSync(releaseCacheFile(options));
+        try { action(db); } finally { db.close(); }
+      };
+      const deadline = Date.now() + 3_600_000;
+      fixture.paths.length = 0;
+      vi.mocked(console.error).mockClear();
+      return { ...fixture, cache, clock, deadline };
+    }
+
+    it.each([429, 403])("honors the API limit from startup during preflight (HTTP %s)", async status => {
+      await prepareRelease();
+      const requests = vi.mocked(fetch).mockClear()
+        .mockResolvedValueOnce(new Response(null, { status, headers: { "retry-after": "60" } }))
+        .mockImplementation(async () => new Response(null, { status: 503 }));
+      expect(await run(cached, ...npm), output()).toBe(2);
+      expect(output()).toContain("GITHUB_RATE_LIMIT");
+      expect(installer.install).not.toHaveBeenCalled();
+      expect(requests).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["startup", "tags", "assets"])("keeps conflicting evidence from an interrupted %s listing", async phase => {
+      const { api } = await prepareRelease();
+      const online = vi.mocked(fetch).getMockImplementation()!;
+      let lists = 0;
+      vi.mocked(fetch).mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.searchParams.get("page") === "2") return new Response(null, { status: 503 });
+        if (url.pathname === api && ++lists !== (phase === "startup" ? 1 : 2)) return new Response(null, { status: 503 });
+        const response = await online(input, init);
+        if (url.pathname !== (phase === "assets" ? api + "/1/assets" : api)) return response;
+        const rows = await response.json();
+        const files = phase === "assets" ? rows : rows[0].assets;
+        files[0].digest = "sha256:" + "0".repeat(64);
+        url.searchParams.set("page", "2");
+        return Response.json(rows, { headers: { link: "<" + url.href + '>; rel="next"' } });
+      });
+      expect(await run(cached, ...npm), output()).toBe(2);
+      expect(output()).toContain("GITHUB_UNCONFIRMED");
+      expect(installer.install).not.toHaveBeenCalled();
+      vi.mocked(fetch).mockImplementation(online);
+      expect(await run(cached, ...npm), output()).toBe(0);
+      expect(installer.install).toHaveBeenCalledOnce();
+    });
+
+    it("prefers live checks, uses a verified grant only on a temporary outage and rechecks when online again", async () => {
+      const { state, clock, deadline, paths, api, cache } = await prepareRelease();
+      clock.mockReturnValue(deadline - 60_000);
+      state.releaseStatus = 503;
+      expect(await run(cached, ...npm), output()).toBe(0);
+      expect(output()).toContain("until " + new Date(deadline).toISOString());
+      cache(db => expect(db.prepare("SELECT expires FROM release_checks").get()?.expires).toBe(deadline));
+      expect(paths.filter(p => p === api).length).toBeGreaterThanOrEqual(2);
+      vi.mocked(console.error).mockClear();
+      state.releaseStatus = 200;
+      expect(await run(cached, ...npm), output()).toBe(0);
+      expect(output()).toContain("GitHub release and cached archive verified");
+      expect(output()).not.toContain("temporarily unavailable");
+      expect(paths).not.toContain(api + "/assets/11");
+      expect(installer.install).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["access", "withdrawn", "uncertain", "tls", "limit", "expired", "credential", "digest",
+      "denied-in-lock", "different-asset", "missing-archive", "stopped"] as const)("refuses cached installation on %s", async failure => {
+      const { api, state, cache, clock, deadline } = await prepareRelease();
+      state.releaseStatus = 503;
+      if (failure === "access") state.releaseStatus = 401;
+      if (failure === "limit") state.releaseStatus = 429;
+      if (failure === "tls") vi.mocked(fetch).mockRejectedValue(new TypeError("secret-tls", { cause: { code: "CERT_HAS_EXPIRED" } }));
+      if (failure === "withdrawn") vi.mocked(fetch).mockImplementation(async () => Response.json([]));
+      if (failure === "uncertain") vi.mocked(fetch).mockImplementation(async input =>
+        new Response(null, { status: String(input).endsWith("per_page=1") ? 503 : 404 }));
+      if (failure === "expired") clock.mockReturnValue(deadline);
+      if (failure === "credential") vi.stubEnv("GH_TOKEN", "secret-changed");
+      if (failure === "digest") await releaseProject("npm", "sha512-" + Buffer.alloc(64).toString("base64"));
+      if (failure === "denied-in-lock") await lock({ ["node_modules/" + name]: { version }, "node_modules/other": { version } });
+      if (failure === "missing-archive") cache(db => db.exec("INSERT INTO missing_archives SELECT source, version, 11 FROM archives"));
+      if (failure === "stopped") cache(db => db.exec("UPDATE release_checks SET suspended=1"));
+      if (failure === "different-asset") {
+        const original = vi.mocked(fetch).getMockImplementation()!;
+        let lists = 0;
+        vi.mocked(fetch).mockImplementation(async (url, init) => {
+          const path = new URL(String(url)).pathname;
+          if (path === api + "/1/assets") return new Response(null, { status: 503 });
+          if (path === api && ++lists > 1) {
+            return Response.json([{ id: 1, tag_name: "v" + version, draft: false, prerelease: false,
+              assets: [{ id: 11, state: "uploaded", name: "tool-1.0.0.tgz", size: 1, digest: "sha256:" + "0".repeat(64) }] }]);
+          }
+          return original(url, init);
+        });
+      }
+      expect(await run(cached, ...npm), output()).not.toBe(0);
+      expect(installer.install).not.toHaveBeenCalled();
+      expect(output()).not.toContain("secret-");
+      if (failure === "missing-archive") expect(output()).toContain("GITHUB_ARCHIVE_MISSING");
+      if (failure === "limit") expect(output()).toContain("GITHUB_RATE_LIMIT");
+      if (failure === "digest" || failure === "different-asset") expect(output()).toContain("GITHUB_INTEGRITY_MISMATCH");
+      if (failure === "denied-in-lock") expect(output()).toContain("ALLOWLIST_MISS");
+    });
+
+    it.each([true, false])("uses a verified local archive if the asset request fails after a tag listing (summary=%s)", async summary => {
+      const { api, deadline, paths } = await prepareRelease();
+      const online = vi.mocked(fetch).getMockImplementation()!;
+      let lists = 0;
+      vi.mocked(fetch).mockImplementation(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === api && ++lists === 1) return new Response(null, { status: 503 });
+        if (path === api && !summary) {
+          const [tag] = await (await online(url, init)).json();
+          delete tag.assets;
+          return Response.json([tag]);
+        }
+        if (path === api + "/1/assets") return new Response(null, { status: 503 });
+        return online(url, init);
+      });
+      expect(await run(cached, ...npm), output()).toBe(0);
+      expect(output()).toContain("Using verified cache until " + new Date(deadline).toISOString());
+      expect(paths).not.toContain(api + "/assets/11");
+      expect(installer.install).toHaveBeenCalledOnce();
+    });
+
+    it.each(["matching", "partial", "changed-release", "changed-metadata", "changed-commit", "missing-proof", "unverified-statement"] as const)(
+      "honors required release evidence during a partial outage (%s)", async scenario => {
+        vi.spyOn(Date, "now").mockReturnValue(Date.now());
+        const { strict, api, integrity, state } = await distribution(root, name);
+        await releaseProject("npm", integrity);
+        await config({ sharedPolicy: strict });
+        const options = await resolveInspectionBase(server, {});
+        await updatePolicy(options);
+        await file(project, "projects.json", { projects: [{ name: "App", lockfile: "package-lock.json" }] });
+        const prepare = async (...args: string[]) => {
+          const result = await runCache(["prepare", "--server-dir", server, "--projects", "projects.json", ...args, "--json"], project);
+          expect(result.exitCode, result.lines.join()).toBe(0);
+          return JSON.parse(result.lines[0]);
+        };
+        await prepare("--apply", (await prepare("--plan")).planId);
+        if (scenario === "missing-proof") {
+          const db = new DatabaseSync(releaseCacheFile(options));
+          try { db.exec("DELETE FROM release_attestations"); } finally { db.close(); }
+        }
+        const online = vi.mocked(fetch).getMockImplementation()!;
+        let lookups = 0;
+        vi.mocked(fetch).mockImplementation(async (url, init) => {
+          const path = new URL(String(url)).pathname;
+          if (path === api) {
+            if (++lookups === 1 || scenario === "missing-proof") return new Response(null, { status: 503 });
+            const [tag] = await (await online(url, init)).json();
+            if (scenario === "changed-release") tag.id++;
+            if (scenario === "partial") tag.assets = [];
+            if (scenario === "changed-metadata") delete tag.assets;
+            return Response.json([tag]);
+          }
+          if (path === api + "/1/assets" && scenario === "changed-metadata") {
+            const assets = await (await online(url, init)).json();
+            assets[1].digest = "sha256:" + "0".repeat(64);
+            return Response.json(assets);
+          }
+          if (scenario === "changed-commit") {
+            state.commit = "ef".repeat(20);
+            if (path.includes("/commits/tags/")) return new Response(state.commit);
+            if (path === api + "/assets/12") return new Response(null, { status: 503 });
+            return online(url, init);
+          }
+          if (scenario === "unverified-statement") state.unavailable = true;
+          else if (path.endsWith("/assets") || path.includes("/commits/tags/")) return new Response(null, { status: 503 });
+          return online(url, init);
+        });
+        const code = await run(cached, ...npm);
+        if (scenario === "matching") {
+          expect(code, output()).toBe(0);
+          expect(output()).toContain("Using verified cache until");
+          expect(installer.install).toHaveBeenCalledOnce();
+        } else {
+          expect(code, output()).not.toBe(0);
+          if (scenario === "changed-commit" || scenario === "changed-metadata") expect(output()).toContain("GITHUB_ATTESTATION_INVALID");
+          expect(installer.install).not.toHaveBeenCalled();
+        }
+      });
+
+    it.each([503, 429, 401])("checks an attested startup batch when another release returns HTTP %s", async status => {
+      const { strict, api, integrity, state, release, doc } = await distribution(root, name);
+      state.document = { ...doc, githubReleases: { [name]: { ...release, onDemand: false, keepVersions: [version] } } };
+      await lock({ ["node_modules/" + name]: { version, integrity } });
+      await config({ sharedPolicy: strict });
+      expect(await run(...npm), output()).toBe(0);
+      vi.mocked(installer.install).mockClear();
+      vi.mocked(console.error).mockClear();
+
+      // The lock uses the verified version. A later release selected for
+      // startup is not a dependency and has not been downloaded here.
+      const online = vi.mocked(fetch).getMockImplementation()!;
+      let lookups = 0;
+      vi.mocked(fetch).mockImplementation(async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === api) {
+          if (++lookups === 1) return new Response(null, { status: 503 });
+          const [tag] = await (await online(input, init)).json();
+          return Response.json([tag, { id: 2, tag_name: "v1.1.0", draft: false, prerelease: false, immutable: true }]);
+        }
+        if (path === api + "/2/assets") return new Response(null, { status });
+        return online(input, init);
+      });
+      const code = await run(cached, ...npm);
+      if (status === 503) {
+        expect(code, output()).toBe(0);
+        expect(output()).toContain("Using verified cache until");
+        expect(installer.install).toHaveBeenCalledOnce();
+      } else {
+        expect(code, output()).not.toBe(0);
+        expect(output()).toContain(status === 429 ? "GITHUB_RATE_LIMIT" : "GITHUB_ACCESS_DENIED");
+        expect(installer.install).not.toHaveBeenCalled();
+      }
+    });
+
+    it("keeps the earliest grant across two cached repositories until the installer starts", async () => {
+      const start = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+      const first = await distribution(root, name);
+      const original = vi.mocked(fetch).getMockImplementation()!;
+      const other = name + "-detail";
+      const second = await distribution(root, other);
+      const next = vi.mocked(fetch).getMockImplementation()!;
+      const repository = "example/detail";
+      vi.mocked(fetch).mockImplementation((input, init) => String(input).includes("/repos/" + repository + "/")
+        ? next(String(input).replace(repository, second.release.repository), init) : original(input, init));
+      await config({ githubReleases: {
+        [name]: { ...first.release, offlineGraceHours: 1 },
+        [other]: { ...second.release, repository, offlineGraceHours: 2 }
+      } });
+      await lock({
+        ["node_modules/" + name]: { version, integrity: first.integrity },
+        ["node_modules/" + other]: { version, integrity: second.integrity }
+      });
+      expect(await run(...npm), output()).toBe(0);
+      vi.mocked(installer.install).mockClear();
+      vi.mocked(console.error).mockClear();
+      vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 503 }));
+      const firstDeadline = start + 3_600_000;
+      clock.mockReturnValue(firstDeadline - 1);
+      expect(await run(cached, ...npm), output()).toBe(0);
+      for (const hours of [1, 2]) {
+        expect(output()).toContain("Using verified cache until " + new Date(start + hours * 3_600_000).toISOString());
+      }
+      vi.mocked(manager.inspectClient).mockResolvedValueOnce(client).mockImplementationOnce(async () => {
+        clock.mockReturnValue(firstDeadline);
+        return client;
+      });
+      expect(await run(cached, ...npm), output()).toBe(2);
+      expect(output()).toContain("changed during preflight");
+      expect(installer.install).toHaveBeenCalledOnce();
+    });
+
+    it.each(["expiry", "suspension", "credentials"] as const)("rechecks cached access before spawn after %s", async change => {
+      const { state, cache, clock, deadline } = await prepareRelease();
+      state.releaseStatus = 503;
+      vi.mocked(manager.inspectClient).mockResolvedValueOnce(client).mockImplementationOnce(async () => {
+        if (change === "expiry") clock.mockReturnValue(deadline);
+        if (change === "suspension") cache(db => db.exec("UPDATE release_checks SET suspended=1"));
+        if (change === "credentials") vi.stubEnv("GH_TOKEN", "secret-changed");
+        return client;
+      });
+      expect(await run(cached, ...npm), output()).toBe(2);
+      expect(output()).toContain("changed during preflight");
+      expect(installer.install).not.toHaveBeenCalled();
+    });
+
     it("checks the freshly applied shared revision, including in through mode", async () => {
       await config({ mode: "through", sharedPolicy: { repository: "team/policy" } });
       await lock({ "node_modules/pkg": { version } });

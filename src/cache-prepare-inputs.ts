@@ -10,13 +10,13 @@ import { projectInput } from "./inspection";
 import { parseInspectionLock } from "./inspection-lock";
 import type { LockIntegrity } from "./lock-integrity";
 import { loadRegistryRouting } from "./package-sources";
-import { applyPolicy, policyReadOptions, type EffectiveOptions } from "./policy-document";
+import { policyReadOptions } from "./policy-document";
 import { parseProjects } from "./policy-projects";
-import { policyDigest, readSnapshot, workstationNames } from "./policy-store";
+import { cachedWorkstation, policyDigest } from "./policy-store";
 import { registryRules } from "./registry-rules";
 import { releaseCacheFile, sha256 } from "./release-cache";
 
-export type PrepareFlags = { "server-dir"?: string; config?: string; projects: string };
+export type PrepareFlags = { "server-dir"?: string; config?: string; projects: string; until?: number };
 export type Constraint = { hash?: string; integrity?: LockIntegrity };
 export type Problem = { status: "BLOCKED" | "UNCONFIRMED"; reason: string };
 export type Target = {
@@ -34,9 +34,7 @@ async function fileHash(file: string) {
 // One explicit server configuration owns the cache. The client projects
 // supply exact versions and routes, never an alternative release source.
 export async function preparationInputs(cwd: string, flags: PrepareFlags) {
-  const base = await workstationNames(await resolveInspectionBase(cwd, flags));
-  const snapshot = base.sharedPolicy ? await readSnapshot(base) : undefined;
-  const options: EffectiveOptions = snapshot ? applyPolicy(base, snapshot.document) : base;
+  const { options, snapshot } = await cachedWorkstation(await resolveInspectionBase(cwd, flags));
   const routing = await loadRegistryRouting(options);
   const local = await routing.loadArchives();
   const gates = routing.selfRegistryUrls.map(registryUrl);
@@ -50,7 +48,9 @@ export async function preparationInputs(cwd: string, flags: PrepareFlags) {
   const inputs: unknown[] = [list, policyDigest(content), options, releaseCacheFile(options), snapshot?.digest, snapshot?.deadline,
     await fileHash(options.configPath), options.mode === "enforce" && options.allowlistPath && await fileHash(options.allowlistPath)];
   const skipped = new Set<string>();
-  for (const { name: project, lockfile } of parseProjects(content)) {
+  const projects = parseProjects(content);
+  if (flags.until !== undefined) inputs.push(["until", flags.until]);
+  for (const { name: project, lockfile } of projects) {
     let reason = "LOCKFILE_INVALID";
     try {
       const input = projectInput(path.dirname(list), { lockfile });
@@ -93,7 +93,7 @@ export async function preparationInputs(cwd: string, flags: PrepareFlags) {
   }
   const selected = [...targets.values()];
   inputs.push([...skipped], failures, selected.map(t => [t.rule.name, t.version, [...t.projects], [...t.constraints.keys()], t.problem]));
-  return { options, targets: selected, skipped: [...skipped], failures, deadline: snapshot?.deadline,
+  return { options, until: flags.until, projects: projects.map(project => project.name), targets: selected, skipped: [...skipped], failures, deadline: snapshot?.deadline,
     fingerprint: policyDigest(JSON.stringify(inputs)) };
 }
 

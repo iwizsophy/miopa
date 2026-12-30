@@ -53,6 +53,31 @@ pnpm のロックファイルに `settings.integrityTarget: tar` と記録され
 
 npm の `replace-registry-host` に完全な URL を指定すると、npm のバージョンによって書き換えの動作が異なります。ロックファイルの取得先が同じホスト名で、パスが指定のパスと同じかその配下にあると、Miopa は `ERROR` を返します。お使いの npm に合わせて設定を確認してください。
 
+## 手元のファイルだけで配信できるか調べる
+
+`--offline` を指定すると Miopa はレジストリに問い合わせません。レジストリから取得するパッケージは配信条件を満たせば、手元に本体がなくても検査に通ります。npm のキャッシュや pnpm のストアが空でも Miopa がロックファイルの各バージョンを配信できるか調べるには、`--offline` と `--require-local` を一緒に指定してください。
+
+```sh
+miopa check --offline --require-local --server-dir ../gate
+miopa check --offline --require-local --projects ./miopa.projects.json --server-dir ../gate --json
+```
+
+JSON の `requireLocal` は `true` になります。各プロジェクトの `packages[].delivery` で配信可否を確認してください。
+
+| 配信可否 | 意味 |
+| --- | --- |
+| `LOCAL` | Miopa が手元のアーカイブを検証しました。GitHub から取得した場合はオフラインでの利用権限も有効です。 |
+| `NEEDS_REGISTRY` | 配信は許可されていますが、ハッシュ値を固定していても本体の取得には上流レジストリへの接続が必要です。判定は `MISSING`、理由コードは `REGISTRY_REQUIRED` です。 |
+| `MISSING` | 手動で登録する本体か GitHub のキャッシュがありません。GitHub の場合はオンラインで[キャッシュを準備](./cache.ja.md#オフラインで使う版を準備する)してください。 |
+| `BLOCKED`、`BYPASS`、`UNKNOWN` | 順に配信拒否、Miopa を経由しない取得先、判定不能です。元の理由コードで原因を調べてください。 |
+| `SKIP` | ワークスペースへのリンクや同梱の依存パッケージのため、個別に配信する必要がありません。 |
+
+`NEEDS_REGISTRY` の場合は `source` で通常のレジストリ（`registry`）と個別に指定したレジストリ（`assigned`）を区別できます。元の判定（`PASS` または `WARN`）と理由は `currentStatus` と `currentReason`、警告の理由コードは `currentReasonCode` に残ります。警告があった場合は、対応案も確認してください。
+
+一括検査で影響を受けるプロジェクトは `issues[].projects` で確認してください。Miopa は結果をまとめる時点でも全プロジェクトの利用期限を確認します。検査中に GitHub の利用期限が切れたバージョンは `UNKNOWN`（`GITHUB_RECHECK`）です。共有ポリシーが失効すると、該当するプロジェクトを判定できません。
+
+判定できない項目があれば終了コード 2 を優先します。クライアントのキャッシュやインストールスクリプトは検査の対象外です。オフラインでのビルド全体の成功は保証しません。
+
 ## 検証を必須にした場合の影響を調べる
 
 [共有ポリシー用の公開鍵](./shared-policy.ja.md#共有ポリシーに署名する)を各端末に登録したら、現在の判定と、共有ポリシーの署名とすべての GitHub 配布元のリリース証明を必須にした場合の判定を比較します。共有ポリシーがない場合はリリース証明だけを調べます。

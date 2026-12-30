@@ -76,12 +76,13 @@ Miopa を実行するアカウントで [GitHub の認証](./github-releases.ja.
 | `POLICY_EXPIRED` | 有効なポリシー案を用意します。期限が切れた時点のプロジェクトの途中結果は破棄され、後続のプロジェクトも同じエラーになります。 |
 | `GITHUB_NOT_RETAINED` | 設定を変更する前に `--fresh-github` で添付ファイルの一覧を確認します。 |
 | `GITHUB_NOT_SELECTED` | `currentStatus` と `status` を比較し、必要時に取得する設定や起動時の対象を確認します。 |
+| `REGISTRY_REQUIRED` | [手元からの配信](./verification.ja.md#手元のファイルだけで配信できるか調べる)には本体が必要です。ハッシュ値を固定しても本体は保存されません。レジストリへの接続を復旧するか、承認済みの配布物を手元に用意してください。 |
 | `GITHUB_CACHE_MISS`、`GITHUB_RECHECK` | キャッシュにない場合も公開されていることがあります。オンラインで[キャッシュの準備](./cache.ja.md#オフラインで使う版を準備する)を済ませてから、`check --offline` を再実行してください。 |
 | `GITHUB_RELEASE_MISSING`、`GITHUB_ARCHIVE_MISSING` | 配布担当者に正式版のタグと該当するアーカイブを確認します。 |
-| `GITHUB_ACCESS_DENIED`、`GITHUB_UNCONFIRMED` | リポジトリの権限と認証情報を確認します。非公開リポジトリでは権限不足でも 404 が返ることがあります。 |
+| `GITHUB_ACCESS_DENIED`、`GITHUB_UNCONFIRMED` | リポジトリの権限と認証情報を確認します。非公開リポジトリでは権限不足でも 404 が返ることがあります。`run` で一覧の取得が途中で止まった場合は、すべてのページを取得できるようになってから再実行してください。 |
 | `GITHUB_RELEASE_AMBIGUOUS`、`GITHUB_ASSETS_INVALID` | タグや添付ファイルの重複、ファイルサイズとハッシュ値を配布担当者に確認します。 |
 | `GITHUB_RATE_LIMIT` | API の制限が解除されるまで待ちます。先に 404 や 410 が返った場合はリポジトリにアクセスできるか再確認が必要です。 |
-| `GITHUB_UNAVAILABLE` | ネットワークと GitHub の稼働状況を確認して再実行します。 |
+| `GITHUB_UNAVAILABLE` | ネットワークと GitHub の稼働状況を確認してください。必要なバージョンを準備済みなら[通信障害時のインストール手順](./getting-started.ja.md#github-の通信障害時にインストールする)を使えます。 |
 | `GITHUB_POLICY_BLOCK`、`ALLOWLIST_MISS`、`DENYLIST_MATCH` | リリースの配布条件、許可リスト、緊急ブロックリストを確認します。 |
 | `GITHUB_INTEGRITY_MISMATCH`、`PIN_MISMATCH`、`INTEGRITY_MISMATCH` | インストールを中止し、信頼できる配布物とメタデータ、ロックファイル、承認済みのハッシュ値を照合します。 |
 | `CLIENT_REGISTRY_BYPASS`、`LOCKED_ROUTE_BYPASS` | `miopa doctor` と `miopa check` でクライアントの設定と固定した URL を確認します。 |

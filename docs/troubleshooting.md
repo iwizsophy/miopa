@@ -66,12 +66,13 @@ Use `reasonCode` in automation. Read `reason` (or `error`) and `suggestions` for
 | `POLICY_EXPIRED` | Obtain a current candidate and rerun the check. A project in progress loses its partial results and subsequent projects get the same error. |
 | `GITHUB_NOT_RETAINED` | Run `--fresh-github` to check the asset listing before considering changes. |
 | `GITHUB_NOT_SELECTED` | Compare `currentStatus` with `status`. Review on-demand access or an exact startup selection. |
+| `REGISTRY_REQUIRED` | [Local delivery](./verification.md#check-what-miopa-can-serve-locally) needs an archive Miopa can serve. Restore registry access or arrange an approved local source. A pin alone supplies no bytes. |
 | `GITHUB_CACHE_MISS`, `GITHUB_RECHECK` | A local miss says nothing about publication. While online, [plan and apply cache preparation](./cache.md#prepare-for-offline-use), then repeat `check --offline`. |
 | `GITHUB_RELEASE_MISSING`, `GITHUB_ARCHIVE_MISSING` | Confirm the published stable tag or matching archive with the publisher. |
-| `GITHUB_ACCESS_DENIED`, `GITHUB_UNCONFIRMED` | Verify repository access and credentials. A private repository can return 404 on an access failure. |
+| `GITHUB_ACCESS_DENIED`, `GITHUB_UNCONFIRMED` | Verify repository access and credentials. A private repository can return 404 on an access failure. If `run` reports an interrupted listing, retry when all pages are available. |
 | `GITHUB_RELEASE_AMBIGUOUS`, `GITHUB_ASSETS_INVALID` | Ask the publisher to check for duplicate tags, duplicate assets and invalid sizes or digests. |
 | `GITHUB_RATE_LIMIT` | Wait for the API limit to reset. If GitHub returned 404 or 410 first, Miopa still needs to confirm repository access. |
-| `GITHUB_UNAVAILABLE` | Check connectivity and GitHub availability, then retry. |
+| `GITHUB_UNAVAILABLE` | Check connectivity and GitHub availability. If you prepared the locked versions, [allow cached GitHub archives during installation](./getting-started.md#install-during-a-github-outage). |
 | `GITHUB_POLICY_BLOCK`, `ALLOWLIST_MISS`, `DENYLIST_MATCH` | Review the applicable release, allowlist or denylist rule. |
 | `GITHUB_INTEGRITY_MISMATCH`, `PIN_MISMATCH`, `INTEGRITY_MISMATCH` | Stop installation and compare trusted bytes, metadata, lockfile and approved hashes. |
 | `CLIENT_REGISTRY_BYPASS`, `LOCKED_ROUTE_BYPASS` | Check the effective client settings and locked URLs with `miopa doctor` and `miopa check`. |

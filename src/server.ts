@@ -1156,7 +1156,7 @@ export async function startServer(options: StartCommandOptions): Promise<Fastify
 // The client must inspect the same in-memory rules and routing snapshot as
 // requests. Never attach to an existing listener or reopen configuration here.
 export async function withTemporaryServer(options: StartCommandOptions,
-  use: (runtime: RuntimeContext, current: () => boolean) => Promise<number>) {
+  use: (runtime: RuntimeContext, current: () => boolean, policyDeadline: number | null) => Promise<number>) {
   const { app, manager } = await prepareServer(options, true);
   try {
     const runtime = await manager.acquire();
@@ -1165,7 +1165,7 @@ export async function withTemporaryServer(options: StartCommandOptions,
       return await use(runtime, () => {
         const state = manager.status();
         return state.delivery === "ACTIVE" && state.revision === (runtime.options.policyRevision ?? null);
-      });
+      }, manager.status().deadline);
     } finally {
       await manager.release(runtime);
     }

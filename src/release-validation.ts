@@ -80,7 +80,7 @@ export class ReleaseValidation {
     if (this.cache.missingArchive(this.key, version)?.assetId === files.archive.id) {
       await client.confirmArchive(this.rule.repository, files.archive);
     }
-    const evidence = await attestedRelease(client, this.rule, tag, files, this.cache, refresh);
+    const evidence = await attestedRelease(client, this.rule, tag, files, { cache: this.cache, refresh });
     this.assertCurrent();
     if (resident && (evidence.update || !this.cache.access.proof(this.key, version))) {
       // An upgrade can encounter a resident body previously checked without

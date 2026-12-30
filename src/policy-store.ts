@@ -166,10 +166,17 @@ export async function readSnapshot(options: StartCommandOptions): Promise<Snapsh
   } finally { db.close(); }
 }
 
+// Keep the policy deadline and digest from the very snapshot whose
+// rules were applied. A second read might observe a newer revision.
+export async function cachedWorkstation(options: StartCommandOptions) {
+  const base = await workstationNames(options);
+  const snapshot = base.sharedPolicy ? await readSnapshot(base) : undefined;
+  const effective: EffectiveOptions = snapshot ? applyPolicy(base, snapshot.document) : base;
+  return { options: effective, snapshot };
+}
+
 export async function cachedOptions(options: StartCommandOptions): Promise<EffectiveOptions> {
-  options = await workstationNames(options);
-  if (!options.sharedPolicy) return options;
-  return applyPolicy(options, (await readSnapshot(options)).document);
+  return (await cachedWorkstation(options)).options;
 }
 
 // A running server remembers more than an evicted or restored cache. Restore

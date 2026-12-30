@@ -203,7 +203,7 @@ miopa doctor --upgrade --from 0.15.0 --server-dir ../gate --policy-file ./miopa.
 | 端末の設定や共有ポリシーの `githubReleases.<name>.requireAttestation`。`false` も対象 | 0.16.0 |
 | pnpm の起動用とプロジェクト用に分かれた二つの文書、`settings.integrityTarget: tar`、各パッケージの `resolution.revision`。値が 0 の場合も対象 | 0.16.0 |
 
-比較対象は `0.15.0`、`0.16.0`、実行中の CLI のバージョンです。先頭の `v` や範囲指定は使えません。
+比較対象は `0.15.0`、`0.16.0`、`0.17.0`、実行中の CLI のバージョンです。先頭の `v` や範囲指定は使えません。
 
 - `COMPATIBLE`（終了コード 0）なら、指定したバージョンは検出した項目に対応しています。
 - `INCOMPATIBLE`（1）なら、先に開発者の端末と CI の Miopa を更新してください。再診断してから設定やポリシーを配布します。

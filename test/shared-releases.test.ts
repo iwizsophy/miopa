@@ -15,6 +15,7 @@ import { releaseCacheFile, sha256 } from "../src/release-cache";
 import { createServer } from "../src/server";
 import { runStatus } from "../src/status";
 import { runUpdatePolicy } from "../src/update-policy";
+import { releaseCacheTestOptions } from "./release-cache-options";
 
 const name = "@team/widget";
 const metadata = "/@team%2fwidget";
@@ -26,7 +27,7 @@ const standard = (version: string) => "/" + name + "/-/widget-" + version + ".tg
 type App = Awaited<ReturnType<typeof createServer>>;
 type Archive = { repository: string; version: string; id: number; file: string; bytes: Buffer };
 
-describe("GitHub Releases from a shared policy", () => {
+describe("GitHub Releases from a shared policy", releaseCacheTestOptions, () => {
   let root: string;
   let document: object;
   let offline: boolean;

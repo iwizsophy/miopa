@@ -128,7 +128,7 @@ async function loadBatch(
       try {
         await refresh(rule, client, cache, local);
       } catch (error) {
-        console.warn("GitHub Releases sync for %s (%s) failed: %s. Using verified local versions only.",
+        console.warn("GitHub Releases sync failed for %s (%s). Only verified local versions can be served. %s",
           rule.name, rule.repository, error instanceof Error ? error.message : "unknown error");
       } finally {
         cache.clearStaging();

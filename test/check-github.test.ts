@@ -16,6 +16,7 @@ import { GitHubReleases } from "../src/github-releases";
 import { matchesLockIntegrity } from "../src/lock-integrity";
 import { ReleaseCache, releaseCacheFile, sha256, sourceKey } from "../src/release-cache";
 import type { StartCommandOptions } from "../src/types";
+import { releaseCacheTestOptions } from "./release-cache-options";
 
 const name = "@team/tool";
 const version = "1.0.0";
@@ -88,7 +89,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe("GitHub preflight", () => {
+describe("GitHub preflight", releaseCacheTestOptions, () => {
   afterEach(() => {
     for (const [, init] of request.mock.calls) {
       expect(new Headers(init?.headers).get("accept")).toBe("application/vnd.github+json");
@@ -422,7 +423,7 @@ describe("GitHub preflight", () => {
   });
 });
 
-describe("GitHub archive verification", () => {
+describe("GitHub archive verification", releaseCacheTestOptions, () => {
   let verify: GitHubCheck;
   beforeEach(() => { verify = new GitHubCheck(options, true, true); });
   afterEach(() => {

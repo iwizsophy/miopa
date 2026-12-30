@@ -74,8 +74,11 @@ export async function prepareStaging() {
         // A previously READY version can expire while another one is being
         // saved. Validate the actual grants for the whole batch before commit.
         const now = Date.now();
-        if (now < checked || (input.deadline !== undefined && now >= input.deadline) ||
-            input.targets.some(({ rule, version }) => !offlineDeadline(db, rule, sourceKey(rule), version, credential))) {
+        const through = input.until ?? now;
+        if (input.until !== undefined && now >= input.until) return { elapsedAt: now };
+        if (now < checked || (input.deadline !== undefined && through >= input.deadline) ||
+            input.targets.some(({ rule, version }) =>
+              (offlineDeadline(db, rule, sourceKey(rule), version, credential) ?? 0) <= through)) {
           throw new Error("Expired grant.");
         }
         db.exec("COMMIT");

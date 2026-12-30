@@ -77,6 +77,48 @@ describe("miopa check", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it("separates registry access from policy and preserves skips, bypasses and incomplete decisions", async () => {
+    await config({ packageSources: { internal: "https://private.invalid/" },
+      security: { releaseAge: { minimumDays: 1 }, denylist: { denied: "*" } } });
+    await lock({
+      "node_modules/bundle": { inBundle: true }, "node_modules/denied": { version },
+      "node_modules/direct": { version: "git+ssh://user:SECRET@host/lib" },
+      "node_modules/internal": { version }, "node_modules/public": { version }
+    });
+    const strict = await json(2, "--offline", "--require-local");
+    expect(strict).toMatchObject({ requireLocal: true, summary: { MISSING: 1, BLOCK: 1, ERROR: 1, SKIP: 1, BYPASS: 1 },
+      packages: [
+        { delivery: "SKIP" }, { delivery: "BLOCKED", reasonCode: "DENYLIST_MATCH" },
+        { delivery: "BYPASS", reasonCode: "DIRECT_DEPENDENCY" },
+        { delivery: "NEEDS_REGISTRY", source: "assigned", status: "MISSING", currentStatus: "PASS", reasonCode: "REGISTRY_REQUIRED" },
+        { delivery: "UNKNOWN", reasonCode: "RELEASE_AGE_OFFLINE" }
+      ] });
+    expect(JSON.stringify(strict)).not.toContain("private.invalid");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("identifies the local delivery check on early project, policy and route errors", async () => {
+    await save("expired.json", { revision: 1, schemaVersion: 1, expiresAt: "2020-01-01T00:00:00Z", security: {} });
+    for (const [flag, value, reasonCode] of [
+      ["--projects", "missing.json", "PROJECT_LIST_INVALID"], ["--policy-file", "missing.json", "POLICY_FILE_INVALID"],
+      ["--policy-file", "expired.json", "POLICY_EXPIRED"], ["--gate-url", "invalid", "INVALID_OPTIONS"]
+    ]) {
+      const strict = await json(2, "--offline", "--require-local", flag, value);
+      expect(strict).toMatchObject({ requireLocal: true, reasonCode });
+      expect(await json(2, "--offline", flag, value)).not.toHaveProperty("requireLocal");
+    }
+    expect(client.inspectClient).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("requires explicit offline checking and rejects conflicting or repeated options before reading the client", async () => {
+    for (const flags of [[], ["--offline", "--require-local"], ["--offline", "--check-github"],
+      ["--offline", "--verify-archives"], ["--offline", "--fresh-github"], ["--offline", "--preview-verification"]]) {
+      expect((await json(2, "--require-local", ...flags)).reasonCode).toBe("INVALID_OPTIONS");
+    }
+    expect(client.inspectClient).not.toHaveBeenCalled();
+  });
+
   it("checks registry pins separately from broad grants and reports missing lock evidence", async () => {
     const integrity = "sha512-" + createHash("sha512").update("approved").digest("base64");
     const other = "sha512-" + createHash("sha512").update("changed").digest("base64");
@@ -94,6 +136,13 @@ describe("miopa check", () => {
     expect(report.packages.find((p: {status:string}) => p.status === "BLOCK").checks.Integrity).toContain("BLOCK");
     expect(report.packages).toContainEqual(expect.objectContaining({ status: "WARN", reasonCode: "PIN_UNCONFIRMED" }));
     expect(report.packages).toContainEqual(expect.objectContaining({ status: "BLOCK", reasonCode: "PIN_MISMATCH" }));
+    const strict = await json(1, "--offline", "--require-local");
+    expect(strict.summary).toMatchObject({ MISSING: 2, BLOCK: 2, WARN: 0 });
+    expect(strict.packages).toContainEqual(expect.objectContaining({
+      status: "MISSING", delivery: "NEEDS_REGISTRY", currentStatus: "WARN", currentReasonCode: "PIN_UNCONFIRMED",
+      checks: expect.objectContaining({ Integrity: expect.stringContaining("WARN") }),
+      suggestions: expect.arrayContaining([expect.stringContaining("--verify-archives")])
+    }));
     const explanation = await runExplain(["lib@" + version], root);
     expect(explanation.exitCode).toBe(0);
     expect(explanation.lines.join(" ")).toContain("PINNED " + integrity);
@@ -191,6 +240,9 @@ describe("miopa check", () => {
     await config({ localDir: "vendor", githubReleases: { lib: rule } });
     await lock({ "node_modules/lib": { version, integrity: "sha512-" + digest.toString("base64"), resolved } });
     expect((await json(0, "--check-github")).packages[0].source).toBe("local");
+    expect((await json(0, "--offline", "--require-local")).packages[0]).toMatchObject({
+      delivery: "LOCAL", source: "local", status: "PASS"
+    });
     expect((await json(0, "--fresh-github")).packages[0]).toMatchObject({ source: "local", status: "PASS" });
     const versioned = gate + "lib/-/miopa-local/" + version + "/";
     await lock({ "node_modules/lib": { version, resolved: versioned + digest.toString("base64url") + ".tgz" } });
@@ -216,6 +268,9 @@ describe("miopa check", () => {
     await config({ packageSources: { a: "local" }, githubReleases: { lib: rule } });
     await lock({ "node_modules/a": { version }, "node_modules/lib": { version } });
     expect((await json(1)).summary.MISSING).toBe(2);
+    expect((await json(1, "--offline", "--require-local")).packages).toMatchObject([
+      { delivery: "MISSING", reasonCode: "LOCAL_ARCHIVE_MISSING" }, { delivery: "MISSING", reasonCode: "GITHUB_CACHE_MISS" }
+    ]);
     const inspect = vi.spyOn(GitHubCheck.prototype, "inspect").mockResolvedValue({ status: "REMOTE", reason: "Listed" });
     await lock({ "node_modules/lib": { version, resolved: gate + "lib/-/lib-2.0.0.tgz" } });
     expect((await json(1, "--check-github")).summary.BLOCK).toBe(1);

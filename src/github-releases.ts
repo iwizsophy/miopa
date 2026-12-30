@@ -51,6 +51,10 @@ type Page = { etag: string; json: string; link: string | null };
 export class GitHubSession {
   private readonly pages = new Map<string, Page>();
   private readonly limits = new Map<string, { until: number; backoff: number }>();
+  // A temporary install shares the session with startup. An interrupted
+  // listing may contain a contradiction that never reached the caller.
+  // Remember only repository names, never discarded response bodies.
+  readonly interruptedListings = new Set<string>();
   private static readonly initialDelay = 60_000;
   private static readonly maxBackoff = 60 * 60_000;
 
@@ -179,6 +183,10 @@ export class GitHubReleases {
     this.credential = createHash("sha256").update(token ?? "").digest("hex");
   }
 
+  interruptedListing(repository: string) {
+    return this.session.interruptedListings.has(repository);
+  }
+
   private async request(url: URL, accept: string, etag?: string): Promise<Response> {
     this.beforeRequest?.();
     const headers: Record<string, string> = { accept, "user-agent": "miopa" };
@@ -258,6 +266,15 @@ export class GitHubReleases {
 
   private async pages<T extends { id: number }>(repository: string, path: string, assets = false): Promise<T[]> {
     const entries = new Map<number, T>();
+    try { return await this.collectPages(repository, path, assets, entries); }
+    catch (error) {
+      if (entries.size) this.session.interruptedListings.add(repository);
+      throw error;
+    }
+  }
+
+  private async collectPages<T extends { id: number }>(repository: string, path: string, assets: boolean,
+    entries: Map<number, T>): Promise<T[]> {
     const url = new URL("/repos/" + repository + "/releases" + path, api);
     url.search = "?per_page=100&page=1";
     const visited = new Set<string>();
