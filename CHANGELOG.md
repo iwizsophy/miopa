@@ -2,11 +2,13 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.18.0
 
-- [Check local delivery](./docs/verification.md#check-what-miopa-can-serve-locally) with `miopa check --offline --require-local`. See which locked versions still require a registry when client caches are empty.
-- [Prepare for a work session](./docs/cache.md#prepare-through-a-specific-time) with `miopa cache prepare --until <timestamp>`. Review and apply the same end time to recheck short grants without downloading verified archives again.
-- [Install during a temporary GitHub outage](./docs/getting-started.md#install-during-a-github-outage) with `miopa run --allow-cached-github -- npm ci` or `miopa run --allow-cached-github -- pnpm install --frozen-lockfile`. Miopa checks GitHub first and only accepts verified, unexpired cached releases.
+- **Security update.** Miopa now requires `tar` 8.2.3, `fastify` 5.12.10 and `semver` 7.8.6 or later within their respective major versions. The lockfile also updates `fast-uri` and `find-my-way`. Miopa uses the tar 8 API to inspect npm packages and verify release archives.
+- Run `miopa check --offline --require-local` to [check what Miopa can serve locally](./docs/verification.md#check-what-miopa-can-serve-locally) with an empty npm cache or pnpm store. `NEEDS_REGISTRY` identifies locked versions that still require a registry connection.
+- Set [the planned end of offline work](./docs/cache.md#prepare-through-a-specific-time) with `miopa cache prepare --until <timestamp>`. Use the same timestamp with `--plan` and `--apply`. Miopa rechecks access for versions that expire by that time without downloading verified archives again.
+- To [install during a temporary GitHub outage](./docs/getting-started.md#install-during-a-github-outage), run `miopa run --allow-cached-github -- npm ci` or `miopa run --allow-cached-github -- pnpm install --frozen-lockfile`. Miopa tries GitHub first. It only uses verified, unexpired cached releases during a temporary outage. Access denials and API rate limits still stop the install.
+- `miopa doctor --upgrade --from 0.17.0` and `miopa policy validate --min-client 0.17.0` continue to recognize the previous stable release after the upgrade.
 
 ## 0.17.0
 
@@ -163,11 +165,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.18.0
 
-- `miopa check --offline --require-local` で[手元から配信できるか](./docs/verification.ja.md#手元のファイルだけで配信できるか調べる)を検査できます。クライアントのキャッシュが空の場合にレジストリへの接続が必要なパッケージとバージョンが分かります。
-- `miopa cache prepare --until <timestamp>` で[作業の終了日時](./docs/cache.ja.md#作業の終了日時を指定する)を指定できます。計画と適用で同じ日時を指定すると、検証済みの本体を再取得せずに期限が足りないバージョンの利用権限を再確認します。
-- `miopa run --allow-cached-github -- npm ci` または `miopa run --allow-cached-github -- pnpm install --frozen-lockfile` で、[GitHub の通信障害時にもインストール](./docs/getting-started.ja.md#github-の通信障害時にインストールする)できます。Miopa はまず GitHub に接続を試み、一時的な通信障害時に限り期限内の検証済みキャッシュを利用します。
+- **セキュリティ更新**　Miopa が実行時に使う `tar`、`fastify`、`semver` の最低バージョンをそれぞれ 8.2.3、5.12.10、7.8.6 に引き上げました。ロックファイルの `fast-uri` と `find-my-way` も更新しました。npm パッケージの検査とリリース用アーカイブの検証には `tar` 8 の API を使います。
+- `miopa check --offline --require-local` で、npm のキャッシュや pnpm のストアが空でも Miopa が[手元のファイルだけで配信できるか](./docs/verification.ja.md#手元のファイルだけで配信できるか調べる)を確認できます。Miopa はロックファイルを読み、レジストリに接続しないと取得できないバージョンに `NEEDS_REGISTRY` と表示します。
+- `miopa cache prepare --until <timestamp>` で[オフライン作業の終了予定日時](./docs/cache.ja.md#作業の終了日時を指定する)を指定できます。計画の作成時（`--plan`）と適用時（`--apply`）に同じ日時を指定してください。計画を適用すると、Miopa は指定日時までに利用期限が切れるバージョンの配布状況と権限を再確認します。検証済みの本体は再取得しません。
+- [GitHub の一時的な通信障害時にインストールする](./docs/getting-started.ja.md#github-の通信障害時にインストールする)には、`miopa run --allow-cached-github -- npm ci` または `miopa run --allow-cached-github -- pnpm install --frozen-lockfile` を実行してください。Miopa はまず GitHub に接続を試みます。通信障害が一時的な場合に限り、期限内の検証済みキャッシュを使います。アクセス拒否や API の利用制限があれば処理を中止します。
+- 更新後も `miopa doctor --upgrade --from 0.17.0` と `miopa policy validate --min-client 0.17.0` で、直前の安定版 `0.17.0` との互換性を確認できます。
 
 ### 0.17.0
 

@@ -50,7 +50,7 @@ describe("policy validate --min-client", () => {
     await save("miopa.policy.json", policy({ requireAttestation: value }));
     const ordinary = await runPolicyReview(["validate", "--json"], root);
     expect(JSON.parse(ordinary.lines[0])).toEqual({ revision: 2, expiresAt: null, exitCode: 0 });
-    for (const baseline of ["0.15.0", "0.16.0", version]) {
+    for (const baseline of ["0.15.0", "0.16.0", "0.17.0", version]) {
       const result = await runPolicyReview([...validate, baseline, "--json"], root);
       const incompatible = value !== undefined && baseline === "0.15.0";
       expect(result.exitCode).toBe(incompatible ? 1 : 0);
@@ -77,7 +77,7 @@ describe("policy validate --min-client", () => {
       [...validate, "0.15.0", "--min-client", "0.16.0"]]) expect((await runPolicyReview(args, root)).exitCode).toBe(2);
   });
 
-  it.each(["0.14.0", "0.15.1", "0.16.0-rc.1", "99.0.0"])("does not infer compatibility with %s", async baseline => {
+  it.each(["0.14.0", "0.15.1", "0.16.0-rc.1", "0.17.1", "0.17.0-rc.1", "99.0.0"])("does not infer compatibility with %s", async baseline => {
     await save("candidate.json", policy({ requireAttestation: false }));
     const result = await runPolicyReview([...validate, baseline, "--file", "candidate.json", "--json"], root);
     expect(JSON.parse(result.lines[0])).toMatchObject({ status: "UNCONFIRMED", requiredVersion: "0.16.0", exitCode: 2 });
@@ -125,6 +125,23 @@ describe("doctor --upgrade", () => {
     expect((await runDoctor(["--upgrade", "--from", "0.16.0", ...args], root)).exitCode).toBe(0);
     expect(await readdir(root)).toEqual(expect.arrayContaining(["candidate.json", "server"]));
     expect(await readdir(root)).toHaveLength(2);
+  });
+
+  it("keeps 0.17.0 as an exact upgrade baseline after the version bump", async () => {
+    await save("miopa.config.json", { sharedPolicy: { ...sharedPolicy, requireAttestation: false } });
+    await save("candidate.json", policy({ requireAttestation: true }));
+    await save("pnpm-lock.yaml", joined + "settings: {integrityTarget: tar}\n");
+    const report = await runDoctor(["--upgrade", "--from", "0.17.0", "--policy-file", "candidate.json",
+      "--lockfile", "pnpm-lock.yaml", "--json"], root);
+    expect(JSON.parse(report.lines[0])).toMatchObject({
+      baseline: "0.17.0", clientVersion: version, status: "COMPATIBLE", requiredVersion: "0.16.0", exitCode: 0,
+      checks: [
+        { source: "config", features: [{ code: "SHARED_TRUST" }] },
+        { source: "policy", features: [{ code: "RELEASE_ATTESTATION" }] },
+        { source: "lockfile", features: [{ code: "PNPM_DOCUMENTS" }, { code: "PNPM_TAR" }] }
+      ]
+    });
+    expect(report.exitCode).toBe(0);
   });
 
   it("requires an existing server directory even when the configuration is optional", async () => {

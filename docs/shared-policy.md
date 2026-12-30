@@ -188,7 +188,7 @@ miopa doctor --upgrade --from 0.15.0 --server-dir ../gate --policy-file ./miopa.
 | `githubReleases.<name>.requireAttestation` in local settings or a policy, including `false` | 0.16.0 |
 | Separate pnpm boot and project documents, `settings.integrityTarget: tar` or a package's `resolution.revision` (including zero) | 0.16.0 |
 
-Use exact versions such as `0.15.0` or `0.16.0`, without a `v` prefix or a range. The comparison covers those two versions and the running CLI. `COMPATIBLE` (exit 0) means the specified client supports the features checked. For `INCOMPATIBLE` (1), update developers' machines and CI first, rerun the check and then distribute the change. `UNCONFIRMED` (2) takes precedence for unlisted versions or inputs that could not be inspected. Invalid arguments also return 2.
+The comparison covers `0.15.0`, `0.16.0`, `0.17.0` and the running CLI. Specify an exact version without a `v` prefix or a range. `COMPATIBLE` (exit 0) means the specified client supports the features checked. For `INCOMPATIBLE` (1), update developers' machines and CI first, rerun the check and then distribute the change. `UNCONFIRMED` (2) takes precedence for unlisted versions or inputs that could not be inspected. Invalid arguments also return 2.
 
 In JSON, compare `clientVersion` with `baseline`. Each item in `checks` identifies its source, any project or policy revision, and the detected `features` with their paths and reasons. Review `error` and `actions` before rollout. A null `requiredVersion` means that none of the changes in the table were detected. It does not certify earlier clients.
 
