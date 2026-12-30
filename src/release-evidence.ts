@@ -25,10 +25,12 @@ function metadataMatches(proof: ReleaseProof, record: CachedMetadata) {
 // verified immutable release only after comparing the live identity and both
 // assets. Rechecking access and enforcing suspensions remain separate.
 export async function attestedRelease(client: GitHubReleases, rule: ReleasePolicy, tag: ReleaseTag, files: ReleaseFiles,
-  cache?: ReleaseCache, refresh = false) {
+  { cache, refresh = false, previous: recorded }: { cache?: ReleaseCache; refresh?: boolean; previous?: ReleaseProof } = {}) {
   const { metadata } = requireImmutable(tag, files);
   const key = sourceKey(rule);
-  const previous = cache?.access.proof(key, tag.version);
+  // Compare each observation before the next request. A later outage
+  // must never conceal a changed asset or commit already observed.
+  const previous = recorded ?? cache?.access.proof(key, tag.version);
   if (previous && !matchesProof(previous, tag, files)) throw new AttestationError("GITHUB_ATTESTATION_INVALID");
   // A failed refresh suspends the grant. A later listing by itself cannot
   // restore that grant, even when the tag and both assets look unchanged.

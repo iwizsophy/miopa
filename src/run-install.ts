@@ -8,19 +8,21 @@ import { findManager, inspectClient } from "./doctor-client";
 import { releasePolicies } from "./github-release-policy";
 import { inspectionArgs, readProjectLock, supportsFrozenInstall } from "./inspection";
 import { parseInspectionLock } from "./inspection-lock";
+import { InstallCache } from "./install-cache";
 import { install, installEnvironment, type Install } from "./install-client";
 import { AttestationLocalError } from "./package-sources";
 import { PolicySignatureError } from "./policy-signature";
 import { openRegistryCheck } from "./registry-check";
 import { withTemporaryServer } from "./server";
 
-export const runUsage = "miopa run [--project <dir>] [--server-dir <dir>] [--config <path>] -- (npm ci | pnpm install --frozen-lockfile) [--ignore-scripts]";
+export const runUsage = "miopa run [--project <dir>] [--server-dir <dir>] [--config <path>] [--allow-cached-github] -- (npm ci | pnpm install --frozen-lockfile) [--ignore-scripts]";
 
 function parse(args: string[]) {
   const split = args.indexOf("--");
   if (split < 0) throw new Error();
   const values = inspectionArgs(args.slice(0, split), {
-    project: { type: "string" }, "server-dir": { type: "string" }, config: { type: "string" }
+    project: { type: "string" }, "server-dir": { type: "string" }, config: { type: "string" },
+    "allow-cached-github": { type: "boolean" }
   });
   const command = args.slice(split + 1);
   const ignoreScripts = command.at(-1) === "--ignore-scripts";
@@ -51,7 +53,7 @@ export async function runInstall(args: string[], cwd: string): Promise<number> {
     const gate = new URL("http://" + (base.host === "::1" ? "[::1]" : base.host) + ":" + base.port + "/");
     stop.signal.throwIfAborted();
     failure = "Cannot start the temporary Miopa. Check the port, policy, sources and allowlist with miopa doctor --setup.";
-    return withTemporaryServer(base, async (runtime, current) => {
+    return withTemporaryServer(base, async (runtime, current, policyDeadline) => {
       stop.signal.throwIfAborted();
       const execution = { file, env: installEnvironment(request.manager, runtime.credentialVariables) };
       failure = "Cannot inspect the project and client. Check --project and run miopa doctor.";
@@ -74,15 +76,16 @@ export async function runInstall(args: string[], cwd: string): Promise<number> {
       const { options, packageSources, npmConfig, rules, localPackages } = runtime;
       const releases = releasePolicies(options.githubReleases, options.suspendedVersions);
       const routing = { packageSources, npmConfig, releases, suspendedVersions: options.suspendedVersions };
+      using cached = values["allow-cached-github"] ? new InstallCache(policyDeadline) : undefined;
       const policy = await openRegistryCheck(options, npmConfig, false, false, rules, stop.signal);
       const result = await checkLockedPackages(rows, {
         client, routing, gates: [gate], local: localPackages, policy,
-        github: new GitHubCheck(options, true), verifyArchives: false, signal: stop.signal
+        github: GitHubCheck.forInstall(options, runtime.releaseCache.session, cached), verifyArchives: false, signal: stop.signal
       }, options.policyRevision);
       for (const line of singleReport(result, {}, false).lines) console.error(line);
       if (result.exitCode) return result.exitCode;
       // A shrinkwrap may have appeared, taking precedence over package-lock.
-      failure = "Lockfiles, client settings or active policy changed during preflight. Review the changes and retry.";
+      failure = "Lockfiles, client settings, cached release access or active policy changed during preflight. Review the changes and retry.";
       const verified = await inspect();
       if (verified.root !== client.root || !isDeepStrictEqual(verified.registries, client.registries) ||
           !isDeepStrictEqual(verified.lockDirs, client.lockDirs) || !isDeepStrictEqual(verified.settings, client.settings) ||
@@ -90,7 +93,8 @@ export async function runInstall(args: string[], cwd: string): Promise<number> {
       const latest = await readLocks();
       stop.signal.throwIfAborted();
       if (latest.some((lock, index) => lock.file !== locks[index].file || lock.content !== locks[index].content) ||
-          !current()) throw new Error();
+          (cached && !await cached.current()) || !current()) throw new Error();
+      stop.signal.throwIfAborted();
       failure = "Could not start the package manager or close the temporary server.";
       return install(execution, request, project, stop.signal);
     });

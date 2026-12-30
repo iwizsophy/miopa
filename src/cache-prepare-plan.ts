@@ -1,9 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { PreparationInputs, Problem, Target } from "./cache-prepare-inputs";
 import { prepareStaging, preparationState } from "./cache-prepare-store";
+import { windowFailure } from "./cache-prepare-window";
 import { confirmPolicy, readBody } from "./cache-maintenance";
 import { inspectBody } from "./cache-verify";
-import { failureResult, listedFiles } from "./check-github";
+import { LocalDelivery } from "./check-delivery";
+import { failureResult, GitHubCheck, listedFiles } from "./check-github";
 import { eligibleRelease, releaseCandidates, retainedVersions, startupTags, type ReleasePolicy } from "./github-release-policy";
 import { githubToken, GitHubReleases, GitHubIntegrityError } from "./github-releases";
 import { compatibleLockIntegrity, matchesLockIntegrity } from "./lock-integrity";
@@ -16,7 +18,7 @@ import { cachedEvidence } from "./release-evidence";
 import { compareMetadata, decodeMetadata, type ReleaseFiles } from "./release-metadata";
 
 type Pending = { target: Target; files: ReleaseFiles; proof?: ReleaseProof };
-type Action = Problem | { status: "READY" | "DOWNLOAD" | "RECHECK"; reason: string; until?: number };
+type Action = (Problem | { status: "READY" | "DOWNLOAD" | "RECHECK"; reason: string }) & { until?: number };
 export type PreparationEntry = {
   name: string; version: string; projects: string[]; status: Action["status"]; reason: string;
   offlineUntil: string | null; offlineGraceHours: number; offline?: string;
@@ -69,19 +71,47 @@ async function verify(target: Target, files: ReleaseFiles, bytes: Buffer, publis
 
 // The first check may be minutes older than the last one. Do not hand out a
 // plan ID or claim an offline pass for a deadline already reached at reporting.
-export function finalizePreparationChecks(input: PreparationInputs, entries: PreparationEntry[]) {
-  const now = Date.now();
+export function finalizePreparationChecks(input: PreparationInputs, entries: PreparationEntry[], now = Date.now()) {
+  const windowReason = windowFailure(input, now);
   const expired = input.deadline !== undefined && now >= input.deadline;
   for (const entry of entries) {
-    if (entry.status === "BLOCKED" || entry.status === "UNCONFIRMED") continue;
-    if (!expired && (!entry.offlineUntil || Date.parse(entry.offlineUntil) > now)) continue;
+    const end = entry.offlineUntil && Date.parse(entry.offlineUntil);
+    if (entry.status === "BLOCKED" || entry.status === "UNCONFIRMED") {
+      if (end && end <= now) entry.offlineUntil = null;
+      continue;
+    }
+    // A planned RECHECK can show a short current grant. A completed
+    // offline check must cover the requested instant, even after a race.
+    const short = entry.status === "READY" && end && input.until !== undefined && end <= input.until;
+    if (!windowReason && !expired && !short && (!end || end > now)) continue;
     entry.status = "UNCONFIRMED";
-    entry.reason = expired ? "POLICY_UNAVAILABLE" : "GITHUB_RECHECK";
+    entry.reason = windowReason ?? (expired ? "POLICY_UNAVAILABLE" : short ? "GITHUB_GRANT_TOO_SHORT" : "GITHUB_RECHECK");
     entry.offlineUntil = null;
     if (entry.offline) entry.offline = "ERROR";
   }
-  if (expired || input.failures.length || entries.some(item => item.status === "UNCONFIRMED")) return 2;
-  return entries.some(item => item.status === "BLOCKED") ? 1 : 0;
+  const incomplete = expired || windowReason === "UNTIL_ELAPSED" || input.failures.length || entries.some(item => item.status === "UNCONFIRMED");
+  const blocked = windowReason === "POLICY_DEADLINE" || entries.some(item => item.status === "BLOCKED");
+  return { exitCode: incomplete ? 2 : blocked ? 1 : 0, windowReason };
+}
+
+// The same local delivery rules apply to the current deadline on a blocked
+// plan and to the final check after applying a plan.
+export function preparedDelivery(input: PreparationInputs) {
+  const delivery = new LocalDelivery();
+  const github = new GitHubCheck(input.options, false, false, false, undefined, delivery);
+  return {
+    async check({ rule, version, constraints }: Target) {
+      for (const { hash, integrity } of constraints.values()) {
+        const result = await github.inspect(rule, version, integrity, hash);
+        if (result.status !== "PASS") return { offline: result.status, reason: result.reasonCode };
+      }
+      const end = delivery.releases.get(rule.name + "@" + version);
+      const until = end && Math.min(end, input.deadline ?? Infinity);
+      if (!until || Date.now() >= until) return { offline: "ERROR", reason: "GITHUB_RECHECK" };
+      return { offline: "PASS", until };
+    },
+    [Symbol.dispose]() { github.close(); }
+  };
 }
 
 export async function planPreparation(db: DatabaseSync | undefined, input: PreparationInputs) {
@@ -99,12 +129,18 @@ export async function planPreparation(db: DatabaseSync | undefined, input: Prepa
   const checked = Date.now();
   let client: GitHubReleases | undefined;
   let policyFailure = false;
+  using local = preparedDelivery(input);
   async function inspect(target: Target): Promise<Action> {
     const { rule, version } = target;
     if (target.problem) return target.problem;
     if (rule.suspended?.has(version)) return block("VERSION_SUSPENDED");
     if (!eligibleRelease(rule, version)) return block("GITHUB_POLICY_BLOCK");
     if (!rule.offlineGraceHours) return block("OFFLINE_DISABLED");
+    if (input.until !== undefined) {
+      const reason = input.deadline !== undefined && input.deadline <= input.until ? "POLICY_DEADLINE" :
+        checked + rule.offlineGraceHours * 3_600_000 <= input.until ? "OFFLINE_GRACE_TOO_SHORT" : undefined;
+      if (reason) return { ...block(reason), until: db && (await local.check(target)).until };
+    }
     const key = sourceKey(rule);
     const capacity = policies.get(rule) ?? retention(db, rule, requested.get(rule)!);
     policies.set(rule, capacity);
@@ -150,7 +186,12 @@ export async function planPreparation(db: DatabaseSync | undefined, input: Prepa
     await verify(target, files, bytes, published);
     const deadline = offlineDeadline(db, rule, key, version, client.credential);
     const evidence = !rule.requireAttestation || cachedEvidence(db, rule, version, files.archive.digest);
-    if (deadline && evidence) {
+    const missing = db.prepare("SELECT 1 FROM missing_archives WHERE source=? AND version=?").get(key, version);
+    if (deadline && evidence && !missing) {
+      if (input.until !== undefined && deadline <= input.until) {
+        pending.push(item);
+        return { status: "RECHECK", reason: "GITHUB_GRANT_TOO_SHORT", until: deadline };
+      }
       return { status: "READY", reason: "VERIFIED", until: Math.min(deadline, input.deadline ?? Infinity) };
     }
     pending.push(item);
@@ -158,17 +199,17 @@ export async function planPreparation(db: DatabaseSync | undefined, input: Prepa
   }
 
   for (const target of input.targets) {
-    const result = await inspect(target).catch(remoteProblem);
+    const result: Action = await inspect(target).catch(remoteProblem);
     const { rule, version, projects } = target;
     entries.push({ name: rule.name, version, projects: [...projects], status: result.status, reason: result.reason,
-      offlineUntil: "until" in result && result.until ? new Date(result.until).toISOString() : null,
+      offlineUntil: result.until ? new Date(result.until).toISOString() : null,
       offlineGraceHours: rule.offlineGraceHours });
   }
-  const exitCode = finalizePreparationChecks(input, entries);
+  const { exitCode, windowReason } = finalizePreparationChecks(input, entries);
   const planId = exitCode ? null : policyDigest(JSON.stringify([
     "prepare-v1", input.fingerprint, state, client?.credential, entries, identities
   ]));
-  return { input, checked, state, entries, pending, client, exitCode, planId };
+  return { input, checked, state, entries, pending, client, exitCode, windowReason, planId };
 }
 
 export type PreparationPlan = Awaited<ReturnType<typeof planPreparation>>;

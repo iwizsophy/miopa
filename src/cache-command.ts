@@ -16,6 +16,7 @@ export const cacheUsage = `miopa cache list [--server-dir <dir>] [--config <path
   List and verify are local. Prune and repair check GitHub and preview changes unless you specify --apply.
   Prepare checks GitHub online. Review --plan, then pass its ID to --apply to save only missing archives
   and recheck offline access. This does not prepare the npm cache, pnpm store or install scripts.
+  Use --until with the same future timestamp (including Z or a UTC offset) for both plan and apply.
   Prune protects listed projects, keepVersions and the newest N regular versions (default 1).
   Only unreferenced older bodies listed for on-demand download can be removed.`;
 

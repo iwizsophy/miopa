@@ -1,17 +1,19 @@
 import { lstat } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
 import { advice, type CheckOutcome } from "./check-advice";
+import type { LocalDelivery } from "./check-delivery";
 import type { CheckStats } from "./check-stats";
-import { GitHubAccessError, GitHubIntegrityError, GitHubRateLimitError, GitHubReleases, githubToken } from "./github-releases";
+import { GitHubAccessError, GitHubIntegrityError, GitHubRateLimitError, GitHubReleases, githubToken, type GitHubSession } from "./github-releases";
 import {
   eligibleRelease, MissingReleaseArchive, releaseCandidates, retainedVersions, selectAsset,
   startupTags, type ReleasePolicy, type ReleaseTag
 } from "./github-release-policy";
+import { consistentListing, type InstallCache } from "./install-cache";
 import { inspectArchive } from "./local-packages";
 import { compatibleLockIntegrity, matchesLockIntegrity, type LockIntegrity } from "./lock-integrity";
 import { offlineDeadline, savedProof } from "./release-access";
 import { AttestationError } from "./release-attestation";
-import { attestedRelease, cachedEvidence, matchesProof } from "./release-evidence";
+import { attestedRelease, cachedEvidence } from "./release-evidence";
 import { releaseCacheFile, sha256, sourceKey } from "./release-cache";
 import { compareMetadata, decodeMetadata, releaseFiles, type ReleaseFiles } from "./release-metadata";
 import type { StartCommandOptions } from "./types";
@@ -25,6 +27,10 @@ const remote: Result = { status: "REMOTE", reason: "GitHub archive listed, archi
 const notSelected: Result = { status: "MISSING", ...advice("GITHUB_NOT_SELECTED"), reason: "Version not selected for download on first startup" };
 function ambiguousStartup(version: string): Result {
   return { status: "BLOCK", ...advice("GITHUB_RELEASE_AMBIGUOUS"), reason: "Ambiguous GitHub startup version " + version };
+}
+function temporaryOutage(error: unknown) {
+  return error instanceof GitHubAccessError && error.kind === "offline" &&
+    !(error instanceof GitHubRateLimitError) && !error.unresolvedProbe;
 }
 function mismatch(reason: string): Result {
   return { status: "BLOCK", ...advice("GITHUB_INTEGRITY_MISMATCH"), reason };
@@ -52,11 +58,7 @@ export async function listedFiles(db: DatabaseSync | undefined, rule: ReleasePol
   const missing = db?.prepare("SELECT assetId FROM missing_archives WHERE source = ? AND version = ?").get(key, version);
   if (missing?.assetId === files.archive.id) await client.confirmArchive(rule.repository, files.archive);
   if (!rule.requireAttestation) return files;
-  const attested = await attestedRelease(client, rule, tag, files);
-  const prior = db && savedProof(db, key, version);
-  if (prior && (!matchesProof(prior, tag, files) || prior.commit !== attested.proof.commit)) {
-    throw new AttestationError("GITHUB_ATTESTATION_INVALID");
-  }
+  const attested = await attestedRelease(client, rule, tag, files, { previous: db && savedProof(db, key, version) });
   return { ...files, attested };
 }
 
@@ -87,9 +89,18 @@ export class GitHubCheck {
   private client?: Promise<GitHubReleases>;
   private readonly startupChecks = new Map<ReleasePolicy, Promise<Result | undefined>>();
 
-  constructor(private readonly options: StartCommandOptions, private readonly online: boolean,
+  constructor(private readonly options: StartCommandOptions, private readonly online: boolean | InstallCache,
     private readonly verifyArchives = false, private readonly freshGithub = false,
-    private readonly clients: Pick<CheckGitHubClients, "resolve" | "downloads" | "stats"> = new CheckGitHubClients()) {}
+    private readonly clients: Pick<CheckGitHubClients, "resolve" | "downloads" | "stats"> = new CheckGitHubClients(),
+    private readonly delivery?: LocalDelivery) {}
+
+  static forInstall(options: StartCommandOptions, session: GitHubSession, cached?: InstallCache) {
+    // Start a fresh listing, but honor the temporary server's API backoff
+    // and revalidate any shared ETags before using the response.
+    return new GitHubCheck(options, cached ?? true, false, false, {
+      resolve: async () => new GitHubReleases(await githubToken(), session)
+    });
+  }
 
   private async database() {
     if (this.db) return this.db;
@@ -105,7 +116,7 @@ export class GitHubCheck {
   }
 
   close(): void {
-    this.db?.close();
+    if (this.db && (typeof this.online === "boolean" || !this.online.owns(this.db))) this.db.close();
     this.db = undefined;
   }
 
@@ -127,38 +138,61 @@ export class GitHubCheck {
     return this.freshGithub ? { currentStatus: result.status, ...result } : result;
   }
 
+  private resident(key: string) {
+    return this.db?.prepare("SELECT version FROM archives WHERE source = ? AND bytes IS NOT NULL")
+      .all(key).map(row => String(row.version)) ?? [];
+  }
+
+  private archive(key: string, version: string) {
+    const row = this.db?.prepare("SELECT digest, bytes FROM archives WHERE source = ? AND version = ?").get(key, version);
+    const saved = row?.bytes instanceof Uint8Array ? Buffer.from(row.bytes.buffer, row.bytes.byteOffset, row.bytes.byteLength) : undefined;
+    return { digest: row?.digest, saved };
+  }
+
+  private async inspectCached(rule: ReleasePolicy, version: string, integrity?: LockIntegrity, hash?: string,
+    install?: InstallCache, observed?: ReleaseTag): Promise<Result> {
+    const db = this.db;
+    const key = sourceKey(rule);
+    if (!db || !retainedVersions(rule, this.resident(key)).has(version)) {
+      return { status: "MISSING", ...advice("GITHUB_CACHE_MISS"), reason: "No retained GitHub archive in cache" };
+    }
+    const client = await (this.client ??= this.clients.resolve());
+    if ((install || this.delivery) && db.prepare("SELECT 1 FROM missing_archives WHERE source=? AND version=?").get(key, version)) {
+      return { status: "MISSING", ...advice("GITHUB_ARCHIVE_MISSING"), reason: "GitHub archive needs a live availability check" };
+    }
+    const deadline = offlineDeadline(db, rule, key, version, client.credential);
+    if (!deadline) return { status: "ERROR", ...advice("GITHUB_RECHECK"), reason: "GitHub cache requires online verification" };
+    const { digest, saved } = this.archive(key, version);
+    if (!saved || typeof digest !== "string" || sha256(saved) !== digest) return mismatch("Cached archive differs from its recorded digest");
+    if (observed && !consistentListing(db, rule, key, observed, digest, saved.length)) {
+      return mismatch("GitHub release listing conflicts with the cached archive or proof");
+    }
+    const descriptor = rule.requireAttestation && cachedEvidence(db, rule, version, digest);
+    if (rule.requireAttestation && !descriptor) {
+      return { status: "BLOCK", ...advice("GITHUB_RECHECK"), reason: "No usable cached GitHub release attestation" };
+    }
+    this.delivery?.releases.set(rule.name + "@" + version, deadline);
+    const reason = install ? "GitHub temporarily unavailable. Using verified cache until " +
+      new Date(install.deadline(deadline)).toISOString() : "Cached archive verified locally";
+    return verifyBytes(rule, version, saved, integrity, hash, reason, descriptor || undefined);
+  }
+
   private async inspectVersion(rule: ReleasePolicy, version: string, integrity?: LockIntegrity, hash?: string): Promise<Result> {
     if (rule.suspended?.has(version)) return { status: "BLOCK", ...advice("VERSION_SUSPENDED"), reason: "Internal version suspended by shared policy" };
     if (!eligibleRelease(rule, version)) return { status: "BLOCK", ...advice("GITHUB_POLICY_BLOCK"), reason: "Version outside GitHub release policy" };
+    let observed: ReleaseTag | undefined;
     try {
       const db = await this.database().catch(() => { throw new InvalidCache(); });
       const key = sourceKey(rule);
-      const versions = db?.prepare("SELECT version FROM archives WHERE source = ? AND bytes IS NOT NULL")
-        .all(key).map(row => String(row.version)) ?? [];
-      const online = this.online || this.freshGithub;
-      if (!online && !retainedVersions(rule, versions).has(version)) {
-        return { status: "MISSING", ...advice("GITHUB_CACHE_MISS"), reason: "No retained GitHub archive in cache" };
-      }
+      if (!this.online && !this.freshGithub) return await this.inspectCached(rule, version, integrity, hash);
+      const versions = this.resident(key);
       const client = await (this.client ??= this.clients.resolve());
-      const cached = db?.prepare("SELECT digest, bytes FROM archives WHERE source = ? AND version = ?").get(key, version);
-      const saved = cached?.bytes instanceof Uint8Array ? Buffer.from(cached.bytes.buffer, cached.bytes.byteOffset, cached.bytes.byteLength) : undefined;
-      if (!online) {
-        if (!db || !offlineDeadline(db, rule, key, version, client.credential)) {
-          return { status: "ERROR", ...advice("GITHUB_RECHECK"), reason: "GitHub cache requires online verification" };
-        }
-        if (!saved || sha256(saved) !== cached?.digest) return mismatch("Cached archive differs from its recorded digest");
-        const descriptor = rule.requireAttestation && cachedEvidence(db, rule, version, String(cached.digest));
-        if (rule.requireAttestation && !descriptor) {
-          return { status: "BLOCK", ...advice("GITHUB_RECHECK"), reason: "No usable cached GitHub release attestation" };
-        }
-        return verifyBytes(rule, version, saved, integrity, hash, "Cached archive verified locally", descriptor || undefined);
-      }
-
       const tags = await client.tags(rule.repository);
       const candidates = releaseCandidates(rule, tags);
       const tag = candidates.get(version);
       if (tag === undefined) return { status: "MISSING", ...advice("GITHUB_RELEASE_MISSING"), reason: "No matching published GitHub release" };
       if (!tag) return { status: "BLOCK", ...advice("GITHUB_RELEASE_AMBIGUOUS"), reason: "Ambiguous GitHub release" };
+      observed = tag;
 
       // Startup withdraws missing tags, then keeps the selected batch and any
       // remaining resident versions within the cap. A clean start has no residents.
@@ -196,9 +230,12 @@ export class GitHubCheck {
       }
       if (!onWorkstation && !failure) return notSelected;
       const needsDownload = this.verifyArchives && !failure && (!this.freshGithub || onFirstStart);
+      // Load retained bytes only after the listing succeeds. An outage
+      // follows inspectCached and must not retain a second archive buffer.
+      const { digest, saved } = retained ? this.archive(key, version) : { digest: undefined, saved: undefined };
       let current = remote;
       if (retained && !needsDownload) {
-        if (!saved || sha256(saved) !== cached?.digest) return mismatch("Cached archive differs from its recorded digest");
+        if (!saved || sha256(saved) !== digest) return mismatch("Cached archive differs from its recorded digest");
         if (saved.length !== asset.size) return mismatch("Cached archive size differs from the GitHub listing");
         current = await verifyBytes(rule, version, saved, integrity, hash,
           "GitHub release and cached archive verified", descriptor);
@@ -235,6 +272,14 @@ export class GitHubCheck {
       if (downloads && id && result.status === "PASS") downloads.set(id, result);
       return result;
     } catch (error) {
+      if (typeof this.online !== "boolean" && temporaryOutage(error) && this.client) {
+        const client = await this.client;
+        if (client.interruptedListing(rule.repository)) {
+          return { status: "ERROR", ...advice("GITHUB_UNCONFIRMED"), reason: "GitHub listing interrupted during pagination" };
+        }
+        if (this.db) this.online.observe(this.db, client.credential);
+        return this.inspectCached(rule, version, integrity, hash, this.online, observed);
+      }
       return failureResult(error);
     }
   }
@@ -257,6 +302,9 @@ export class GitHubCheck {
       try {
         await listedFiles(this.db, rule, tag, client, false);
       } catch (error) {
+        // Startup selects a batch. A transport failure for another member
+        // still requires the locked version's own grant, proof and bytes.
+        if (typeof this.online !== "boolean" && temporaryOutage(error)) throw error;
         const failure = failureResult(error);
         return { ...failure, reason: "GitHub startup requires " + version + ": " + failure.reason };
       }

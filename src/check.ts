@@ -1,6 +1,7 @@
 import path from "node:path";
 import semver from "semver";
 import { advice, checkError } from "./check-advice";
+import { LocalDelivery } from "./check-delivery";
 import { compareVerification } from "./check-verification";
 import { PolicyPreviews, previewFailure, type PolicyPreview } from "./policy-preview";
 import { PolicySignatureError } from "./policy-signature";
@@ -11,10 +12,10 @@ import { readImpactText } from "./policy-impact";
 import { CheckStats } from "./check-stats";
 import { readProjects } from "./policy-projects";
 import { httpUrl, registryUrl } from "./client-routing";
-import { resolveInspectionBase, resolveInspectionOptions } from "./config";
+import { resolveInspectionBase } from "./config";
 import { readReviewFile } from "./diff-git";
-import { applyPolicy, parsePolicy, policyReadOptions, type PolicyDocument } from "./policy-document";
-import { previewReservations, workstationNames } from "./policy-store";
+import { applyPolicy, parsePolicy, policyReadOptions, type EffectiveOptions, type PolicyDocument } from "./policy-document";
+import { cachedWorkstation, previewReservations, workstationNames } from "./policy-store";
 import { inspectClient } from "./doctor-client";
 import { inspectionArgs, inspectionOptions, projectInput, readProjectLock } from "./inspection";
 import { parseInspectionLock, type LockedPackage } from "./inspection-lock";
@@ -27,7 +28,7 @@ import {
 import { openRegistryCheck } from "./registry-check";
 import { releasePath } from "./release-archive";
 
-export const checkUsage = "miopa check [--projects <path> | [--lockfile <path>] [--project <dir>] [--manager npm|pnpm]] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--registry <url>] [--policy-file <path> [--check-npm]] [--check-github] [--fresh-github] [--preview-verification] [--verify-archives] [--offline] [--stats] [--json]";
+export const checkUsage = "miopa check [--projects <path> | [--lockfile <path>] [--project <dir>] [--manager npm|pnpm]] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--registry <url>] [--policy-file <path> [--check-npm]] [--check-github] [--fresh-github] [--preview-verification] [--verify-archives] [--offline [--require-local]] [--stats] [--json]";
 
 type Context = {
   client: Awaited<ReturnType<typeof inspectClient>>;
@@ -138,8 +139,9 @@ function checkOptions(args: string[]) {
     ...inspectionOptions, projects: { type: "string" }, "gate-url": { type: "string" }, registry: { type: "string" },
     "policy-file": { type: "string" }, "check-npm": { type: "boolean" },
     "preview-verification": { type: "boolean" }, "check-github": { type: "boolean" }, "fresh-github": { type: "boolean" },
-    "verify-archives": { type: "boolean" }, offline: { type: "boolean" }, stats: { type: "boolean" }
+    "verify-archives": { type: "boolean" }, offline: { type: "boolean" }, "require-local": { type: "boolean" }, stats: { type: "boolean" }
   });
+  if (values["require-local"] && !values.offline) throw new Error();
   if (values["preview-verification"] && (values.offline || values["policy-file"] || values["fresh-github"] ||
       values.registry || values["gate-url"])) throw new Error();
   if (values.projects && (values.project || values.lockfile || values.manager)) throw new Error();
@@ -183,7 +185,8 @@ type Run = {
   candidate?: PolicyDocument;
 };
 
-async function checkProject({ cwd, values, clients, previews, candidate, stats, readLock }: Run, input: ReturnType<typeof projectInput>): Promise<CheckResult> {
+async function checkProject({ cwd, values, clients, previews, candidate, stats, readLock }: Run,
+  input: ReturnType<typeof projectInput>, delivery?: LocalDelivery): Promise<CheckResult> {
   let failure = checkError("LOCKFILE_INVALID", "Missing, invalid or unsupported lockfile. Check the project list.");
   try {
     if (expired(candidate)) return expiredPolicy;
@@ -228,10 +231,16 @@ async function checkProject({ cwd, values, clients, previews, candidate, stats, 
     // Apply exactly one shared revision. Retained names still apply. Do not
     // activate the candidate or change the accepted revision.
     if (candidate) failure = checkError("POLICY_CONFLICT", "Cannot simulate the policy. Check local sources, imports, archives and configuration conflicts.");
-    const base = candidate && await workstationNames(await resolveInspectionBase(cwd, values, client.root));
-    const options = candidate && base
-      ? applyPolicy(base, await previewReservations(base, candidate))
-      : await resolveInspectionOptions(cwd, values, client.root);
+    const base = await resolveInspectionBase(cwd, values, client.root);
+    let options: EffectiveOptions;
+    if (candidate) {
+      const local = await workstationNames(base);
+      options = applyPolicy(local, await previewReservations(local, candidate));
+    } else {
+      const stored = await cachedWorkstation(base);
+      options = stored.options;
+      if (delivery) delivery.policyDeadline = stored.snapshot?.deadline;
+    }
     const routing = await loadRegistryRouting(options);
     const gates = (values["gate-url"] ? [values["gate-url"]] : routing.selfRegistryUrls).map(registryUrl);
     if (!gates.length) throw new Error();
@@ -244,10 +253,12 @@ async function checkProject({ cwd, values, clients, previews, candidate, stats, 
     // Require a separate opt-in before sending any such name to npm.
     const offline = candidate && !values["check-npm"] && !values.offline ? "simulation" : !!values.offline;
     const policy = await openRegistryCheck(options, routing.npmConfig, offline, verifyArchives);
-    const github = new GitHubCheck(options, verifyArchives || !!values["check-github"], verifyArchives, !!values["fresh-github"], clients);
+    const github = new GitHubCheck(options, verifyArchives || !!values["check-github"], verifyArchives, !!values["fresh-github"], clients, delivery);
     failure = checkError("SOURCE_UNCONFIRMED", "Could not complete the package checks.");
     stats?.enter("verification");
-    return await checkLockedPackages(rows, { client, routing, gates, local, policy, github, verifyArchives }, options.policyRevision, candidate);
+    return await checkLockedPackages(rows, {
+      client, routing, gates, local, policy, github, verifyArchives
+    }, options.policyRevision, candidate);
   } catch (error) {
     if (error instanceof PolicySignatureError) return checkError(error.code, error.message);
     return failure;
@@ -258,7 +269,8 @@ async function checkProject({ cwd, values, clients, previews, candidate, stats, 
 // The caller supplies one resolved client, policy and GitHub listing session.
 export async function checkLockedPackages(rows: LockedPackage[], context: Context, revision?: number, candidate?: PolicyDocument) {
   const packages = await inspectRows(uniqueRows(rows), context, candidate);
-  return packages ? checkResult(packages, revision) : expiredPolicy;
+  if (!packages) return expiredPolicy;
+  return checkResult(packages, revision);
 }
 
 async function inspectRows(rows: LockedPackage[], context: Context, candidate?: PolicyDocument) {
@@ -274,13 +286,16 @@ async function inspectRows(rows: LockedPackage[], context: Context, candidate?: 
 export async function runCheck(args: string[], cwd: string) {
   const stats = args.includes("--stats") ? new CheckStats() : undefined;
   let failure = checkError("INVALID_OPTIONS", checkUsage);
+  let requireLocal: boolean | undefined;
+  const diagnostics = () => ({ requireLocal, stats: stats?.snapshot() });
   try {
     const values = checkOptions(args);
+    requireLocal = values["require-local"];
     const input = projectInput(cwd, values);
     for (const name of ["gate-url", "registry"] as const) {
       const value = values[name];
       if (value && !httpUrl(value)) {
-        return singleReport(checkError("INVALID_OPTIONS", "--" + name + " requires an HTTP(S) URL."), { stats: stats?.snapshot() }, !!values.json);
+        return singleReport(checkError("INVALID_OPTIONS", "--" + name + " requires an HTTP(S) URL."), diagnostics(), !!values.json);
       }
     }
     let candidate: PolicyDocument | undefined;
@@ -290,28 +305,42 @@ export async function runCheck(args: string[], cwd: string) {
       if (text === undefined) throw new Error();
       failure = checkError("POLICY_FILE_INVALID", "Invalid candidate shared policy. Run miopa policy validate --file <path>.");
       candidate = await parsePolicy(text);
-      if (expired(candidate)) return singleReport(expiredPolicy, { simulation: true, stats: stats?.snapshot() }, !!values.json);
+      if (expired(candidate)) return singleReport(expiredPolicy, { simulation: true, ...diagnostics() }, !!values.json);
     }
     const reuse = !!values["preview-verification"] || !!(values.projects && values["verify-archives"]);
     const context = { cwd, values, stats, readLock: listedLocks(stats), clients: new CheckGitHubClients(reuse, stats),
       previews: new PolicyPreviews(), candidate };
-    const mode = () => ({ simulation: candidate ? true : undefined, freshGithub: values["fresh-github"],
-      verificationPreview: values["preview-verification"], stats: stats?.snapshot() });
-    if (!values.projects) return singleReport(await checkProject(context, input), mode(), !!values.json);
+    const mode = () => ({ ...diagnostics(), simulation: candidate ? true : undefined, freshGithub: values["fresh-github"],
+      verificationPreview: values["preview-verification"] });
+    // Use one reporting time for the entire list. A grant that was valid
+    // for an early project may have expired while inspecting a later one.
+    async function inspect(project: ReturnType<typeof projectInput>) {
+      const delivery = values["require-local"] ? new LocalDelivery(candidate?.expiresAt) : undefined;
+      const result = await checkProject(context, project, delivery);
+      return (now: number) => delivery ? delivery.finish(result, now) : result;
+    }
+    if (!values.projects) {
+      const finish = await inspect(input);
+      return singleReport(finish(Date.now()), mode(), !!values.json);
+    }
 
     failure = checkError("PROJECT_LIST_INVALID", "Cannot inspect --projects. Supply a nonempty list of unique project names and relative lockfile paths.");
     const file = path.resolve(cwd, values.projects);
-    const projects: ProjectResult[] = [];
+    const pending: { name: string; finish: (now: number) => CheckResult }[] = [];
     // Keep each project's worker limit and release its database handles before
     // starting the next client. Preserve list order even when an input fails.
     for (const { name, lockfile } of await readProjects(file)) {
       const project = projectInput(path.dirname(file), { lockfile });
-      const result = await checkProject(context, project);
-      const status = result.exitCode === 2 ? "ERROR" : result.exitCode === 1 ? "FAIL" : "OK";
-      projects.push({ name, status, ...result });
+      pending.push({ name, finish: await inspect(project) });
     }
+    const now = Date.now();
+    const projects = pending.map(({ name, finish }): ProjectResult => {
+      const result = finish(now);
+      const status = result.exitCode === 2 ? "ERROR" : result.exitCode === 1 ? "FAIL" : "OK";
+      return { name, status, ...result };
+    });
     return projectsReport(projects, mode(), !!values.json);
   } catch {
-    return singleReport(failure, { stats: stats?.snapshot() }, args.includes("--json"));
+    return singleReport(failure, diagnostics(), args.includes("--json"));
   }
 }

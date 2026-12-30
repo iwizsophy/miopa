@@ -50,11 +50,32 @@ Exit 0 means a valid plan (possibly with pending work) or a successful offline r
 
 Preparation covers exact registry versions mapped to GitHub Releases, including transitive dependencies. Miopa skips workspace links, public or other registries and manually supplied versions (`skippedLocal`). It does not populate npm's cache or pnpm's store and cannot ensure that install scripts will work offline. A read-only plan does not revoke prior access. Use the regular online server checks or `miopa refresh` to update distribution status.
 
+### Prepare through a specific time
+
+Use `--until` on both commands to cover a planned work session. Replace the example with a future ISO 8601 timestamp including seconds and either `Z` or a UTC offset. Both commands must specify the same instant. Changing or omitting it requires a new plan.
+
+```sh
+miopa cache prepare --server-dir ../gate --projects ./miopa.projects.json --until 2030-01-15T17:00:00+09:00 --plan --json
+miopa cache prepare --server-dir ../gate --projects ./miopa.projects.json --until 2030-01-15T17:00:00+09:00 --apply <planId> --json
+miopa check --server-dir ../gate --projects ./miopa.projects.json --offline --require-local --json
+```
+
+An archive must remain available **past** the requested instant. A grant expiring at or before that instant needs a `RECHECK` (`GITHUB_GRANT_TOO_SHORT`). The plan shows its current `offlineUntil`. Applying the plan revalidates the release online and reuses verified bytes. It leaves sufficient grants alone. Without `--until`, preparation checks current availability.
+
+Read `until` and `earliestDeadline.at` in UTC. The earliest deadline identifies the limiting `packages` and affected `projects`. If `policy` is true, the shared policy sets the limit for all listed projects. Miopa shows the current deadline for a locally verified version even when the requested interval is too long. For a version without a usable grant, Miopa estimates a deadline from the check time and `offlineGraceHours`. If such a version sets the limit, `estimated` is true. Check the actual deadlines after applying. With no applicable deadline, `earliestDeadline` is `null`.
+
+- `RECHECK` with `GITHUB_RECHECK` also applies when Miopa previously recorded a missing archive. Confirm availability online and apply the plan to clear the record. A preview leaves it in place.
+- `OFFLINE_GRACE_TOO_SHORT` means the configured grace period cannot cover the interval. Prepare closer to the start of work or choose an earlier end.
+- `POLICY_DEADLINE` in `windowReason` means the saved policy expires too early. Check its expiry and run `miopa update-policy` online. Preparation cannot extend policy validity.
+- `UNTIL_ELAPSED` means the end time passed during the check. Review a new plan with a future end time.
+
+If the interval cannot be covered, Miopa stops before committing any of the batch. The final [local delivery check](./verification.md#check-what-miopa-can-serve-locally) also finds dependencies outside the scope of preparation.
+
 ### Use the prepared packages
 
 During a GitHub outage, run `miopa start` from the same server directory you used for preparation. If you specified a configuration file, use that file again. Once Miopa is running, open the project directory in another terminal and run `npm ci` or `pnpm install --frozen-lockfile`. Keep the client registry pointed at Miopa.
 
-`miopa run` checks GitHub Releases online before installation and cannot complete that check during an outage. Miopa cannot serve prepared versions after their deadlines or when GitHub denies access.
+For a single command, use [`miopa run --allow-cached-github`](./getting-started.md#install-during-a-github-outage). Miopa still tries GitHub first. Without this option, an incomplete GitHub check stops the install. An expired grant or denied access prevents offline use.
 
 ## Preview cleanup
 

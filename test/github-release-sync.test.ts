@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { promisify } from "node:util";
+import { format, promisify } from "node:util";
 import { create } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -52,7 +52,7 @@ describe("startup GitHub release sync", releaseCacheTestOptions, () => {
     calls = [];
     warnings = [];
     online = true;
-    vi.spyOn(console, "warn").mockImplementation((...args) => { warnings.push(args.join(" ")); });
+    vi.spyOn(console, "warn").mockImplementation((...args) => { warnings.push(format(...args)); });
     vi.stubGlobal("fetch", async (input: URL, init: RequestInit) => {
       const url = new URL(input);
       calls.push({ url, auth: new Headers(init.headers).get("authorization") });
@@ -457,6 +457,7 @@ describe("startup GitHub release sync", releaseCacheTestOptions, () => {
     expect((await app.inject({ method: "POST", url: "/-/npm/v1/security/advisories/bulk" })).statusCode).toBe(403);
     expect(calls).toHaveLength(count);
     expect(warnings.join(" ")).toContain("verified local versions");
+    expect(warnings.join(" ")).not.toContain("Releases..");
   });
 
   it.each([false, true])("matches startup rollback and recovery with a full cache (pinned=%s)", async pinned => {
