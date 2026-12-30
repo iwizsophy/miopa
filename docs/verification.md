@@ -48,6 +48,29 @@ Use `--json` for per-package results in `packages`, counts in `summary` and the 
 
 If npm's `replace-registry-host` is a full URL matching the locked archive's host and path prefix, Miopa reports `ERROR`. Check that setting for your installed npm version because rewrite behavior varies by version.
 
+## Check what Miopa can serve locally
+
+`--offline` prevents registry lookups. A version allowed by registry policy can still pass when its archive is only available upstream. Add `--require-local` to check whether Miopa can supply every locked archive assuming an empty npm cache or pnpm store. Use both flags together.
+
+```sh
+miopa check --offline --require-local --server-dir ../gate
+miopa check --offline --require-local --projects ./miopa.projects.json --server-dir ../gate --json
+```
+
+The JSON report sets `requireLocal` to `true`. Check `packages[].delivery` in each project.
+
+| Delivery | Meaning |
+| --- | --- |
+| `LOCAL` | Miopa verified a local archive or a retained GitHub archive with valid offline access. |
+| `NEEDS_REGISTRY` | An allowed registry version still needs its upstream, even with an integrity pin. The result is `MISSING` with `REGISTRY_REQUIRED`. |
+| `MISSING` | The required manual or GitHub archive is missing. [Prepare GitHub releases](./cache.md#prepare-for-offline-use) while online. |
+| `BLOCKED`, `BYPASS`, `UNKNOWN` | The check blocked the package, found a route outside Miopa or could not complete. Review its original reason. |
+| `SKIP` | A workspace link or bundled dependency needs no separate archive. |
+
+For `NEEDS_REGISTRY`, `source` distinguishes `registry` and `assigned`. The original `PASS` or `WARN` is in `currentStatus`, with `currentReason` and any `currentReasonCode`. Warnings and suggestions remain visible. In a batch, see `issues[].projects` for the affected projects.
+
+Miopa checks deadlines for the whole list at reporting time. If a GitHub grant has expired, the affected version is `UNKNOWN` with `GITHUB_RECHECK`. An expired shared policy prevents a result for the affected project. An incomplete check takes precedence (exit 2). This check does not inspect client caches, execute install scripts or predict a complete offline build.
+
 ## Preview verification requirements
 
 After registering [trusted policy keys](./shared-policy.md#sign-and-verify-a-shared-policy), compare the current settings with mandatory signatures for any shared policy and mandatory attestations for every configured GitHub package.

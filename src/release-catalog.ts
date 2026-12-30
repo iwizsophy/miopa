@@ -117,7 +117,7 @@ export class ReleaseCatalog {
     }
     if (this.rule.requireAttestation) {
       this.checkHistory(version, files);
-      return attestedRelease(client, this.rule, tag, files, this.cache, mode === "refresh");
+      return attestedRelease(client, this.rule, tag, files, { cache: this.cache, refresh: mode === "refresh" });
     }
     if (mode !== "refresh") this.checkHistory(version, files);
     const cached = saved && this.reuse(version, files, saved);

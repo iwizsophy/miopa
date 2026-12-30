@@ -24,7 +24,7 @@ miopa init [--policy <owner/repo>] [--project <dir>] [--server-dir <dir>] [--man
 miopa doctor [package] [--project <dir>] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--manager npm|pnpm] [--registry <url>] [--check-github [--preview-verification [--json]] | --plan [--json] | --setup [--check-npm] [--require-running] [--json]]
 miopa doctor --upgrade --from <version> [--server-dir <dir>] [--config <path>] [--policy-file <path>] [--projects <path> | --project <dir> | --lockfile <path>] [--json]
 miopa start [--config <path>] [--mode <record|enforce|through>] [--host <host>] [--port <port>] [--local-dir <folder>] [--allowlist <path>] [--log-file <path>] [--upstream-registry <url>] [--expose-request-id-header]
-miopa run [--project <dir>] [--server-dir <dir>] [--config <path>] -- (npm ci | pnpm install --frozen-lockfile) [--ignore-scripts]
+miopa run [--project <dir>] [--server-dir <dir>] [--config <path>] [--allow-cached-github] -- (npm ci | pnpm install --frozen-lockfile) [--ignore-scripts]
 miopa status [--server-dir <dir>] [--config <path>] [--port <port>] [--json]
 ```
 
@@ -35,7 +35,7 @@ miopa status [--server-dir <dir>] [--config <path>] [--port <port>] [--json]
 `generate-allowlist` で更新案を確認するときは `--plan`、確認した内容を保存するときは `--apply <planId>` を指定してください。`<planId>` は更新案に表示された計画 ID に置き換えます。`--projects`、`--server-dir`、`--config`、`--policy-file`、`--json` のいずれかを使う場合は、`--plan` か `--apply` が必要です。`--lockfile` や `--logs` だけを指定すると、その場で許可リストを更新します。
 
 ```text
-miopa check [--projects <path> | [--lockfile <path>] [--project <dir>] [--manager npm|pnpm]] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--registry <url>] [--policy-file <path> [--check-npm]] [--check-github] [--fresh-github] [--preview-verification] [--verify-archives] [--offline] [--stats] [--json]
+miopa check [--projects <path> | [--lockfile <path>] [--project <dir>] [--manager npm|pnpm]] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--registry <url>] [--policy-file <path> [--check-npm]] [--check-github] [--fresh-github] [--preview-verification] [--verify-archives] [--offline [--require-local]] [--stats] [--json]
 miopa diff [--base <ref>] [--project <dir>] [--lockfile <path>] [--manager npm|pnpm] [--server-dir <dir>] [--config <path>] [--json]
 miopa generate-allowlist [[--logs <path>] [--lockfile <path>] | --projects <path>] [--out <path>] [--plan | --apply <planId>] [--server-dir <dir>] [--config <path>] [--policy-file <path>] [--json]
 ```
@@ -83,7 +83,7 @@ miopa scan [--history] [--logs <path>] [--lockfile <path>] [--server-dir <dir>] 
 ```text
 miopa cache list [--server-dir <dir>] [--config <path>] [--json]
 miopa cache verify [--server-dir <dir>] [--config <path>] [--json]
-miopa cache prepare --projects <file> (--plan | --apply <planId>) [--server-dir <dir>] [--config <path>] [--json]
+miopa cache prepare --projects <file> (--plan | --apply <planId>) [--until <timestamp>] [--server-dir <dir>] [--config <path>] [--json]
 miopa cache prune --projects <file> [--keep-latest <count>] [--apply] [--server-dir <dir>] [--config <path>] [--json]
 miopa cache repair [--apply] [--server-dir <dir>] [--config <path>] [--json]
 ```

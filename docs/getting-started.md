@@ -175,3 +175,20 @@ Miopa disables Corepack downloads and automatic pinning for the child. For pnpm 
 Miopa starts its own listener using normal startup policy, archive sync and logging settings. As with `start`, a configured audit log is overwritten on startup in `enforce` and `record`. Use a separate log or save the previous copy first. It checks the selected workspace locks against the active rules and checks GitHub listings for GitHub dependencies. A `REMOTE` result confirms a listing. It does not verify the archive bytes. A warning or a listed archive can proceed. Exit 1 stops an install for a block, missing version or bypass. Exit 2 indicates incomplete checks, changed inputs, startup or execution errors. On success, Miopa runs the client, closes the listener and returns the client's exit code. Miopa also stops the child and closes the listener when it handles `SIGINT` (130) or `SIGTERM` (143).
 
 This preflight runs even with a warm npm cache or pnpm store. It does not inspect the contents of those caches. Running a client directly skips this preflight. Miopa removes its environment settings, GitHub token variables, `NPM_TOKEN`, `NODE_AUTH_TOKEN` and upstream auth variables referenced by its npm configuration from the client's environment. Package scripts still run as your user and may read your files. Use trusted projects and protect credentials separately.
+
+### Install during a GitHub outage
+
+[Prepare the GitHub archives](./cache.md#prepare-for-offline-use) online. To permit their use during a temporary outage, add `--allow-cached-github` **before** the separator. Omit it to require a live GitHub check.
+
+```sh
+miopa run --server-dir ../gate --allow-cached-github -- npm ci --ignore-scripts
+miopa run --server-dir ../gate --allow-cached-github -- pnpm install --frozen-lockfile --ignore-scripts
+```
+
+Miopa tries GitHub first for each release. If a connection fails temporarily or GitHub returns a server error, Miopa can use a retained archive verified for the same credentials. It verifies the package, version, archive and lockfile hashes and any required release evidence. The report shows the package, version and effective deadline in UTC. Cached use never renews access. If the cache changes, credentials change or a deadline passes during preflight, retry after reviewing the cause.
+
+Miopa stops on access denial, uncertain permissions, API rate limits, certificate errors, withdrawn or suspended versions, and integrity or proof failures. If a paginated release or asset listing stops partway through, Miopa cannot rely on the cache for that repository during this run (`GITHUB_UNCONFIRMED`). Retry once GitHub can return the full list.
+
+A new withdrawal cannot be detected while disconnected. Reconnect and run Miopa online to confirm the current distribution status.
+
+Keep npm or pnpm connected to the local listener. Other registry requests still need their upstream. [Check which archives Miopa can serve locally](./verification.md#check-what-miopa-can-serve-locally) before disconnecting.

@@ -2,6 +2,12 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- [Check local delivery](./docs/verification.md#check-what-miopa-can-serve-locally) with `miopa check --offline --require-local`. See which locked versions still require a registry when client caches are empty.
+- [Prepare for a work session](./docs/cache.md#prepare-through-a-specific-time) with `miopa cache prepare --until <timestamp>`. Review and apply the same end time to recheck short grants without downloading verified archives again.
+- [Install during a temporary GitHub outage](./docs/getting-started.md#install-during-a-github-outage) with `miopa run --allow-cached-github -- npm ci` or `miopa run --allow-cached-github -- pnpm install --frozen-lockfile`. Miopa checks GitHub first and only accepts verified, unexpired cached releases.
+
 ## 0.17.0
 
 - [Check client compatibility](./docs/shared-policy.md#check-client-compatibility-before-rollout) before distributing settings, shared policies or pnpm lockfiles. Run `miopa --version` to identify the installed CLI. Use `miopa doctor --upgrade --from <version>` to check a workstation or `miopa policy validate --min-client <version>` to check a policy. Miopa reports unverified inputs separately from known incompatibilities.
@@ -156,6 +162,12 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- `miopa check --offline --require-local` で[手元から配信できるか](./docs/verification.ja.md#手元のファイルだけで配信できるか調べる)を検査できます。クライアントのキャッシュが空の場合にレジストリへの接続が必要なパッケージとバージョンが分かります。
+- `miopa cache prepare --until <timestamp>` で[作業の終了日時](./docs/cache.ja.md#作業の終了日時を指定する)を指定できます。計画と適用で同じ日時を指定すると、検証済みの本体を再取得せずに期限が足りないバージョンの利用権限を再確認します。
+- `miopa run --allow-cached-github -- npm ci` または `miopa run --allow-cached-github -- pnpm install --frozen-lockfile` で、[GitHub の通信障害時にもインストール](./docs/getting-started.ja.md#github-の通信障害時にインストールする)できます。Miopa はまず GitHub に接続を試み、一時的な通信障害時に限り期限内の検証済みキャッシュを利用します。
 
 ### 0.17.0
 

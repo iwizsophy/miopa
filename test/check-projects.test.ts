@@ -143,6 +143,25 @@ describe("check --projects", () => {
     expect(output.split(result.issues[0].suggestions[0])).toHaveLength(2);
   });
 
+  it("finds shared registry needs without fetching or changing the ordinary offline check", async () => {
+    await config({});
+    const normal = await report(0, ...server, "--offline");
+    expect(normal.summary.packages.PASS).toBe(2);
+    expect(normal).not.toHaveProperty("requireLocal");
+    expect(normal.projects[0].packages[0]).not.toHaveProperty("delivery");
+    const args = [...server, "--offline", "--require-local"];
+    const strict = await report(1, ...args, "--stats");
+    expect(strict.summary).toMatchObject({ failed: 2, packages: { MISSING: 2 } });
+    expect(strict.issues).toMatchObject([{ name: "lib", version, source: "registry", reasonCode: "REGISTRY_REQUIRED",
+      projects: ["Web", "Tools"] }]);
+    const text = (await runCheck([...flags, ...args], root)).lines.join("\n");
+    expect(text).toMatch(/lib@1.0.0 .*NEEDS_REGISTRY.*current: PASS/);
+    expect(text).toMatch(/REGISTRY_REQUIRED.*Web, Tools/);
+    await list({ Web: "web/package-lock.json", Missing: "no/lock.json" });
+    expect((await report(2, ...args)).summary).toMatchObject({ failed: 1, errors: 1 });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("groups warnings across successful projects while keeping exit code zero", async () => {
     await config({});
     const integrity = "sha512-" + Buffer.alloc(64).toString("base64");
@@ -248,6 +267,25 @@ describe("check --projects", () => {
     expect(result.projects[1]).toMatchObject({ status: "OK", policyRevision: 8, summary: { REMOTE: 1 } });
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(await readdir(root)).not.toContain("policy");
+  });
+
+  it("does not keep the first local verdict after a candidate expires in the second project", async () => {
+    const now = Date.parse("2031-01-01T00:00:00Z");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    await config({});
+    await json("proposed.json", {
+      schemaVersion: 1, revision: 7, expiresAt: "2031-01-01T00:00:01Z", githubReleases: { lib: rule }
+    });
+    const inspect = vi.mocked(client.inspectClient);
+    const read = inspect.getMockImplementation()!;
+    inspect.mockImplementationOnce(read).mockImplementationOnce(async (...args) => {
+      clock.mockReturnValue(now + 1000);
+      return read(...args);
+    });
+    const result = await report(2, ...server, "--policy-file", "proposed.json", "--offline", "--require-local");
+    expect(result).toMatchObject({ simulation: true, requireLocal: true, summary: { errors: 2 },
+      projects: [{ name: "Web", reasonCode: "POLICY_EXPIRED" }, { name: "Tools", reasonCode: "POLICY_EXPIRED" }] });
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it.each(["client", "listing"])("stops using an expired candidate after the first %s lookup", async phase => {
