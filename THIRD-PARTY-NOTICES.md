@@ -19,11 +19,11 @@ for development, testing or CI, such as TypeScript, Vitest and Verdaccio.
 | Package and upstream project | Locked version | SPDX license | Use in Miopa |
 | --- | --- | --- | --- |
 | [ajv](https://github.com/ajv-validator/ajv) | 8.18.0 | MIT | Validate allowlists against the JSON Schema |
-| [fastify](https://github.com/fastify/fastify) | 5.8.4 | MIT | Serve registry requests |
+| [fastify](https://github.com/fastify/fastify) | 5.12.10 | MIT | Serve registry requests |
 | [npm-package-arg](https://github.com/npm/npm-package-arg) | 13.0.2 | ISC | Parse npm package names and specifiers |
 | [picomatch](https://github.com/micromatch/picomatch) | 4.0.7 | MIT | Match release asset names against glob patterns |
-| [semver](https://github.com/npm/node-semver) | 7.7.4 | ISC | Compare package versions and evaluate ranges |
-| [tar](https://github.com/isaacs/node-tar) | 7.5.23 | BlueOak-1.0.0 | Inspect npm archives |
+| [semver](https://github.com/npm/node-semver) | 7.8.6 | ISC | Compare package versions and evaluate ranges |
+| [tar](https://github.com/isaacs/node-tar) | 8.2.3 | BlueOak-1.0.0 | Inspect npm archives |
 | [yaml](https://github.com/eemeli/yaml) | 2.8.3 | ISC | Read pnpm lockfiles and workspace settings |
 | [yauzl](https://github.com/thejoshwolfe/yauzl) | 3.4.0 | MIT | Read malware records from OSV ZIP archives |
 

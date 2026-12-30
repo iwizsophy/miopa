@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import semver from "semver";
@@ -40,27 +39,23 @@ async function readManifest(bytes: Buffer, inspection: Inspection): Promise<Mani
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
     throw new Error("Expected a gzip-compressed npm archive.");
   }
-  const chunks: Buffer[] = [];
+  let manifestBytes: Uint8Array | undefined;
   let manifestCount = 0;
-  let regularManifest = false;
-  const parser = list({
+  await list({
+    input: bytes,
     strict: true,
     filter: (name) => name.replace(/^(?:\.\/)+/, "") === "package/package.json",
-    onReadEntry(entry) {
+    async onEntry(entry) {
       manifestCount++;
       if (manifestCount === 1 && (entry.type === "File" || entry.type === "OldFile")) {
-        regularManifest = true;
-        entry.on("data", (chunk: Buffer) => chunks.push(chunk));
+        manifestBytes = await entry.bytes();
       }
     }
   });
-  const ended = once(parser, "end");
-  parser.end(bytes);
-  await ended;
-  if (manifestCount !== 1 || !regularManifest) {
+  if (manifestCount !== 1 || !manifestBytes) {
     throw new Error("Expected exactly one regular package/package.json.");
   }
-  const json = new TextDecoder("utf-8", { fatal: inspection !== "local" }).decode(Buffer.concat(chunks));
+  const json = new TextDecoder("utf-8", { fatal: inspection !== "local" }).decode(manifestBytes);
   const manifest = (inspection === "local" ? JSON.parse(json) : parsePolicyJson(json)) as Manifest;
   const name = manifest?.name;
   if (!isInstallablePackageName(name)) {
