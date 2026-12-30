@@ -15,6 +15,7 @@ import { releaseCacheFile, sha256 } from "../src/release-cache";
 import { createServer } from "../src/server";
 import { runStatus } from "../src/status";
 import { runUpdatePolicy } from "../src/update-policy";
+import { releaseCacheTestOptions } from "./release-cache-options";
 
 const name = "@team/widget";
 const metadata = "/@team%2fwidget";
@@ -550,13 +551,13 @@ describe("GitHub Releases from a shared policy", () => {
     expect((await app.inject(standard("2.0.0"))).statusCode).toBe(404);
   });
 
-  it("never falls back for a missing shared package, including direct tarball requests", async () => {
+  it("never falls back for a missing shared package, including direct tarball requests", releaseCacheTestOptions, async () => {
     const app = await start();
     expect((await app.inject(metadata)).statusCode).toBe(404);
     expect((await app.inject(standard("1.0.0"))).statusCode).toBe(404);
   });
 
-  it("activates, replaces and removes a release source without serving obsolete URLs", async () => {
+  it("activates, replaces and removes a release source without serving obsolete URLs", releaseCacheTestOptions, async () => {
     const first = await publish("1.0.0");
     const other = await publish("1.0.0", "team/other");
     document = { schemaVersion: 1, revision: 1, ...reservation };
