@@ -93,11 +93,24 @@ Use a trusted [project list](./shared-policy.md#review-several-projects-together
 
 ```sh
 miopa check --projects ./miopa.projects.json --server-dir ../gate --fresh-github --json
+miopa check --projects ./miopa.projects.json --server-dir ../gate --fresh-github --verify-archives --stats --json
 ```
 
 Each lockfile path is relative to the list. Miopa reads npm or pnpm settings from each lockfile's directory. By default each project uses its own Miopa configuration. Use `--server-dir` for a common gate. Do not combine `--projects` with `--project`, `--lockfile` or `--manager`.
 
 Miopa validates the project list and the HTTP(S) URLs supplied with `--gate-url` and `--registry` before starting any client. The report keeps list order and continues after a project fails. In JSON, `projects` contains each project's `OK`, `FAIL` or `ERROR` result. `summary` counts projects and `summary.packages` counts package rows across projects. `issues` groups matching warnings and failures by package, version, source and cause, with the affected project names and suggested actions. A lockfile or client error appears on its project. Exit code 2 takes precedence across the whole list. See [diagnostic codes](./troubleshooting.md#check-results) for troubleshooting.
+
+### Measure a check
+
+Use `--stats` for one project or a list. Miopa appends counters to the text report or adds `stats` to JSON. Without the flag it omits the statistics. The flag does not enable downloads.
+
+- `github.requests` counts HTTP attempts by the release client, including redirects and probes. `releasePages`, `assetPages`, `archives` and `metadata` count attempts by operation. `archiveBytes` and `metadataBytes` count payload bytes read, including partial transfers. These totals exclude listing bytes, GitHub CLI traffic and other registries.
+- `reusedVerifications` counts successful archive checks used again during this run. `reusedLockfiles` counts repeated uses of the last successful parse when the file text and extension match. Miopa still opens and checks each path separately. For pnpm, Miopa checks each YAML mapping before converting the documents to objects. Keys must resolve to scalars. Miopa rejects keys that would overwrite the same property, such as `1` and `"1"` in the same mapping.
+- `timingsMs` reports elapsed milliseconds for `setup`, `lockfiles`, `clients`, `policy`, `verification` and `total`. Overlapping work counts once. Process startup and printing the report are outside the measurement.
+
+With `--projects <file> --verify-archives`, Miopa can reuse a successful check of an archive downloaded during this run when the project has no retained copy. Credentials, source, version, release, archive and metadata identities, and lockfile constraints must match. Each project retains its own checks for routing, policy, suspensions, required attestations and existing local data. Failures are not reused. If a release attestation is temporarily unavailable, the next project can retry it, subject to GitHub's rate limits. For example, five projects can share one download, but a conflicting hash still blocks the affected project.
+
+`check` does not populate the cache or extend offline access. To save the required archives, [prepare for offline use](./cache.md#prepare-for-offline-use).
 
 ## Simulate a shared policy before rollout
 

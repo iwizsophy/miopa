@@ -74,15 +74,19 @@ function evaluator(doc?: PolicyDocument) {
   return { decision, route };
 }
 
-export async function readImpactLock(lockfile: string, edges?: LockEdge[]): Promise<LockedPackage[]> {
+export async function readImpactText(lockfile: string) {
   try {
     if (![".json", ".yaml", ".yml"].includes(extname(lockfile).toLowerCase())) throw new Error();
     const content = await readReviewFile(lockfile);
     if (content === undefined) throw new Error();
-    return parseInspectionLock(lockfile, content, "inspection", edges);
+    return content;
   } catch {
     throw new Error(invalidLockfile);
   }
+}
+
+export async function readImpactLock(lockfile: string, edges?: LockEdge[]): Promise<LockedPackage[]> {
+  return parseInspectionLock(lockfile, await readImpactText(lockfile), "inspection", edges);
 }
 
 export function impactComparison(previous: PolicyDocument | undefined, next: PolicyDocument) {

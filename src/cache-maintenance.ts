@@ -14,7 +14,7 @@ import type { ReleaseFiles } from "./release-metadata";
 export type Availability = "NOT_CHECKED" | "MISSING" | "CONFLICT" | "UNKNOWN" | "NOT_SELECTED" | "STARTUP" | "ON_DEMAND";
 type Listing = { availability: Availability; files?: ReleaseFiles; client?: GitHubReleases };
 
-async function confirmPolicy(options: EffectiveOptions) {
+export async function confirmPolicy(options: EffectiveOptions) {
   if (!options.sharedPolicy) return;
   const body = await fetchPolicy(policySource(options.sharedPolicy));
   const saved = await readSnapshot(options);

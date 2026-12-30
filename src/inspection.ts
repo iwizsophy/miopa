@@ -52,6 +52,14 @@ export async function findLock(dir: string, manager: Manager, read: typeof readO
   }
 }
 
+export async function projectLock({ project, file, manager }: ReturnType<typeof projectInput>, read: typeof readOptional) {
+  if (manager) return findLock(project, manager, read, file);
+  const npm = await findLock(project, "npm", read);
+  const pnpm = await findLock(project, "pnpm", read);
+  if (npm && pnpm) throw new Error();
+  return npm ?? pnpm;
+}
+
 export async function readProjectLock(dir: string, manager: Manager, file?: string) {
   const lock = await findLock(dir, manager, readOptional, file);
   if (!lock) throw new Error("Missing lockfile.");

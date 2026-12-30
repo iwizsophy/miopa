@@ -1,6 +1,7 @@
 import { lstat } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
 import { advice, type CheckOutcome } from "./check-advice";
+import type { CheckStats } from "./check-stats";
 import { GitHubAccessError, GitHubIntegrityError, GitHubRateLimitError, GitHubReleases, githubToken } from "./github-releases";
 import {
   eligibleRelease, MissingReleaseArchive, releaseCandidates, retainedVersions, selectAsset,
@@ -8,7 +9,7 @@ import {
 } from "./github-release-policy";
 import { inspectArchive } from "./local-packages";
 import { compatibleLockIntegrity, matchesLockIntegrity, type LockIntegrity } from "./lock-integrity";
-import { savedProof } from "./release-access";
+import { offlineDeadline, savedProof } from "./release-access";
 import { AttestationError } from "./release-attestation";
 import { attestedRelease, cachedEvidence, matchesProof } from "./release-evidence";
 import { releaseCacheFile, sha256, sourceKey } from "./release-cache";
@@ -65,13 +66,13 @@ export class CheckGitHubClients {
   private readonly clients = new Map<string, GitHubReleases>();
   readonly downloads?: Map<string, Result>;
 
-  constructor(preview = false) {
+  constructor(reuseVerified = false, readonly stats?: CheckStats) {
     // Reuse only completed byte comparisons, never the archive buffers.
-    if (preview) this.downloads = new Map();
+    if (reuseVerified) this.downloads = new Map();
   }
 
   async resolve() {
-    const client = new GitHubReleases(await githubToken());
+    const client = new GitHubReleases(await githubToken(), undefined, undefined, this.stats?.github);
     const existing = this.clients.get(client.credential);
     if (existing) return existing;
     this.clients.set(client.credential, client);
@@ -88,7 +89,7 @@ export class GitHubCheck {
 
   constructor(private readonly options: StartCommandOptions, private readonly online: boolean,
     private readonly verifyArchives = false, private readonly freshGithub = false,
-    private readonly clients: Pick<CheckGitHubClients, "resolve" | "downloads"> = new CheckGitHubClients()) {}
+    private readonly clients: Pick<CheckGitHubClients, "resolve" | "downloads" | "stats"> = new CheckGitHubClients()) {}
 
   private async database() {
     if (this.db) return this.db;
@@ -142,16 +143,11 @@ export class GitHubCheck {
       const cached = db?.prepare("SELECT digest, bytes FROM archives WHERE source = ? AND version = ?").get(key, version);
       const saved = cached?.bytes instanceof Uint8Array ? Buffer.from(cached.bytes.buffer, cached.bytes.byteOffset, cached.bytes.byteLength) : undefined;
       if (!online) {
-        const check = db?.prepare(`SELECT checked, expires, suspended, credential FROM release_checks
-          WHERE source = ? AND version = ?`).get(key, version);
-        const now = Date.now();
-        if (!check || check.suspended !== 0 || check.credential !== client.credential ||
-            !(now >= Number(check.checked) && now < Number(check.expires) &&
-              now - Number(check.checked) < rule.offlineGraceHours * 3_600_000)) {
+        if (!db || !offlineDeadline(db, rule, key, version, client.credential)) {
           return { status: "ERROR", ...advice("GITHUB_RECHECK"), reason: "GitHub cache requires online verification" };
         }
         if (!saved || sha256(saved) !== cached?.digest) return mismatch("Cached archive differs from its recorded digest");
-        const descriptor = rule.requireAttestation && cachedEvidence(db!, rule, version, String(cached.digest));
+        const descriptor = rule.requireAttestation && cachedEvidence(db, rule, version, String(cached.digest));
         if (rule.requireAttestation && !descriptor) {
           return { status: "BLOCK", ...advice("GITHUB_RECHECK"), reason: "No usable cached GitHub release attestation" };
         }
@@ -216,11 +212,14 @@ export class GitHubCheck {
       // first. Only reuse an identical unretained download across the two
       // views or projects with the same credential and lock constraints.
       const downloads = !retained && this.clients.downloads;
-      const id = downloads && JSON.stringify([client.credential, key, version, tag.id, asset.id, asset.name, asset.size,
-        asset.digest, files.metadata?.id, files.metadata?.digest, files.metadata?.size, integrity, hash]);
+      const id = downloads && JSON.stringify([client.credential, key, version, tag.id, tag.tagName, asset.id, asset.name, asset.size,
+        asset.digest, files.metadata?.id, files.metadata?.name, files.metadata?.digest, files.metadata?.size, integrity, hash]);
       if (downloads && id) {
         const verified = downloads.get(id);
-        if (verified) return verified;
+        if (verified) {
+          if (this.clients.stats) this.clients.stats.reusedVerifications++;
+          return verified;
+        }
       }
       // Never let a valid download mask corrupt bytes retained by this workstation.
       const downloaded = await client.download(rule.repository, asset);
@@ -265,7 +264,7 @@ export class GitHubCheck {
   }
 }
 
-function failureResult(error: unknown): Result {
+export function failureResult(error: unknown): Result {
   if (error instanceof AttestationError) {
     return { status: error.incomplete ? "ERROR" : "BLOCK", ...advice(error.code), reason: error.message };
   }

@@ -8,6 +8,7 @@ Keep one reviewed policy in GitHub and let each [configured Miopa instance](./co
 - [Sign and verify a shared policy](#sign-and-verify-a-shared-policy)
 - [Share GitHub Releases mappings](#share-github-releases-mappings)
 - [Generate a GitHub Releases mapping](#generate-a-github-releases-mapping)
+- [Check client compatibility before rollout](#check-client-compatibility-before-rollout)
 - [Review policy changes before merging](#review-policy-changes-before-merging)
 - [Suspend one internal version](#suspend-one-internal-version)
 - [Confirm the running policy](#confirm-the-running-policy)
@@ -166,6 +167,30 @@ One archive must match. Without `--asset-pattern`, a filename such as `core-2.1.
 When another mapping uses the same repository, Miopa checks asset listings for the stable versions covered by both rules, including versions retained by `keepVersions`. Duplicate tags, multiple matches for one pattern or multiple mappings selecting the same archive stop generation. Older archives and metadata files are never downloaded during this check.
 
 Omit `--file` to read `miopa.policy.json` or start revision 1 if it is missing. A file explicitly selected with `--file` must exist. An existing policy must be valid and remain unexpired through generation. The proposal increments its revision. Exit code 0 emits the complete candidate on standard output. Exit code 2 reports a failure on standard error and leaves standard output empty. Redirect to a different file. The command never edits or publishes the source policy. `--keep-latest 5` only prints a workstation hint on standard error. Merge the field into `sharedPolicy` on each workstation if the same retention count should apply to all shared mappings. Before replacing the working copy, review the proposed source. Run `miopa policy diff` with the candidate in your working tree.
+
+## Check client compatibility before rollout
+
+Run the following commands with the new CLI. Specify the oldest Miopa version in use on developer machines and CI runners. For example, Miopa 0.15.0 rejects `requireAttestation` even when it is `false`.
+
+```sh
+miopa --version
+miopa policy validate --file ./miopa.policy.json --min-client 0.15.0 --json
+miopa doctor --upgrade --from 0.15.0 --server-dir ../gate --policy-file ./miopa.policy.json --projects ./miopa.projects.json --json
+```
+
+- `--min-client` checks the candidate policy alone. Without that option, `policy validate` keeps its usual validation and output.
+- `doctor --upgrade` checks one workstation configuration and its policy. It uses the current directory unless you specify `--server-dir` or `--config`. If the server directory does not exist, the result is `UNCONFIRMED`. An existing directory without a configuration file uses the defaults unless you name a file explicitly. If a shared policy is configured, it reads the valid local snapshot with its current trust requirements. `--policy-file` substitutes a local candidate for that snapshot. Miopa checks the candidate's format, expiration and source conflicts, including package names reserved by the workstation or shared policy in the past. The check leaves those reservations unchanged. Verify the candidate's signature separately with `policy verify`.
+- Add one of `--project <dir>`, `--lockfile <path>` or [`--projects <path>`](#review-several-projects-together) to include lockfiles. Paths in the list are relative to the list file. The check runs offline without invoking older Miopa versions, npm or pnpm. It does not change files, test downloads or prove that an install will succeed.
+
+| Detected feature | Requires Miopa |
+| --- | --- |
+| `sharedPolicy.trustedKeys`, `sharedPolicy.requireSignature` or `sharedPolicy.requireAttestation` on a workstation | 0.16.0 |
+| `githubReleases.<name>.requireAttestation` in local settings or a policy, including `false` | 0.16.0 |
+| Separate pnpm boot and project documents, `settings.integrityTarget: tar` or a package's `resolution.revision` (including zero) | 0.16.0 |
+
+Use exact versions such as `0.15.0` or `0.16.0`, without a `v` prefix or a range. The comparison covers those two versions and the running CLI. `COMPATIBLE` (exit 0) means the specified client supports the features checked. For `INCOMPATIBLE` (1), update developers' machines and CI first, rerun the check and then distribute the change. `UNCONFIRMED` (2) takes precedence for unlisted versions or inputs that could not be inspected. Invalid arguments also return 2.
+
+In JSON, compare `clientVersion` with `baseline`. Each item in `checks` identifies its source, any project or policy revision, and the detected `features` with their paths and reasons. Review `error` and `actions` before rollout. A null `requiredVersion` means that none of the changes in the table were detected. It does not certify earlier clients.
 
 ## Review policy changes before merging
 

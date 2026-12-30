@@ -1,4 +1,4 @@
-import { parseAllDocuments } from "yaml";
+import { isAlias, isMap, isScalar, parseAllDocuments, visit } from "yaml";
 
 type Entry = Record<string, unknown>;
 export type PnpmDocument = { lock: Entry; part: "single" | "boot" | "project" };
@@ -25,8 +25,33 @@ export function pnpmDocuments(content: string, file = "pnpm-lock.yaml"): PnpmDoc
 
   let values: unknown[];
   try {
-    const docs = parseAllDocuments(content);
+    // The parser's default uniqueness check scans all earlier keys for every
+    // entry. Check each mapping in one pass on the YAML tree, before toJS()
+    // can overwrite duplicate keys. Compare decoded scalars, not their spelling.
+    const docs = parseAllDocuments(content, { uniqueKeys: false });
     if (docs.length < 1 || docs.length > 2 || docs.some(doc => doc.errors.length || doc.warnings.length)) throw invalid();
+    for (const doc of docs) {
+      const anchors = new Map<string, unknown>();
+      const seen = new WeakMap<object, Set<string>>();
+      visit(doc, {
+        Value(_, node) {
+          if (node.anchor) anchors.set(node.anchor, node);
+        },
+        Pair(_, pair, path) {
+          const mapping = path.at(-1);
+          const key = isAlias(pair.key) ? anchors.get(pair.key.source) : pair.key;
+          if (!isMap(mapping) || !isScalar(key)) throw invalid();
+          if (mapping.items.length < 2) return;
+          // toJS maps null to the empty string and stringifies other scalar
+          // keys. An alias and a literal can therefore name the same property.
+          const property = String(key.value ?? "");
+          let keys = seen.get(mapping);
+          if (!keys) seen.set(mapping, keys = new Set());
+          if (keys.has(property)) throw invalid();
+          keys.add(property);
+        }
+      });
+    }
     values = docs.map(doc => doc.toJS());
   } catch {
     // YAML diagnostics can contain credentials from a registry URL.

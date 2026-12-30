@@ -26,6 +26,18 @@ export function savedProof(db: DatabaseSync, key: string, version: string): Rele
   } catch { /* Unusable records require fresh verification. */ }
 }
 
+// A live check can use a zero-grace result. Offline consumers cannot. Always
+// use the shorter of the recorded grant and the current configuration.
+export function offlineDeadline(db: DatabaseSync, rule: ReleasePolicy, key: string, version: string, credential: string) {
+  const grant = db.prepare("SELECT checked, expires, suspended, credential FROM release_checks WHERE source=? AND version=?")
+    .get(key, version);
+  if (!grant || grant.suspended !== 0 || grant.credential !== credential) return;
+  const checked = Number(grant.checked);
+  const end = Math.min(Number(grant.expires), checked + rule.offlineGraceHours * 3_600_000);
+  const now = Date.now();
+  if (Number.isSafeInteger(checked) && Number.isSafeInteger(end) && now >= checked && now < end) return end;
+}
+
 // Keep authorization separate from both retention (keepLatest/keepVersions)
 // and the immutable digest history. A digest alone never grants offline use.
 export class ReleaseAccess {
@@ -90,26 +102,32 @@ export class ReleaseAccess {
 
   confirm(rule: ReleasePolicy, key: string, version: string, checked: number, revision: number, credential: string,
     proof?: ReleaseProof): void {
-    if (rule.requireAttestation && !proof) throw new Error("GitHub release attestation required.");
-    // Issue the access grant and attach its evidence together. An older gate
-    // configured without attestations cannot renew a verified offline grant.
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const result = this.db.prepare(`INSERT INTO release_checks SELECT ?, ?, ?, ?, 0, ?
-        WHERE COALESCE((SELECT revision FROM release_revisions WHERE repository = ?), 0) = ?
-        ON CONFLICT(source, version) DO UPDATE SET checked = excluded.checked,
-          expires = excluded.expires, suspended = 0, credential = excluded.credential`)
-        .run(key, version, checked, checked + rule.offlineGraceHours * 3_600_000, credential, rule.repository, revision);
-      if (!result.changes) throw new Error("GitHub release access changed during verification.");
-      if (proof) {
-        const body = JSON.stringify(proof);
-        this.db.prepare("INSERT OR REPLACE INTO release_attestations VALUES (?, ?, ?, ?)")
-          .run(key, version, body, checksum(key, version, body, checked, credential));
-      } else {
-        this.db.prepare("DELETE FROM release_attestations WHERE source=? AND version=?").run(key, version);
-      }
+      this.confirmInTransaction(rule, key, version, checked, revision, credential, proof);
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  // Cache preparation commits a whole set of verified bodies, metadata and
+  // grants together. No partial grant may outlive a failed write.
+  confirmInTransaction(rule: ReleasePolicy, key: string, version: string, checked: number, revision: number,
+    credential: string, proof?: ReleaseProof): void {
+    if (!this.db.isTransaction) throw new Error("Expected a release transaction.");
+    if (rule.requireAttestation && !proof) throw new Error("GitHub release attestation required.");
+    const result = this.db.prepare(`INSERT INTO release_checks SELECT ?, ?, ?, ?, 0, ?
+      WHERE COALESCE((SELECT revision FROM release_revisions WHERE repository = ?), 0) = ?
+      ON CONFLICT(source, version) DO UPDATE SET checked = excluded.checked,
+        expires = excluded.expires, suspended = 0, credential = excluded.credential`)
+      .run(key, version, checked, checked + rule.offlineGraceHours * 3_600_000, credential, rule.repository, revision);
+    if (!result.changes) throw new Error("GitHub release access changed during verification.");
+    if (proof) {
+      const body = JSON.stringify(proof);
+      this.db.prepare("INSERT OR REPLACE INTO release_attestations VALUES (?, ?, ?, ?)")
+        .run(key, version, body, checksum(key, version, body, checked, credential));
+    } else {
+      this.db.prepare("DELETE FROM release_attestations WHERE source=? AND version=?").run(key, version);
+    }
   }
 
   // Suspension is sticky across offline retries and restarts. Remove only

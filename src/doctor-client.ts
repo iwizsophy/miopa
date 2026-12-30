@@ -224,13 +224,24 @@ export function clientRegistries(settings: Settings, manager: Manager): ClientRe
     replaceRegistryHost: String(settings["replace-registry-host"] ?? "npmjs") };
 }
 
-export async function inspectClient(project: string, requested?: Manager, execution?: ClientExecution) {
+export async function inspectClient(project: string, requested?: Manager, execution?: ClientExecution,
+  batch?: { listedLock: true }) {
   if (!(await stat(project)).isDirectory()) throw new Error("The client project must be a directory.");
   const manager = requested ?? await detectManager(project);
   const run = clientCommand(manager, execution ?? { file: await findManager(manager), env: process.env });
+  const npmConfig = (dir: string) => run(["config", "list", "--long", "--json=false", "--workspaces=false"], dir);
   let root = project;
+  let npmList: string | undefined;
   if (manager === "npm") {
-    root = await run(["prefix"], project);
+    let settingsAtProject: PromiseSettledResult<string> | undefined;
+    if (batch?.listedLock) {
+      // Only the directory of a trusted, already read lock is eligible. Keep
+      // projects in order, but overlap the two read-only npm subprocesses.
+      const [prefix, config] = await Promise.allSettled([run(["prefix"], project), npmConfig(project)]);
+      if (prefix.status === "rejected") throw prefix.reason;
+      root = prefix.value;
+      settingsAtProject = config;
+    } else root = await run(["prefix"], project);
     if (!path.isAbsolute(root)) throw new Error("npm did not return an absolute project root.");
     // npm redacts some directory names (including UUIDs) when printing its prefix.
     // Verify the corresponding real ancestor with npm before using it for file I/O.
@@ -247,6 +258,12 @@ export async function inspectClient(project: string, requested?: Manager, execut
     const actual = await realpath(project);
     const prefix = await realpath(root);
     if (![...ancestors(actual)].some(dir => path.relative(prefix, dir) === "")) throw new ClientRootError();
+    // Workspace members can have a different (or invalid) project .npmrc.
+    // Only consume output from the verified npm root.
+    if (!path.relative(root, project) && settingsAtProject) {
+      if (settingsAtProject.status === "rejected") throw settingsAtProject.reason;
+      npmList = settingsAtProject.value;
+    }
   } else {
     let nearestPackage: string | undefined;
     for (const dir of ancestors(project)) {
@@ -256,7 +273,7 @@ export async function inspectClient(project: string, requested?: Manager, execut
   }
   const origins: Origins = new Map();
   const settings = manager === "npm"
-    ? npmSettings(await run(["config", "list", "--long", "--json=false", "--workspaces=false"], root), origins)
+    ? npmSettings(npmList ?? await npmConfig(root), origins)
     : parseObject(await run(["config", "list", "--json"], project), "pnpm config");
   const registries = clientRegistries(settings, manager);
   const manifestPath = path.join(root, "package.json");

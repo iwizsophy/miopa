@@ -116,9 +116,9 @@ pnpm を使う場合は、[`pnpm-lock.yaml` の形式](./docs/getting-started.ja
 | [社内パッケージ](./docs/internal-packages.ja.md) | ローカルアーカイブの登録、名前やスコープの予約、配布元の指定 |
 | [GitHub Releases からの配布](./docs/github-releases.ja.md) | 認証、同期、メタデータの作成、公開前の検査と公開後の証明の検証 |
 | [公開 npm の取得制限](./docs/security.ja.md) | 公開後の待機期間、緊急時の取得停止、OSV による取得済みパッケージの検査 |
-| [共有ポリシー](./docs/shared-policy.ja.md) | 署名と配布、複数プロジェクトへの影響調査、特定のバージョンの配信停止と再開 |
-| [インストール前の検証](./docs/verification.ja.md) | ロックファイルとアーカイブの検査、依存関係の差分、検証を必須にした場合の影響 |
-| [GitHub Releases のキャッシュ](./docs/cache.ja.md) | 使用量の確認、整理前の影響調査、破損したデータの復旧 |
+| [共有ポリシー](./docs/shared-policy.ja.md) | 旧版との互換性、署名と配布、変更の影響調査、特定のバージョンの配信停止と再開 |
+| [インストール前の検証](./docs/verification.ja.md) | ロックファイルとアーカイブの検査、依存関係の差分、検証を必須にした場合の影響、一括検査の計測 |
+| [GitHub Releases のキャッシュ](./docs/cache.ja.md) | オフライン利用の準備、使用量の確認、整理前の影響調査、破損したデータの復旧 |
 | [トラブルシューティング](./docs/troubleshooting.ja.md) | 想定外の取得先や GitHub への接続の調査、理由コードと対応案 |
 
 ## 安全に使うための注意点
