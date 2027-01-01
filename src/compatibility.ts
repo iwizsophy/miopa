@@ -5,7 +5,7 @@ import type { StartCommandOptions } from "./types";
 
 // Keep this matrix explicit. A version number alone does not establish
 // support for an untested patch, prerelease or a future schema.
-const baselines = new Set(["0.15.0", "0.16.0", "0.17.0", "0.18.0", clientVersion]);
+const baselines = new Set(["0.15.0", "0.16.0", "0.17.0", "0.18.0", "0.19.0", clientVersion]);
 const changes = {
   SHARED_TRUST: "Older clients reject this workstation setting, even when disabled.",
   RELEASE_ATTESTATION: "Older clients reject the field even when it is false.",

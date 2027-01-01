@@ -2,11 +2,11 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.19.0
 
-- Verify clean Windows and Linux installs after a stable npm update. Recheck an existing publish run without publishing again.
-- Use [`release verify --published`](./docs/github-releases.md#compare-the-published-files-with-the-build) to compare the live GitHub release archive and metadata with a trusted local build and check required attestations.
-- Repeat [`doctor --upgrade --require-command`](./docs/shared-policy.md#check-the-cli-options-used-in-ci) to check CI command and option names offline. Keep 0.18.0 as a reviewed baseline for both upgrade and policy checks.
+- After a stable npm update, GitHub Actions checks clean installs of both `miopa@X.Y.Z` and `miopa` on Windows and Linux. It compares the installed package with the GitHub release, verifies npm signatures and provenance, and runs the CLI. You can repeat the checks without publishing again.
+- Use [`miopa release verify --published`](./docs/github-releases.md#compare-the-published-files-with-the-build) to compare the archive and metadata on GitHub Releases with your local files. Miopa also verifies the release attestation if the policy requires it.
+- Use [`miopa doctor --upgrade --require-command`](./docs/shared-policy.md#check-the-cli-options-used-in-ci) to check which CLI version your CI commands need. Repeat the option for each command. The check runs offline and never executes the supplied text. Upgrade and policy checks still recognize 0.18.0.
 
 ## 0.18.0
 
@@ -171,11 +171,11 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.19.0
 
-- 正式版を npm に配信した後、Windows と Linux の空の環境でインストールを検証します。公開済みのバージョンは再配信せずに検証をやり直せます。
-- [`release verify --published`](./docs/github-releases.ja.md#公開したファイルをビルド結果と照合する) で GitHub Releases の本体とメタデータを手元の配布物と照合し、配布設定で必須としたリリース証明も検証できます。
-- [`doctor --upgrade --require-command`](./docs/shared-policy.ja.md#ci-で使うコマンドの互換性を調べる) で CI のコマンド名とオプション名をオフラインで確認できます。複数のコマンドを指定できます。端末とポリシーの互換性診断では 0.18.0 も比較対象に含めます。
+- 正式版を npm に配信すると、GitHub Actions が Windows と Linux で `miopa@X.Y.Z` と `miopa` をそれぞれ空の環境にインストールします。取得したパッケージを GitHub Releases の配布物と照合し、npm の署名と来歴を検証してから CLI の起動を確認します。再配信せずに検証だけをやり直せます。
+- [`miopa release verify --published`](./docs/github-releases.ja.md#公開したファイルをビルド結果と照合する) で、GitHub Releases に公開したアーカイブとメタデータを手元のファイルと照合できます。配布設定でリリース証明を必須にしている場合は、証明も検証します。
+- [`miopa doctor --upgrade --require-command`](./docs/shared-policy.ja.md#ci-で使うコマンドの互換性を調べる) で、CI のコマンドに必要な CLI のバージョンをオフラインで確認できます。コマンドごとにこのオプションを指定してください。Miopa は入力した文字列を実行しません。端末と共有ポリシーの互換性診断では、引き続き 0.18.0 も比較対象にできます。
 
 ### 0.18.0
 
