@@ -203,7 +203,7 @@ miopa doctor --upgrade --from 0.15.0 --server-dir ../gate --policy-file ./miopa.
 | 端末の設定や共有ポリシーの `githubReleases.<name>.requireAttestation`。`false` も対象 | 0.16.0 |
 | pnpm の起動用とプロジェクト用に分かれた二つの文書、`settings.integrityTarget: tar`、各パッケージの `resolution.revision`。値が 0 の場合も対象 | 0.16.0 |
 
-比較対象は `0.15.0`、`0.16.0`、`0.17.0`、`0.18.0`、実行中の CLI のバージョンです。先頭の `v` や範囲指定は使えません。
+比較対象は `0.15.0`、`0.16.0`、`0.17.0`、`0.18.0`、`0.19.0`、実行中の CLI のバージョンです。先頭の `v` や範囲指定は使えません。
 
 - `COMPATIBLE`（終了コード 0）なら、指定したバージョンは検出した項目に対応しています。
 - `INCOMPATIBLE`（1）なら、先に開発者の端末と CI の Miopa を更新してください。再診断してから設定やポリシーを配布します。
@@ -221,7 +221,7 @@ miopa doctor --upgrade --from 0.17.0 --project . --require-command "check --offl
 
 この例の二つのコマンドには 0.18.0 が必要です。0.17.0 で設定を読めても、コマンドの判定は `INCOMPATIBLE` になります。`checks` のうち `source` が `command` の項目には、指定順に 1 から始まる `index` が付きます。判定できた項目では `command` にコマンド名とオプション名が入り、`features` の `CLI_COMMAND` と `CLI_OPTION` で必要なバージョンを確認できます。`requiredVersion` はすべての検査項目のうち最も新しい要件を示します。未知のコマンドや併用できないオプション、対象外の書式では入力を表示せず `UNCONFIRMED`（2）を返します。
 
-対象は `check`、`diff`、`run`、`doctor`、`doctor --upgrade`、`cache list/prepare/verify/prune/repair`、`release verify/impact`、`policy validate/diff/sign/verify`、`generate-metadata`、`generate-allowlist`、`status`、`miopa --version` です。`/` で区切ったサブコマンドからは一つだけ選びます。比較対象の最も古いバージョンは 0.15.0 です。ポリシーの署名と検証には 0.16.0、`cache prepare` と `check --stats` には 0.17.0 が必要です。`release verify --published` と `doctor --upgrade --require-command` は 0.19.0 での提供を予定しています。
+対象は `check`、`diff`、`run`、`doctor`、`doctor --upgrade`、`cache list/prepare/verify/prune/repair`、`release verify/impact`、`policy validate/diff/sign/verify`、`generate-metadata`、`generate-allowlist`、`status`、`miopa --version` です。`/` で区切ったサブコマンドからは一つだけ選びます。比較対象の最も古いバージョンは 0.15.0 です。ポリシーの署名と検証には 0.16.0、`cache prepare` と `check --stats` には 0.17.0 が必要です。`release verify --published` と `doctor --upgrade --require-command` を使うには 0.19.0 以降が必要です。
 
 ## 共有ポリシーの変更をマージ前に確認する
 
