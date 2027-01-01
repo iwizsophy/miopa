@@ -1,10 +1,11 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { compileConsumer } from "../scripts/compile-consumer.mjs";
 
 const workflow = (name: string) => parse(readFileSync(".github/workflows/" + name + ".yml", "utf8"));
 const ci = workflow("ci");
@@ -60,6 +61,56 @@ describe("release boundaries", () => {
     expect(publish.permissions.contents).toBe("read");
     expect(publish.if).not.toContain("'development'");
   });
+
+  it("requires a clean consumer and dependency audit of the packed bytes before the artifact can ship", () => {
+    const job = ci.jobs.package;
+    const pack = job.steps.findIndex((s: Step) => s.id === "pack");
+    const verify = job.steps.findIndex((s: Step) => s.id === "verify-package");
+    const upload = job.steps.findIndex((s: Step) => s.id === "upload");
+    expect(pack).toBeGreaterThanOrEqual(0);
+    expect(verify).toBeGreaterThan(pack);
+    expect(upload).toBeGreaterThan(verify);
+    expect(job.steps[verify].run).toBe("npm run verify:package -- release/*.tgz");
+    expect(job.steps[verify].if).toBeUndefined();
+    expect(job.steps[verify]["continue-on-error"]).toBeUndefined();
+    expect(job["continue-on-error"]).toBeUndefined();
+    expect(job.steps[upload].if).toBeUndefined();
+    expect(release.jobs.ci.if).toBeUndefined();
+    expect(release.jobs.ci["continue-on-error"]).toBeUndefined();
+    expect(github.if).not.toMatch(/\b(?:always|failure|cancelled)\s*\(/i);
+    expect(JSON.parse(readFileSync("package.json", "utf8")).scripts["verify:package"])
+      .toBe("node scripts/verify-package.mjs");
+  });
+
+  it("rejects a consumer that only type checks with a parent directory's declarations", () => {
+    const root = mkdtempSync(join(tmpdir(), "miopa types-"));
+    try {
+      const dir = join(root, "consumer");
+      const ambient = join(root, "node_modules", "@types", "fixture-parent");
+      mkdirSync(ambient, { recursive: true });
+      const dependency = join(dir, "node_modules", "fixture-parent");
+      mkdirSync(dependency, { recursive: true });
+      writeFileSync(join(ambient, "package.json"), JSON.stringify({ name: "@types/fixture-parent", types: "index.d.ts" }));
+      writeFileSync(join(dependency, "package.json"), JSON.stringify({ name: "fixture-parent", main: "index.js" }));
+      writeFileSync(join(ambient, "index.d.ts"), "export function example(): string;");
+      writeFileSync(join(dependency, "index.js"), "exports.example = () => 'ok';");
+      for (const file of ["example.cts", "example.mts"]) {
+        writeFileSync(join(dir, file), 'import { example } from "fixture-parent"; const value: string = example();');
+      }
+      // Reproduce Windows runners' short temp paths when the volume supports them.
+      const workdir = process.platform === "win32"
+        ? execFileSync("cmd.exe", ["/d", "/u", "/c", "for %I in (.) do @echo %~fsI"],
+          { cwd: dir, encoding: "utf16le", windowsHide: true }).trim()
+        : dir;
+      expect(() => compileConsumer(workdir)).toThrow(/outside its installation.*fixture-parent/);
+      writeFileSync(join(dependency, "index.d.ts"), "export function example(): string;");
+      compileConsumer(workdir);
+      expect(readFileSync(join(dir, "example.mjs"), "utf8")).toContain("fixture-parent");
+      expect(readFileSync(join(dir, "example.cjs"), "utf8")).toContain("fixture-parent");
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+    }
+  }, 60_000);
 
   it("uploads the checked CI artifact to GitHub without access to npm credentials", () => {
     const get = github.steps.findIndex((s: Step) => s.uses?.startsWith("actions/download-artifact@"));

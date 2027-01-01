@@ -26,7 +26,7 @@ async function setup(algorithm: string, assigned = false) {
 
   const name = assigned ? "@team/widget" : "widget";
   const prefix = assigned ? "/private" : "";
-  const metadata = "/" + name.replace("/", "%2f");
+  const metadata = "/" + name.replaceAll("/", "%2f");
   const archive = (value: string) => "/" + name + "/-/widget-" + value + ".tgz";
   const route = assigned ? "/" + name + "/-/miopa-registry/" + version + ".tgz" : archive(version);
   const pin = { kind: "pin", value: version, integrity: sri(algorithm, approved) };
