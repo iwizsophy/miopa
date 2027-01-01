@@ -13,7 +13,7 @@ export function inspectionArgs<const T extends ParseArgsOptionsConfig>(args: str
   const { values, tokens } = parseArgs({ args, tokens: true, options });
   const seen = new Set<string>();
   for (const token of tokens) {
-    if (token.kind !== "option" || seen.has(token.name) || token.value?.trim() === "") throw new Error();
+    if (token.kind !== "option" || (seen.has(token.name) && !options[token.name].multiple) || token.value?.trim() === "") throw new Error();
     seen.add(token.name);
   }
   return values;

@@ -632,7 +632,9 @@ npm が `replace-registry-host` に従って書き換えた URL が Miopa を経
 
 - 設定はコマンドの実行ディレクトリを基準に 1 組だけ読み込む。`--server-dir` と `--config` を指定できる。サーバー用のディレクトリが存在しない場合は未確認とする。共有ポリシーがある場合、端末の署名要件と有効期限を満たす保存済みの文書を使う。`--policy-file` を指定した場合は候補の形式、有効期限、配布元の競合を調べる。端末と共有ポリシーの名前の予約履歴があれば照合に使い、記録は更新しない。候補の署名検証は 15.14 節の `policy verify` で別に行う。
 - `--project`、`--lockfile`、`--projects` のうち一つを指定した場合だけ、ロックファイルも検査する。`--project` で npm と pnpm の両方の形式を検出した場合は未確認とする。一覧の形式は 15.14 節に従う。あるプロジェクトを検査できない場合も残りの検査を続ける。
-- 比較対象は `0.15.0`、`0.16.0`、`0.17.0`、実行中の CLI のバージョン（開発版を含む）とする。`v` を付けず、完全なバージョン番号で指定する。端末の `sharedPolicy.trustedKeys`、`sharedPolicy.requireSignature`、`sharedPolicy.requireAttestation` と、端末または共有ポリシーの `githubReleases.<name>.requireAttestation` は 0.16.0 を必要とする。真偽値の項目は `false` でも同様とする。起動用とプロジェクト用の二つの YAML 文書、`settings.integrityTarget: tar`、`resolution.revision`（0 を含む）の処理にも 0.16.0 を必要とする。
+- 比較対象は `0.15.0`、`0.16.0`、`0.17.0`、`0.18.0`、実行中の CLI のバージョン（開発版を含む）とする。`v` を付けず、完全なバージョン番号で指定する。端末の `sharedPolicy.trustedKeys`、`sharedPolicy.requireSignature`、`sharedPolicy.requireAttestation` と、端末または共有ポリシーの `githubReleases.<name>.requireAttestation` は 0.16.0 を必要とする。真偽値の項目は `false` でも同様とする。起動用とプロジェクト用の二つの YAML 文書、`settings.integrityTarget: tar`、`resolution.revision`（0 を含む）の処理にも 0.16.0 を必要とする。
+- `--require-command` は複数回指定できる。値はコマンド名とオプション名を空白で区切った文字列とする。先頭の `miopa` は省略できる。引数の値、位置引数、シェル構文は対象外とし、文字列を実行しない。対応表にないコマンドや併用できないオプションは入力内容を出力せず未確認とする。例えば `check --offline --require-local` は 0.18.0 を必要とする。指定がなければコマンドを判定しない。
+- `checks` にはコマンドごとに `source` が `command` の項目を追加し、指定順に 1 から始まる `index` を付ける。判定できた場合は `command` に正規化した名前を示し、`features` に `CLI_COMMAND` と必要に応じて `CLI_OPTION` を含める。要件の下限は確認済みの最も古いバージョンとする。
 - 判定は対応済みを `COMPATIBLE`（終了コード 0）、未対応を `INCOMPATIBLE`（1）、判定対象外のバージョンや確認できない入力を `UNCONFIRMED`（2）とする。大きい終了コードを優先する。引数の誤りや一覧の不備も 2 とする。
 - `--json` では `clientVersion`、`baseline`、`status`、`requiredVersion`、`checks`、`actions`、`exitCode` を返す。`checks` は入力元、該当するプロジェクトやリビジョン、検出した機能ごとの位置、理由、必要なバージョン、判定とエラーを含む。`requiredVersion` は検出した機能が必要とするバージョンの最大値で、該当項目がない場合は `null` とする。
 
@@ -872,9 +874,13 @@ miopa policy diff --base <ref> [--file <path>] [--lockfile <path> | --projects <
 
 ### 15.16 `release verify`
 
-`miopa release verify <directory|file.tgz> --tag <version> --policy-file <path> [--repository <owner/repo>] [--check-dependencies] [--projects <path>] [--json]` は公開前の配布物を検証する。既定では手元のファイルだけを読む。タグには安定版の `X.Y.Z` または `vX.Y.Z` を指定する。共有ポリシーの有効期限と配布設定を検査し、`versionRange` または `keepVersions` に含まれるバージョンだけを対象とする。
+`miopa release verify <directory|file.tgz> --tag <version> --policy-file <path> [--repository <owner/repo>] [--published | [--check-dependencies] [--projects <path>]] [--json]` は公開前後の配布物を検証する。既定では手元のファイルだけを読む。タグには安定版の `X.Y.Z` または `vX.Y.Z` を指定する。共有ポリシーの有効期限と配布設定を検査し、`versionRange` または `keepVersions` に含まれるバージョンだけを対象とする。
 
-公開予定のファイルにはリリース証明を要求しない。公開済みの依存先や既存プロジェクトの参照先でリリース証明が必須の場合は 14.3.2 節の証明とメタデータを検証する。添付メタデータがない場合も検証失敗とする。アーカイブ本体はダウンロードしない。
+`--published` を指定した場合は手元の検査にすべて合格してから GitHub に接続する。不備のある項目が一つでもあれば、その項目を `FAIL`、残りの項目を `SKIPPED`（`RELEASE_PUBLISHED_SKIPPED`）とし、終了コード `1` を返す。公開済みの安定版の中から、指定した文字列と一致するタグを探す。同じバージョンを指すタグが複数あれば失敗とする。配布設定で選んだ本体とメタデータについて、ファイル名、サイズ、SHA-256 を手元の配布物と照合し、実際に取得した両ファイルのサイズと SHA-256 も確認する。リリース証明が必須の場合は 14.3.2 節の検証も行う。キャッシュや npm レジストリを代わりに使わない。`--check-dependencies` や `--projects` と併用できない。
+
+公開後の照合に成功した項目には `packages[].published` に `tag`、`releaseId`、`archiveDigest`、`metadataDigest`、`attestationVerified` を含める。証明の検証を要求しない場合は `attestationVerified` を `false` とする。公開済みのファイルの欠落や不一致、証明の不備は終了コード 1、アクセス権や通信の問題などで確認できなかった場合は 2 とする。複数の結果がある場合は 2 を優先する。
+
+公開前の検査では公開予定のファイルにリリース証明を要求しない。公開済みの依存先や既存プロジェクトの参照先でリリース証明が必須の場合は 14.3.2 節の証明とメタデータを検証する。添付メタデータがない場合も検証失敗とする。アーカイブ本体はダウンロードしない。
 
 フォルダーを指定した場合は、直下にある一つのリポジトリ向けの配布物を検証する。配布先を省略した場合はパッケージの配布設定から決める。対象のタグで配布する名前ごとに、ファイル名のパターンに一致するアーカイブが一つだけあり、15.6 節の添付ファイルがそろっていることを確認する。アーカイブがない添付ファイルは拒否する。`.tgz` を指定した場合はその一組だけを調べる。ただし `--check-dependencies` または `--projects` を指定し、同じリポジトリで同じタグを使う別のパッケージが検証対象に含まれていない場合は検証に失敗する。
 

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { compatibilityReport, configFeatures, feature, releaseFeatures, type CompatibilityInput } from "./compatibility";
+import { commandRequirement } from "./command-compatibility";
 import { resolveInspectionBase } from "./config";
 import { readReviewFile } from "./diff-git";
 import { releasePolicies } from "./github-release-policy";
@@ -12,7 +13,7 @@ import { readProjects } from "./policy-projects";
 import { previewReservations, readSnapshot, workstationNames } from "./policy-store";
 import type { StartCommandOptions } from "./types";
 
-export const upgradeUsage = "miopa doctor --upgrade --from <version> [--server-dir <dir>] [--config <path>] [--policy-file <path>] [--projects <path> | --project <dir> | --lockfile <path>] [--json]";
+export const upgradeUsage = "miopa doctor --upgrade --from <version> [--server-dir <dir>] [--config <path>] [--policy-file <path>] [--projects <path> | --project <dir> | --lockfile <path>] [--require-command <names>]... [--json]";
 
 function lockFeatures(file: string, content: string) {
   if (![".yaml", ".yml"].includes(path.extname(file).toLowerCase())) {
@@ -60,7 +61,7 @@ export async function runUpgrade(args: string[], cwd: string) {
   let error = upgradeUsage;
   try {
     const values = inspectionArgs(args, {
-      upgrade: { type: "boolean" }, from: { type: "string" }, "server-dir": { type: "string" },
+      upgrade: { type: "boolean" }, "require-command": { type: "string", multiple: true }, from: { type: "string" }, "server-dir": { type: "string" },
       config: { type: "string" }, "policy-file": { type: "string" }, projects: { type: "string" },
       project: { type: "string" }, lockfile: { type: "string" }, json: { type: "boolean" }
     });
@@ -103,6 +104,7 @@ export async function runUpgrade(args: string[], cwd: string) {
     } else if (values.project || values.lockfile) {
       inputs.push(await checkLock(projectInput(cwd, values)));
     }
+    values["require-command"]?.forEach((text, i) => inputs.push(commandRequirement(text, i + 1)));
     error = "Supply an exact Miopa version for --from, for example 0.15.0.";
     return compatibilityReport(values.from, inputs, !!values.json);
   } catch {

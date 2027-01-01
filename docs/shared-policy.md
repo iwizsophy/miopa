@@ -188,9 +188,21 @@ miopa doctor --upgrade --from 0.15.0 --server-dir ../gate --policy-file ./miopa.
 | `githubReleases.<name>.requireAttestation` in local settings or a policy, including `false` | 0.16.0 |
 | Separate pnpm boot and project documents, `settings.integrityTarget: tar` or a package's `resolution.revision` (including zero) | 0.16.0 |
 
-The comparison covers `0.15.0`, `0.16.0`, `0.17.0` and the running CLI. Specify an exact version without a `v` prefix or a range. `COMPATIBLE` (exit 0) means the specified client supports the features checked. For `INCOMPATIBLE` (1), update developers' machines and CI first, rerun the check and then distribute the change. `UNCONFIRMED` (2) takes precedence for unlisted versions or inputs that could not be inspected. Invalid arguments also return 2.
+The comparison covers `0.15.0`, `0.16.0`, `0.17.0`, `0.18.0` and the running CLI. Specify an exact version without a `v` prefix or a range. `COMPATIBLE` (exit 0) means the specified client supports the features checked. For `INCOMPATIBLE` (1), update developers' machines and CI first, rerun the check and then distribute the change. `UNCONFIRMED` (2) takes precedence for unlisted versions or inputs that could not be inspected. Invalid arguments also return 2.
 
 In JSON, compare `clientVersion` with `baseline`. Each item in `checks` identifies its source, any project or policy revision, and the detected `features` with their paths and reasons. Review `error` and `actions` before rollout. A null `requiredVersion` means that none of the changes in the table were detected. It does not certify earlier clients.
+
+### Check the CLI options used in CI
+
+```sh
+miopa doctor --upgrade --from 0.17.0 --project . --require-command "check --offline --require-local" --require-command "cache prepare --plan --until" --json
+```
+
+Repeat `--require-command` once per command. Give the command and option **names** in one quoted string. The initial `miopa` is optional. Leave out values, filenames, positional arguments and everything from the installer separator `--` onward. For example, use `"run --allow-cached-github"`. Miopa compares capabilities offline. It never evaluates the text or validates argument values. Without this option the check still covers only formats and settings.
+
+In this example both commands require 0.18.0. A 0.17.0 client can read the configuration and still fail this check. Look for `source: "command"` with the one-based `index` in `checks`. A recognized entry includes the normalized `command` and features with `CLI_COMMAND` or `CLI_OPTION` codes. The highest requirement across all inputs determines `requiredVersion`. Unrecognized commands, conflicting flags and unsupported syntax give `UNCONFIRMED` (2) without echoing the input.
+
+Reviewed commands include `check`, `diff`, `run`, `doctor`, `doctor --upgrade`, `cache list/prepare/verify/prune/repair`, `release verify/impact`, `policy validate/diff/sign/verify`, `generate-metadata`, `generate-allowlist`, `status`, `miopa --version`. Slashes separate subcommands. Use one at a time. The earliest reviewed baseline is 0.15.0. Policy signing and verification require 0.16.0, `cache prepare` and `check --stats` require 0.17.0, and `release verify --published` and `doctor --upgrade --require-command` target 0.19.0.
 
 ## Review policy changes before merging
 

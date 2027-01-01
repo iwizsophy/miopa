@@ -13,6 +13,15 @@ export type ProposedPackage = {
   manifest: Manifest; file: string; size: number; digest: string; metadataDigest: string; metadataSize: number;
   matchesIntegrity?: (lock: LockIntegrity) => boolean;
 };
+export type PublishedEvidence = {
+  tag: string; releaseId: number; archiveDigest: string; metadataDigest: string; attestationVerified: boolean;
+};
+
+function matchesProposal(local: ProposedPackage, { archive, metadata }: ReleaseFiles) {
+  return archive.name === local.file && archive.size === local.size && archive.digest === local.digest &&
+    metadata?.digest === local.metadataDigest && metadata.size === local.metadataSize;
+}
+
 type Selection = {
   tags: ReleaseTag[];
   candidates: Map<string, ReleaseTag | null>;
@@ -76,12 +85,40 @@ export class ReleaseProjection {
     const local = this.proposed.get(rule.name)!;
     const entry = await this.listed(rule, tag, true);
     if ("status" in entry && entry.status === "ERROR") return entry;
-    if ("files" in entry) {
-      const { archive, metadata } = entry.files;
-      if (archive.name === local.file && archive.size === local.size && archive.digest === local.digest &&
-          metadata?.digest === local.metadataDigest && metadata.size === local.metadataSize) return;
-    }
+    if ("files" in entry && matchesProposal(local, entry.files)) return;
     return problem("FAIL", "RELEASE_TAG_CONFLICT", "The published tag does not contain this exact archive and metadata pair.");
+  }
+
+  // Always inspect the live tag, including versions outside startup retention.
+  // The ordinary projection may substitute an unpublished candidate or reuse
+  // the listing alone. Neither establishes that the bytes are downloadable.
+  async checkPublished(rule: ReleasePolicy): Promise<PublishedEvidence | ReleaseProblem> {
+    const local = this.proposed.get(rule.name)!;
+    try {
+      const tags = (await this.tagList(rule.repository)).filter(tag => tag.version === local.manifest.version);
+      if (tags.length > 1) return ambiguous;
+      const tag = tags[0];
+      if (!tag || tag.tagName !== this.tagName) {
+        return problem("FAIL", "GITHUB_RELEASE_MISSING", "No published stable release with the exact requested tag.");
+      }
+      const files = await this.selectFiles(rule, tag, true);
+      if ("status" in files) return files;
+      const { archive, metadata } = files;
+      if (!metadata) return problem("FAIL", "GITHUB_METADATA_MISSING", "Published .tgz.metadata.json missing.");
+      if (!matchesProposal(local, files)) {
+        return problem("FAIL", "RELEASE_TAG_CONFLICT", "Published files differ from the local archive or metadata.");
+      }
+      const client = await this.connect();
+      if (rule.requireAttestation) await client.attest(rule.repository, tag, files);
+      // Both downloads verify size and SHA-256. The matching local metadata
+      // was already parsed and compared with the local archive manifest.
+      await client.publishedMetadata(rule.repository, metadata);
+      await client.download(rule.repository, archive);
+      return { tag: tag.tagName, releaseId: tag.id, archiveDigest: archive.digest,
+        metadataDigest: metadata.digest, attestationVerified: rule.requireAttestation };
+    } catch (error) {
+      return githubProblem(error);
+    }
   }
 
   select(rule: ReleasePolicy, after: boolean) {
@@ -117,19 +154,23 @@ export class ReleaseProjection {
     return { tags, candidates };
   }
 
+  private async selectFiles(rule: ReleasePolicy, tag: ReleaseTag, needsMetadata: boolean): Promise<ReleaseFiles | ReleaseProblem> {
+    const assets = await this.assetList(rule.repository, tag);
+    try {
+      return rule.requireAttestation || rule.onDemand || needsMetadata ? releaseFiles(rule, tag.version, assets)
+        : { archive: selectAsset(rule, tag.version, assets) };
+    } catch (error) {
+      if (error instanceof MissingReleaseArchive) return githubProblem(error);
+      return problem("FAIL", "GITHUB_ASSETS_INVALID", "Invalid or ambiguous GitHub release assets.");
+    }
+  }
+
   async listed(rule: ReleasePolicy, tag: ReleaseTag | null, needsMetadata = false): Promise<Listing> {
     if (!tag) return ambiguous;
     if (tag.id === 0) return { proposed: this.proposed.get(rule.name)! };
     try {
-      const assets = await this.assetList(rule.repository, tag);
-      let files: ReleaseFiles;
-      try {
-        files = rule.requireAttestation || rule.onDemand || needsMetadata ? releaseFiles(rule, tag.version, assets)
-          : { archive: selectAsset(rule, tag.version, assets) };
-      } catch (error) {
-        if (error instanceof MissingReleaseArchive) return githubProblem(error);
-        return problem("FAIL", "GITHUB_ASSETS_INVALID", "Invalid or ambiguous GitHub release assets.");
-      }
+      const files = await this.selectFiles(rule, tag, needsMetadata);
+      if ("status" in files) return files;
       if (!rule.requireAttestation) return { files };
       await (await this.connect()).attest(rule.repository, tag, files);
       const verified = await this.published(rule, tag, files);

@@ -45,6 +45,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
+    "verify:published": "node scripts/verify-published.mjs",
     "prepack": "npm run build",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage"

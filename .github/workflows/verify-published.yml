@@ -1,0 +1,63 @@
+name: Verify public npm installation
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      publish_run:
+        required: true
+        type: string
+      archive_sha256:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published stable version without v
+        required: true
+        type: string
+      publish_run:
+        description: Original Publish Miopa run ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  consumers:
+    if: >-
+      github.repository == 'iwizsophy/miopa' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.visibility == 'public'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            package.json
+            scripts/verify-published.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      # Node 26 can ship npm 11. Use a private CLI for verified attestation bundles.
+      - name: Install the verification CLI without changing the runner default
+        run: npm install --prefix .ci-npm --ignore-scripts --no-package-lock --no-audit --no-fund --registry=https://registry.npmjs.org/ npm@12.2.3
+      - name: Compare clean installs with GitHub Releases and npm provenance
+        env:
+          VERSION: ${{ inputs.version }}
+          PUBLISH_RUN: ${{ inputs.publish_run }}
+          APPROVED_SHA256: ${{ inputs.archive_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: node .ci-npm/node_modules/npm/bin/npm-cli.js run verify:published
