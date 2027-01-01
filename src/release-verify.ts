@@ -6,7 +6,7 @@ import { eligibleRelease, matchesReleaseArchive, releasePolicies, validRepositor
 import { checkReleaseDependencies, describeDependency } from "./release-dependencies";
 import { readProjects } from "./policy-projects";
 import { releaseProjectLines, releaseProjects } from "./release-projects";
-import { ReleaseProjection, type ProposedPackage } from "./release-projection";
+import { ReleaseProjection, type ProposedPackage, type PublishedEvidence } from "./release-projection";
 import { describe, diagnostic, type Diagnostic } from "./release-findings";
 import { inspectionArgs } from "./inspection";
 import { inspectArchive, readRegularFile } from "./local-packages";
@@ -15,10 +15,11 @@ import { parsePolicy, policyReadOptions } from "./policy-document";
 import { sha256 } from "./release-cache";
 import { compareMetadata, decodeMetadata, metadataLimit, metadataSuffix } from "./release-metadata";
 
-export const releaseVerifyUsage = "miopa release verify <directory|file.tgz> --tag <version> --policy-file <path> [--repository <owner/repo>] [--check-dependencies] [--projects <path>] [--json]";
+export const releaseVerifyUsage = "miopa release verify <directory|file.tgz> --tag <version> --policy-file <path> [--repository <owner/repo>] [--published | [--check-dependencies] [--projects <path>]] [--json]";
 
 type Result = Partial<Diagnostic> & {
-  file: string; name?: string; version?: string; repository?: string; status: "PASS" | "FAIL" | "ERROR";
+  published?: PublishedEvidence;
+  file: string; name?: string; version?: string; repository?: string; status: "PASS" | "FAIL" | "ERROR" | "SKIPPED";
 };
 
 async function inputs(input: string) {
@@ -84,9 +85,10 @@ export async function runReleaseVerify(args: string[], cwd: string) {
     const [command, input, ...rest] = args;
     if (command !== "verify" || !input || input.startsWith("-")) throw new Error();
     const flags = inspectionArgs(rest, {
-      "check-dependencies": { type: "boolean" }, projects: { type: "string" }, tag: { type: "string" },
+      published: { type: "boolean" }, "check-dependencies": { type: "boolean" }, projects: { type: "string" }, tag: { type: "string" },
       "policy-file": { type: "string" }, repository: { type: "string" }, json: { type: "boolean" }
     });
+    if (flags.published && (flags["check-dependencies"] || flags.projects)) throw new Error();
     const version = flags.tag?.replace(/^v/, "");
     const repository = flags.repository?.toLowerCase();
     if (!flags["policy-file"] || !version || semver.valid(version) !== version || semver.prerelease(version) ||
@@ -129,6 +131,11 @@ export async function runReleaseVerify(args: string[], cwd: string) {
       }
     }
     const failed = packages.some(item => item.status === "FAIL");
+    if (flags.published && failed) for (const item of packages) {
+      if (item.status !== "PASS") continue;
+      item.status = "SKIPPED";
+      Object.assign(item, diagnostic("RELEASE_PUBLISHED_SKIPPED", "A local check failed. No published files were checked."));
+    }
     issue = diagnostic("PROJECT_LIST_INVALID", "Expected a valid list of project names and relative lockfile paths.");
     const projectFile = flags.projects && path.resolve(cwd, flags.projects);
     const list = projectFile && !failed ? await readProjects(projectFile) : undefined;
@@ -141,7 +148,14 @@ export async function runReleaseVerify(args: string[], cwd: string) {
     // Do not report a hypothetical replacement as a valid publication.
     const incomplete = !!impact?.summary.errors || dependencies?.some(item => item.status === "ERROR");
     if (!failed && !incomplete) for (const item of packages) {
-      const conflict = await projection.checkExisting(rules.get(item.name!)!);
+      const rule = rules.get(item.name!)!;
+      if (flags.published) {
+        const evidence = await projection.checkPublished(rule);
+        if ("status" in evidence) Object.assign(item, evidence, { status: evidence.status === "ERROR" ? "ERROR" : "FAIL" });
+        else item.published = evidence;
+        continue;
+      }
+      const conflict = await projection.checkExisting(rule);
       if (conflict) {
         Object.assign(item, conflict);
         dependencies = undefined;
@@ -154,6 +168,8 @@ export async function runReleaseVerify(args: string[], cwd: string) {
     const lines = flags.json ? [JSON.stringify({ packages, dependencies, ...impact, exitCode })] : [
       ...packages.flatMap(item => [
         [item.status, JSON.stringify(item.file), item.name && item.name + "@" + item.version].filter(Boolean).join(" "),
+        ...(item.published ? ["  Verified both published files at " + item.repository + "@" + item.published.tag +
+          (item.published.attestationVerified ? " with release attestation." : ".")] : []),
         ...describe(item)
       ]),
       ...(dependencies ?? []).flatMap(item => [

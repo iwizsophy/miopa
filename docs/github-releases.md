@@ -115,7 +115,23 @@ gh release upload v1.6.0 dist/core-1.6.0.tgz dist/core-1.6.0.tgz.metadata.json -
 
 By default, `release verify` reads only local files. The manifest and sidecar must contain UTF-8 JSON with unique keys. It checks the stable tag (`v1.6.0` or `1.6.0`), package name, allowed versions, filename pattern, hashes and complete manifest including dependencies. A directory represents one release. Include a matching archive and JSON for every eligible package from that repository. Miopa checks direct children only and rejects ambiguous matches and orphaned JSON files. To check a single pair, pass the `.tgz` instead of the directory. Set `--repository` in CI to catch a wrong destination. Otherwise Miopa infers it from the mappings.
 
-The command returns 0 on success, 1 for an invalid release and 2 for invalid arguments, policy or input path. With `--json`, inspect `packages` for per-file results or `error` for an input error. A pass does not confirm GitHub permissions or an actual upload.
+The command returns 0 on success, 1 for an invalid release and 2 for invalid arguments, policy or input path. With `--json`, inspect `packages` for per-file results or `error` for an input error. The local check alone does not confirm GitHub permissions or an actual upload.
+
+### Compare the published files with the build
+
+Keep the exact files you uploaded. After publishing the stable release, run this in the publisher's CI job with read access to the release.
+
+```sh
+miopa release verify ./dist --tag v1.6.0 --repository company/framework-core --policy-file ./miopa.policy.json --published --json
+```
+
+If any local check fails, Miopa marks the affected entries `FAIL` and the remaining entries `SKIPPED`. It exits with code 1 without contacting GitHub.
+
+Once all local checks pass, Miopa looks up the exact tag, downloads the selected archive and its `.tgz.metadata.json` and compares both sizes and SHA-256 digests with the local pair. Even a change to JSON whitespace changes the digest. With `requireAttestation: true`, Miopa also checks the [release attestation](#verify-an-immutable-release). It never substitutes cached content or contacts an npm registry. No consumer lockfile is needed. Use a directory for all eligible packages or a single `.tgz` for one pair. Run `--check-dependencies` and `--projects` separately before publishing.
+
+- **0** means all requested pairs matched for the current GitHub identity. Each successful `packages[].published` contains `tag`, `releaseId`, `archiveDigest`, `metadataDigest` and `attestationVerified`. A false attestation flag means the mapping did not require a proof. Test consumer access and installation separately.
+- **1** means a known failure, such as a missing stable tag, conflicting tags (`v1.6.0` and `1.6.0`), ambiguous assets, mismatched bytes or invalid proof. Check `reasonCode` and `suggestions` before publishing a correction at a new version.
+- **2** means an incomplete check, including access denial, rate limits or an unreachable API. Check the credentials and retry verification. A private-repository 404 alone does not prove that an asset is missing.
 
 ### Check internal dependencies before publishing
 

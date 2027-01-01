@@ -79,10 +79,11 @@ async function main(): Promise<void> {
     if (command === "release" && rest[0] === "verify") {
       console.error(`
   With no online options, verify the local archives and metadata only. Use a trusted policy.
+  --published            Download the exact published archive and metadata and compare both with the local files.
   --check-dependencies   Follow direct and transitive internal dependencies using GitHub release metadata.
   --projects             Compare npm and pnpm lockfiles before and after adding the tag on a fresh machine.
   --json                 Include dependencyPath for dependencies and reasonCode and suggestions for findings.
-  Both options may read GitHub. Neither downloads remote tarballs or runs package scripts.
+  Use --published separately. --check-dependencies and --projects read GitHub metadata only. No package scripts run.
   If the target tag is observed, its files must match. Project findings include before.status and after.status.
   Exit 0 for success or warnings, 1 for failures, reviews or new losses, 2 for incomplete checks.`);
     }
@@ -194,6 +195,7 @@ async function main(): Promise<void> {
         ["--help", "-h"].includes(rest.at(-1)!)) {
       console.log(command === "init" ? initUsage : doctorUsage + `
   --upgrade        Compare local settings, policy and optional locks with --from <version> offline.
+  --require-command  Compare a CI command and option names without values, e.g. "check --offline --require-local". Repeatable.
   --policy-file    Check a local candidate in place of a cached policy. Verify its signature separately.
   Exit 0 for compatible, 1 for incompatible or 2 for an incomplete compatibility check.`);
       return;

@@ -203,13 +203,25 @@ miopa doctor --upgrade --from 0.15.0 --server-dir ../gate --policy-file ./miopa.
 | 端末の設定や共有ポリシーの `githubReleases.<name>.requireAttestation`。`false` も対象 | 0.16.0 |
 | pnpm の起動用とプロジェクト用に分かれた二つの文書、`settings.integrityTarget: tar`、各パッケージの `resolution.revision`。値が 0 の場合も対象 | 0.16.0 |
 
-比較対象は `0.15.0`、`0.16.0`、`0.17.0`、実行中の CLI のバージョンです。先頭の `v` や範囲指定は使えません。
+比較対象は `0.15.0`、`0.16.0`、`0.17.0`、`0.18.0`、`0.19.0`、実行中の CLI のバージョンです。先頭の `v` や範囲指定は使えません。
 
 - `COMPATIBLE`（終了コード 0）なら、指定したバージョンは検出した項目に対応しています。
 - `INCOMPATIBLE`（1）なら、先に開発者の端末と CI の Miopa を更新してください。再診断してから設定やポリシーを配布します。
 - 比較対象にないバージョンや、読み取れない入力があれば `UNCONFIRMED`（2）を優先します。引数の誤りも終了コード 2 です。
 
 JSON の `clientVersion` は実行中のバージョン、`baseline` は比較対象です。`checks` で入力元、該当するプロジェクト名やリビジョン、`features` にある設定の位置と理由を確認できます。問題があれば `error` と `actions` を確認してください。`requiredVersion` が `null` なら表の項目は検出されていません。これより古いバージョンでの動作は保証しません。
+
+### CI で使うコマンドの互換性を調べる
+
+```sh
+miopa doctor --upgrade --from 0.17.0 --project . --require-command "check --offline --require-local" --require-command "cache prepare --plan --until" --json
+```
+
+`--require-command` はコマンドごとに指定します。コマンド名とオプション名をまとめて引用符で囲んでください。先頭の `miopa` は省略できます。オプションの値、ファイル名、位置引数、インストール手順を区切る `--` 以降は書きません。例えば `"run --allow-cached-github"` と指定します。Miopa は入力された文字列を実行せず、引数の値も検査しません。この指定を省くと、従来どおり設定やファイルの形式だけを調べます。
+
+この例の二つのコマンドには 0.18.0 が必要です。0.17.0 で設定を読めても、コマンドの判定は `INCOMPATIBLE` になります。`checks` のうち `source` が `command` の項目には、指定順に 1 から始まる `index` が付きます。判定できた項目では `command` にコマンド名とオプション名が入り、`features` の `CLI_COMMAND` と `CLI_OPTION` で必要なバージョンを確認できます。`requiredVersion` はすべての検査項目のうち最も新しい要件を示します。未知のコマンドや併用できないオプション、対象外の書式では入力を表示せず `UNCONFIRMED`（2）を返します。
+
+対象は `check`、`diff`、`run`、`doctor`、`doctor --upgrade`、`cache list/prepare/verify/prune/repair`、`release verify/impact`、`policy validate/diff/sign/verify`、`generate-metadata`、`generate-allowlist`、`status`、`miopa --version` です。`/` で区切ったサブコマンドからは一つだけ選びます。比較対象の最も古いバージョンは 0.15.0 です。ポリシーの署名と検証には 0.16.0、`cache prepare` と `check --stats` には 0.17.0 が必要です。`release verify --published` と `doctor --upgrade --require-command` を使うには 0.19.0 以降が必要です。
 
 ## 共有ポリシーの変更をマージ前に確認する
 

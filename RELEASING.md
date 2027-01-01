@@ -42,6 +42,12 @@ For an existing package, configure [trusted publishing](https://docs.npmjs.com/t
 
 Compare `npm view miopa@X.Y.Z dist.integrity` with `archive.integrity` in the metadata.
 
+## Check the public npm install
+
+After a successful `publish`, the read-only [Verify public npm installation](./.github/workflows/verify-published.yml) workflow runs on Windows and Linux with Node.js 26 and npm 12. It checks the tag commit, GitHub release asset and approved digest. It installs `miopa@X.Y.Z` and `miopa` in separate empty directories with fresh caches and install scripts disabled. It compares the installed integrity, runs [npm audit signatures](https://docs.npmjs.com/cli/v11/commands/npm-audit/#audit-signatures), checks the verified provenance against the repository, workflow, commit and original run, then runs `miopa --version`. Staging (`bootstrap`) does not trigger this job.
+
+Only the checks retry while npm catches up or a transient error occurs (up to 25 attempts, 15 seconds apart, within a 15-minute job). A digest or signature mismatch stops verification immediately. **A failed verification does not undo publication.** If the package is published, use **Actions → Verify public npm installation → Run workflow** on `main`. Enter the version without `v` and the numeric ID from the original Publish Miopa run URL. This never republishes. If `latest` has advanced, the manual check verifies the pinned release and reports the newer name-only install separately without running that newer CLI.
+
 ## Recovery
 
 - Rejecting npm approval leaves the GitHub release public. A new request requires a new approval. Check npm and pending stages before retrying. Do not rerun a publishing job.
@@ -93,6 +99,16 @@ Compare `npm view miopa@X.Y.Z dist.integrity` with `archive.integrity` in the me
 登録済みの場合は npm の [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) で GitHub Actions を選び、所有者に `iwizsophy`、リポジトリに `miopa`、ワークフローに `publish.yml`、環境に `npm` を指定してください。`npm publish` による直接公開を許可し、2要素認証を必須にして従来のトークンによる公開を禁止します。設定を有効にするには2日以内に `publish` での公開が必要です。次のリリースに合わせて設定してください。
 
 公開後は `npm view miopa@X.Y.Z dist.integrity` の結果をメタデータの `archive.integrity` と照合します。
+
+### npm からのインストールを検証する
+
+`publish` が成功すると、[Verify public npm installation](./.github/workflows/verify-published.yml) が読み取り専用の権限で動きます。対象は Windows と Linux で、Node.js 26 と npm 12 を使います。初回公開の申請（`bootstrap`）は対象外です。
+
+検証ジョブはタグのコミット、GitHub の添付ファイル、承認済みのハッシュ値を照合します。`miopa@X.Y.Z` と `miopa` を別々の空のディレクトリにインストールし、それぞれ新しいキャッシュを使います。インストールスクリプトは無効です。取得したファイルのハッシュ値を照合し、[npm audit signatures](https://docs.npmjs.com/cli/v11/commands/npm-audit/#audit-signatures) で署名を検証します。検証済みの来歴に記録されたリポジトリ、ワークフロー、コミット、配信時の実行 ID が一致したら、`miopa --version` で起動を確認します。
+
+npm への反映を待つ場合や一時的な通信障害の場合は、検証だけを 15 秒間隔で最大 25 回試します。ジョブの上限は 15 分です。ハッシュ値や署名が一致しない場合は直ちに終了します。
+
+**検証に失敗しても npm への配信は取り消されません。** 公開済みなら **Actions → Verify public npm installation → Run workflow** で `main` を選んでください。先頭の `v` を外したバージョン番号と、配信した Publish Miopa の実行 URL にある数字の ID を入力します。この操作で再配信されることはありません。`latest` がすでに更新されていれば、指定したバージョンを検証し、名前だけで取得した新しいバージョンは番号を別に報告します。新しい方の CLI は実行しません。
 
 ### 途中で止まったとき
 

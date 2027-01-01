@@ -14,6 +14,7 @@ const releaseAdvice = {
   RELEASE_REPOSITORY_MISMATCH: "Check the target repository and keep one repository per release directory.",
   RELEASE_PATTERN_MISMATCH: "Use an assetPattern that matches exactly one .tgz for this package.",
   RELEASE_INCOMPLETE: "Provide the complete directory with all eligible packages and their metadata for this tag.",
+  RELEASE_PUBLISHED_SKIPPED: "Resolve local release failures and rerun verification with --published.",
   RELEASE_METADATA_MISSING: "Run miopa generate-metadata on the final archive and include the resulting .tgz.metadata.json.",
   RELEASE_METADATA_INVALID: "Compare the metadata with the trusted archive and regenerate the pair from the intended build.",
   GITHUB_METADATA_MISSING: "Ask the dependency publisher to supply matching .tgz.metadata.json, or review the dependency separately.",

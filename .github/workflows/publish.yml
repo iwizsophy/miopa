@@ -199,3 +199,15 @@ jobs:
         if: inputs.operation == 'publish'
         shell: bash
         run: npm publish "./release/miopa-$VERSION.tgz" --ignore-scripts --access public --provenance --registry=https://registry.npmjs.org/
+
+  verify-published:
+    needs: [ci, publish]
+    if: inputs.operation == 'publish' && needs.publish.result == 'success'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/verify-published.yml
+    with:
+      version: ${{ needs.ci.outputs.version }}
+      publish_run: ${{ format('{0}', github.run_id) }}
+      archive_sha256: ${{ needs.ci.outputs.archive-sha256 }}

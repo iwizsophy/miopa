@@ -50,7 +50,7 @@ describe("policy validate --min-client", () => {
     await save("miopa.policy.json", policy({ requireAttestation: value }));
     const ordinary = await runPolicyReview(["validate", "--json"], root);
     expect(JSON.parse(ordinary.lines[0])).toEqual({ revision: 2, expiresAt: null, exitCode: 0 });
-    for (const baseline of ["0.15.0", "0.16.0", "0.17.0", version]) {
+    for (const baseline of ["0.15.0", "0.16.0", "0.17.0", "0.18.0", version]) {
       const result = await runPolicyReview([...validate, baseline, "--json"], root);
       const incompatible = value !== undefined && baseline === "0.15.0";
       expect(result.exitCode).toBe(incompatible ? 1 : 0);
@@ -84,8 +84,8 @@ describe("policy validate --min-client", () => {
   });
 });
 
-it("recognizes its own develop build even before the release version bump", async () => {
-  const development = "0.16.0-dev.1234";
+it.each(["0.18.0", "0.19.0"])("distinguishes the %s development build from stable releases", async base => {
+  const development = base + "-dev.1234";
   vi.resetModules();
   vi.doMock("../package.json", () => ({ version: development }));
   try {
@@ -96,6 +96,12 @@ it("recognizes its own develop build even before the release version bump", asyn
     expect(JSON.parse(report.lines[0])).toMatchObject({
       clientVersion: development, status: "COMPATIBLE", requiredVersion: "0.16.0", actions: [], exitCode: 0
     });
+    const { commandRequirement } = await import("../src/command-compatibility.js");
+    const requirements = [commandRequirement("release verify --published", 1)];
+    expect(compatibilityReport(development, requirements, true).exitCode).toBe(0);
+    expect(compatibilityReport("0.18.0", requirements, true).exitCode).toBe(1);
+    if (base === "0.19.0") expect(compatibilityReport("0.19.0", requirements, true).exitCode).toBe(0);
+    expect(compatibilityReport(base + "-dev.1235", requirements, true).exitCode).toBe(2);
   } finally {
     vi.doUnmock("../package.json");
     vi.resetModules();
@@ -287,4 +293,95 @@ it.each([{ args: [] }, { args: ["--json"] }])("handles --version with $args", as
     log.mockRestore();
     error.mockRestore();
   }
+});
+
+describe("doctor --upgrade --require-command", () => {
+  async function diagnose(baseline: string, ...commands: string[]) {
+    const result = await runDoctor(["--upgrade", "--from", baseline, "--json",
+      ...commands.flatMap(command => ["--require-command", command])], root);
+    expect(result.lines.join()).not.toContain("SECRET");
+    return JSON.parse(result.lines[0]);
+  }
+
+  it("reports individual requirements alongside config, policy and project checks without executing input", async () => {
+    await save("package-lock.json", npm);
+    await save("policy.json", policy({ requireAttestation: true }));
+    const args = ["--upgrade", "--from", "0.17.0", "--project", ".", "--policy-file", "policy.json",
+      "--require-command", "miopa check --offline", "--require-command", "check --offline --require-local"];
+    const result = await runDoctor([...args, "--json"], root);
+    expect(JSON.parse(result.lines[0])).toMatchObject({
+      status: "INCOMPATIBLE", exitCode: 1, requiredVersion: "0.18.0", checks: [
+        { source: "config", status: "COMPATIBLE" }, { source: "policy", status: "COMPATIBLE" },
+        { source: "lockfile", status: "COMPATIBLE" }, { source: "command", index: 1, status: "COMPATIBLE" },
+        { source: "command", index: 2, command: "check --offline --require-local", status: "INCOMPATIBLE",
+          features: [{ code: "CLI_COMMAND" }, { code: "CLI_OPTION", path: "check --require-local", requiredVersion: "0.18.0" }] }
+      ]
+    });
+    expect((await runDoctor(args, root)).lines.join("\n")).toContain("check --require-local requires 0.18.0");
+    expect(await diagnose("0.18.0", "check --offline --require-local")).toMatchObject({ exitCode: 0, status: "COMPATIBLE" });
+  });
+
+  it.each([
+    ["0.15.0", "0.16.0", "check --preview-verification --check-github"],
+    ["0.15.0", "0.16.0", "doctor --check-github --preview-verification --json"],
+    ["0.15.0", "0.16.0", "policy verify --repository --public-key"],
+    ["0.16.0", "0.17.0", "doctor --upgrade --from --json"],
+    ["0.16.0", "0.17.0", "miopa --version"],
+    ["0.16.0", "0.17.0", "cache prepare --projects --plan"],
+    ["0.16.0", "0.17.0", "policy validate --min-client"],
+    ["0.16.0", "0.17.0", "check --stats"],
+    ["0.17.0", "0.18.0", "run --allow-cached-github"],
+    ["0.17.0", "0.18.0", "cache prepare --projects --apply --until"]
+  ])("distinguishes %s from %s for %s", async (older, minimum, requirement) => {
+    expect(await diagnose(older, requirement)).toMatchObject({ exitCode: 1, requiredVersion: minimum });
+    expect(await diagnose(minimum, requirement)).toMatchObject({ exitCode: 0, requiredVersion: minimum });
+  });
+
+  it.each([
+    ["0.18.0", 1, "INCOMPATIBLE"], ["0.19.0", 0, "COMPATIBLE"], ["0.19.1", 2, "UNCONFIRMED"]
+  ] as const)("checks both new options against %s", async (baseline, exitCode, status) => {
+    const result = await diagnose(baseline, "release verify --published --repository", "doctor --upgrade --require-command");
+    expect(result).toMatchObject({ exitCode, status, requiredVersion: "0.19.0", checks: [
+      {}, { status }, { status }
+    ] });
+  });
+
+  it("accepts reviewed combinations back to the first known baseline", async () => {
+    const commands = ["doctor --plan --json", "doctor --setup --require-running --check-npm", "run --project",
+      "generate-allowlist --plan --projects --json", "cache verify", "cache repair --apply", "cache list --json",
+      "cache prune --projects --keep-latest", "generate-metadata", "release verify --check-dependencies --projects",
+      "release impact --projects", "check --lockfile --policy-file --check-npm", "policy diff --base --lockfile",
+      "status --json", "diff --base --project"];
+    expect(await diagnose("0.15.0", ...commands)).toMatchObject({ exitCode: 0, requiredVersion: "0.15.0" });
+  });
+
+  it.each(["check --require-local", "check --offline --check-github", "check --offline --offline",
+    "check --offline --preview-verification", "check --projects --manager", "check --check-npm",
+    "check --verify-archives --policy-file", "check --fresh-github --offline", "check --preview-verification --registry",
+    "check --manager npm", "check --lockfile=SECRET", "check --config SECRET", "check --stats\nSECRET",
+    "doctor --check-github --json", "doctor --preview-verification", "doctor --setup --plan",
+    "doctor --upgrade --projects --project", "doctor --check-npm", "cache prepare --apply --plan",
+    "release verify --published --check-dependencies", "release verify --published --projects",
+    "generate-allowlist --projects", "generate-allowlist --plan --projects --logs", "policy diff --lockfile --projects", "cache unknown", "check --future",
+    "miopa", "toString", "check --__proto__", "check ; echo SECRET", "check && touch SECRET",
+    "run -- npm ci", "run $(touch SECRET)", "check --stats | echo SECRET"])("leaves %s unconfirmed", async input => {
+    expect(await diagnose("0.15.0", "check --stats", input)).toMatchObject({
+      exitCode: 2, status: "UNCONFIRMED", checks: [{}, { status: "INCOMPATIBLE" },
+        { source: "command", index: 2, status: "UNCONFIRMED", features: [], error: expect.any(String) }]
+    });
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it("does not infer support for untested versions or relax validation for other options", async () => {
+    const untested = await diagnose("0.18.1", "check --offline");
+    expect(untested).toMatchObject({ status: "UNCONFIRMED", exitCode: 2 });
+    expect(untested.actions.join()).not.toContain("Update Miopa");
+    const repeated = await diagnose("0.18.0", "miopa   check --offline", "check --offline");
+    expect(repeated.checks.slice(1)).toMatchObject([
+      { command: "check --offline", index: 1 }, { command: "check --offline", index: 2 }
+    ]);
+    expect((await doctor("--require-command", " ")).exitCode).toBe(2);
+    expect((await doctor("--require-command", "check", "--from", "0.18.0")).exitCode).toBe(2);
+    expect((await doctor("--require-command", "check", "--config", "SECRET", "--config", "x")).exitCode).toBe(2);
+  });
 });

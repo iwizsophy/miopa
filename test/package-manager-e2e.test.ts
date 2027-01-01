@@ -835,8 +835,13 @@ describe.sequential("package manager compatibility e2e", () => {
             projects: [{ name: "consumer", lockfile: path.relative(root, path.join(cwd, "package-lock.json")) }]
           }));
           const inputs = ["--projects", "projects.json", "--config", "imports.json", "--json"];
-          const upgrade = await cli(["doctor", "--upgrade", "--from", pkg.version, ...inputs]);
-          expect(JSON.parse(upgrade.stdout)).toMatchObject({ status: "COMPATIBLE", clientVersion: pkg.version });
+          const upgrade = await cli(["doctor", "--upgrade", "--from", pkg.version, ...inputs,
+            "--require-command", "check --offline --require-local", "--require-command", "cache prepare --plan --until"]);
+          expect(JSON.parse(upgrade.stdout)).toMatchObject({ status: "COMPATIBLE", clientVersion: pkg.version,
+            requiredVersion: "0.18.0", checks: expect.arrayContaining([
+              expect.objectContaining({ source: "command", index: 1, status: "COMPATIBLE" }),
+              expect.objectContaining({ source: "command", index: 2, status: "COMPATIBLE" })
+            ]) });
           const planned = JSON.parse((await cli(["cache", "prepare", "--plan", ...inputs])).stdout);
           expect(planned).toMatchObject({ entries: [], committed: false, exitCode: 0 });
           const prepared = await cli(["cache", "prepare", "--apply", planned.planId, ...inputs]);
