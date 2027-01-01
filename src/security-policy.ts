@@ -24,8 +24,12 @@ export type SecurityOptions = PartialWaits & {
 export type MalwarePolicy = Required<Omit<NonNullable<SecurityOptions["malware"]>, "historyDays">> & {
   historyDays?: number;
 };
+// Only the compiled policy needs a matcher. Do not expose semver's
+// implementation type through the declarations for StartCommandOptions.
+type DeniedRange = { readonly raw: string; test(version: string): boolean };
+
 export type SecurityPolicy = PartialWaits & {
-  denylist: ReadonlyMap<string, semver.Range>;
+  denylist: ReadonlyMap<string, DeniedRange>;
   minimumMs: number;
   exceptions: Set<string>;
   malware?: MalwarePolicy;

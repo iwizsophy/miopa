@@ -15,7 +15,13 @@ Use `check` to inspect the locked versions in one or more projects. Use `diff` t
 
 Run `miopa check` in the consuming project before `npm ci` or `pnpm install --frozen-lockfile`. Miopa reads the installed client's settings and checks the route and download policy for each locked version, including transitive dependencies. You can run it with the server stopped. For pnpm, [check the lockfile format](./getting-started.md#check-the-pnpm-lockfile-format) first.
 
-If you use a shared policy, a regular check needs a valid saved copy. On a new machine, run `miopa update-policy` in the server directory (`../gate` here) first. [The setup check](./getting-started.md#check-a-new-workstation-or-ci-runner) reads the policy without saving it.
+If you use a shared policy, a regular check needs the valid copy saved on this machine. `--check-github` checks release availability and leaves that policy unchanged. To check against a new revision, run `miopa update-policy` in the server directory (`../gate` here) first. Do this on a new machine too. [The setup check](./getting-started.md#check-a-new-workstation-or-ci-runner) reads the policy without saving it.
+
+If the npm cache or pnpm store still contains a suspended version, the client may reinstall it without contacting Miopa. To check for suspensions before installation, use `miopa run --server-dir ../gate -- npm ci` or `miopa run --server-dir ../gate -- pnpm install --frozen-lockfile`.
+
+`miopa run` checks the shared policy at startup. If the result differs from `check`, compare the reported revisions. When the active policy suspends a locked version, `run` reports `VERSION_SUSPENDED` and exits with code 1 before starting npm or pnpm. Files already installed stay on disk.
+
+If the temporary server cannot start, for example because its port is busy, `run` exits with code 2. Check the diagnostic before retrying.
 
 ```sh
 miopa check --server-dir ../gate

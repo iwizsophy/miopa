@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import os from "node:os";
@@ -34,6 +34,21 @@ async function listen(port = 0) {
   return { port: address.port, close: () => new Promise<void>(resolve => server.close(() => resolve())) };
 }
 
+// Several real CLI launches must reuse the port written into .npmrc. Pick
+// below the default Linux and Windows ephemeral ranges so parallel tests
+// binding port 0 cannot claim it between launches. Never retry a Miopa run.
+async function clientPort() {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const candidate = await listen(randomInt(16_384, 32_768));
+      await candidate.close();
+      return candidate.port;
+    } catch (error) {
+      if (attempt >= 9 || !["EADDRINUSE", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+  }
+}
+
 describe.sequential("miopa run", { timeout: 30_000 }, () => {
   let root: string, project: string, server: string, gate: string, port: number;
   const file = (dir: string, name: string, value: unknown) =>
@@ -49,14 +64,13 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
     project = path.join(root, "app");
     server = path.join(root, "server");
     await Promise.all([mkdir(project), mkdir(server)]);
-    const available = await listen();
-    port = available.port;
-    await available.close();
+    port = await clientPort();
     gate = "http://" + local + ":" + port + "/";
     for (const key of Object.keys(process.env)) if (/^(?:miopa_|npm_config_|pnpm_config_)/i.test(key)) vi.stubEnv(key, undefined);
     for (const [key, value] of Object.entries({
       PATH: path.resolve("node_modules/.bin") + path.delimiter + process.env.PATH,
-      HOME: root, USERPROFILE: root, LOCALAPPDATA: root, XDG_DATA_HOME: root, XDG_CACHE_HOME: root,
+      HOME: root, USERPROFILE: root, LOCALAPPDATA: root,
+      XDG_CONFIG_HOME: root, XDG_DATA_HOME: root, XDG_CACHE_HOME: root, XDG_STATE_HOME: root,
       npm_config_userconfig: path.join(root, "user.npmrc"), npm_config_globalconfig: path.join(root, "global.npmrc"),
       npm_config_cache: path.join(root, "cache"), npm_config_update_notifier: "false", npm_config_fetch_retries: "0",
       npm_config_audit: "false", npm_config_fund: "false", pnpm_config_store_dir: path.join(root, "store"),
@@ -254,7 +268,43 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
   });
 
   it.each([["npm", npm], ["pnpm", pnpm]] as const)(
+    "stops before real %s can reuse a warm store after a shared suspension", async (client, args) => {
+      vi.spyOn(Date, "now").mockReturnValue(Date.now());
+      const { state, strict, doc, integrity, paths, other, api } = await distribution(root, name);
+      await releaseProject(client, integrity);
+      await config({ sharedPolicy: strict });
+      const invoke = () => run(...args, "--ignore-scripts");
+      expect(await invoke(), output()).toBe(0);
+      const installed = path.join(project, "node_modules", name, "package.json");
+      expect(JSON.parse(await readFile(installed, "utf8"))).toMatchObject({ name, version });
+      const install = vi.spyOn(installer, "install");
+      paths.length = 0;
+      state.document = { ...doc, revision: doc.revision + 1,
+        suspendedVersions: { [name]: { [version]: { reason: "Withdrawn" } } } };
+      // check reads the accepted revision even with --check-github. run
+      // refreshes the policy before inspecting or starting the real client.
+      const check = async () => {
+        const report = await runCheck(["--server-dir", server, "--check-github", "--manager", client, "--json"], project);
+        return JSON.parse(report.lines[0]);
+      };
+      expect(await check()).toMatchObject({ exitCode: 0, policyRevision: doc.revision });
+      expect(await invoke(), output()).toBe(1);
+      expect(output()).toContain("VERSION_SUSPENDED");
+      expect(await check()).toMatchObject({
+        exitCode: 1, policyRevision: doc.revision + 1,
+        packages: [{ name, version, status: "BLOCK", reasonCode: "VERSION_SUSPENDED" }]
+      });
+      expect(install).not.toHaveBeenCalled();
+      expect(paths).not.toContain(api + "/assets/11");
+      expect(other).toEqual([]);
+      expect(JSON.parse(await readFile(installed, "utf8"))).toMatchObject({ name, version });
+    });
+
+  it.each([["npm", npm], ["pnpm", pnpm]] as const)(
     "matches the preview and stops before real %s starts with warm caches and rejected evidence", async (client, args) => {
+      // A backwards clock step independently invalidates an active policy.
+      // Only change the proof in this comparison, leaving real client timers running.
+      vi.spyOn(Date, "now").mockReturnValue(Date.now());
       const { state, source, strict, integrity, paths, other, api } = await distribution(root, name);
       await releaseProject(client, integrity);
       const preview = async () => {
@@ -277,12 +327,12 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
       state.commit = "f".repeat(40);
       const bad = await preview();
       expect(bad).toMatchObject({ exitCode: 1, packages: [{ currentStatus: "PASS", status: "BLOCK", reasonCode: "GITHUB_ATTESTATION_INVALID" }] });
-      expect(await invoke()).toBe(bad.exitCode);
+      expect(await invoke(), output()).toBe(bad.exitCode);
       expect(output()).toContain("GITHUB_ATTESTATION_INVALID");
       state.signature = "invalid";
       const denied = await preview();
       expect(denied).toMatchObject({ exitCode: 1, packages: [{ reasonCode: "POLICY_SIGNATURE_INVALID" }] });
-      expect(await invoke()).toBe(denied.exitCode);
+      expect(await invoke(), output()).toBe(denied.exitCode);
       expect(output()).toContain("POLICY_SIGNATURE_INVALID");
       expect(install).not.toHaveBeenCalled();
       expect(paths).not.toContain(api + "/assets/11");
@@ -290,6 +340,25 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
       expect(output()).not.toContain("secret-");
       expect(JSON.parse(await readFile(installed, "utf8"))).toMatchObject({ name, version });
     });
+
+  it("stops before launching pnpm if the clock moves behind the policy check during startup", async () => {
+    const checked = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(checked);
+    const { strict, api, integrity, paths } = await distribution(root, name);
+    await releaseProject("pnpm", integrity);
+    await config({ sharedPolicy: strict });
+    const github = fetch;
+    vi.stubGlobal("fetch", async (input: URL, init: RequestInit) => {
+      if (new URL(input).pathname === api) clock.mockReturnValue(checked - 1);
+      return github(input, init);
+    });
+    const install = vi.spyOn(installer, "install");
+    expect(await run(...pnpm, "--ignore-scripts"), output()).toBe(2);
+    expect(paths).toContain(api);
+    expect(Date.now()).toBe(checked - 1);
+    expect(output()).toContain("Cannot start the temporary Miopa");
+    expect(install).not.toHaveBeenCalled();
+  });
 
   it("passes through a real npm script exit and removes server credentials from the child", async () => {
     await file(project, "package.json", { name: "app", scripts: { postinstall: "node probe.cjs" } });
@@ -310,8 +379,11 @@ describe.sequential("miopa run", { timeout: 30_000 }, () => {
     const busy = await listen(port);
     const inspect = vi.spyOn(manager, "inspectClient");
     try {
-      expect(await run(...npm)).toBe(2);
-      expect(output()).toContain("already in use");
+      for (const client of [npm, pnpm]) {
+        vi.mocked(console.error).mockClear();
+        expect(await run(...client)).toBe(2);
+        expect(output()).toContain("already in use");
+      }
       expect(await readFile(path.join(server, "requests.jsonl"), "utf8")).toBe("previous install\n");
     } finally { await busy.close(); }
     await config({ host: "0.0.0.0" });

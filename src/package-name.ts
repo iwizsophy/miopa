@@ -84,6 +84,6 @@ export function extractRequestPackageName(pathname: string): string | null {
 
 export function encodeMetadataRequestPath(packageName: string): string {
   return packageName.startsWith("@")
-    ? `/${packageName.replace("/", "%2F")}`
+    ? `/${packageName.replaceAll("/", "%2F")}`
     : `/${packageName}`;
 }
