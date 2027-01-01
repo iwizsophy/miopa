@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,9 +97,14 @@ describe("release boundaries", () => {
       for (const file of ["example.cts", "example.mts"]) {
         writeFileSync(join(dir, file), 'import { example } from "fixture-parent"; const value: string = example();');
       }
-      expect(() => compileConsumer(dir)).toThrow(/outside its installation.*fixture-parent/);
+      // Reproduce Windows runners' short temp paths when the volume supports them.
+      const workdir = process.platform === "win32"
+        ? execFileSync("cmd.exe", ["/d", "/u", "/c", "for %I in (.) do @echo %~fsI"],
+          { cwd: dir, encoding: "utf16le", windowsHide: true }).trim()
+        : dir;
+      expect(() => compileConsumer(workdir)).toThrow(/outside its installation.*fixture-parent/);
       writeFileSync(join(dependency, "index.d.ts"), "export function example(): string;");
-      compileConsumer(dir);
+      compileConsumer(workdir);
       expect(readFileSync(join(dir, "example.mjs"), "utf8")).toContain("fixture-parent");
       expect(readFileSync(join(dir, "example.cjs"), "utf8")).toContain("fixture-parent");
     } finally {
