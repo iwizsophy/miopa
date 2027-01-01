@@ -61,7 +61,7 @@ function compareSecurity(old: SecurityPolicy | undefined, next: SecurityPolicy |
   }
   for (const [name, range] of old.denylist) {
     const blocked = next?.denylist.get(name);
-    if (!blocked || !semver.subset(range, blocked, { includePrerelease: true })) {
+    if (!blocked || !semver.subset(range.raw, blocked.raw, { includePrerelease: true })) {
       changes.push({ code: "DENYLIST_WEAKENED", subject: name, reason: "Previously blocked versions may be permitted." });
     }
   }

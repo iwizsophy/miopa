@@ -11,6 +11,7 @@ import { expect, it, vi } from "vitest";
 import { resolveStartCommandOptions } from "../src/config";
 import { runGenerateMetadata } from "../src/release-metadata";
 import { createServer } from "../src/server";
+import { probe } from "../src/status-probe";
 
 const ui = "@company/ui";
 const api = "@company/api";
@@ -37,9 +38,10 @@ async function makeRelease(root: string, id: number, name: string, version: stri
 
 function clientOptions(cwd: string) {
   const inherited = Object.entries(process.env).filter(([key]) =>
-    !/^(npm_config_|pnpm_|GH_TOKEN$|GITHUB_TOKEN$|HOME$|USERPROFILE$|LOCALAPPDATA$)/i.test(key));
+    !/^(XDG_(CONFIG|DATA|CACHE|STATE)_HOME$|npm_config_|pnpm_|GH_TOKEN$|GITHUB_TOKEN$|HOME$|USERPROFILE$|LOCALAPPDATA$)/i.test(key));
   const env = {
     ...Object.fromEntries(inherited), HOME: cwd, USERPROFILE: cwd, LOCALAPPDATA: cwd,
+    XDG_CONFIG_HOME: cwd, XDG_DATA_HOME: cwd, XDG_CACHE_HOME: cwd, XDG_STATE_HOME: cwd,
     CI: "true", NO_UPDATE_NOTIFIER: "1", npm_config_update_notifier: "false",
     npm_config_cache: path.join(cwd, "cache"), npm_config_fetch_retries: "0",
     npm_config_userconfig: path.join(cwd, "user.npmrc"), npm_config_globalconfig: path.join(cwd, "global.npmrc")
@@ -54,8 +56,10 @@ function runNpm(cwd: string, args: string[]) {
   return promisify(execFile)(npm, [...prefix, ...args], clientOptions(cwd));
 }
 
-async function install(manager: "npm" | "pnpm", cwd: string, registry: string, frozen = false) {
+async function install(manager: "npm" | "pnpm", cwd: string, registry: string, mode: "solve" | "frozen" | "offline" = "solve") {
+  const frozen = mode !== "solve";
   const flags = ["--registry", registry, "--ignore-scripts"];
+  if (mode === "offline") flags.push("--offline");
   if (manager === "pnpm") {
     await promisify(execFile)(process.execPath, [
       require.resolve("pnpm/bin/pnpm.mjs"), "install", ...flags, "--store-dir", path.join(cwd, "store"),
@@ -117,6 +121,10 @@ it.each(["npm", "pnpm"] as const)("%s rejects a frozen suspended dependency but 
     vi.stubEnv("GH_TOKEN", "fixture-token");
     vi.stubEnv("MIOPA_RELEASE_CACHE_DIR", path.join(root, "gate-cache"));
     vi.stubEnv("MIOPA_POLICY_CACHE_DIR", path.join(root, "policy-cache"));
+    // The server schedules its first refresh during startup. Anchor both
+    // sides of that boundary to the same clock, even after a host clock step.
+    const checked = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(checked);
     const releases = await Promise.all(["1.0.0", "1.1.0"].map((v, i) => makeRelease(root, i + 1, core, v)));
     let revision = 1;
     const { downloads, unexpected } = serveReleases(releases, () => ({
@@ -125,8 +133,14 @@ it.each(["npm", "pnpm"] as const)("%s rejects a frozen suspended dependency but 
       }, ...(revision === 2 && { suspendedVersions: { [core]: { "1.1.0": { reason: "Defect" } } } })
     }));
     const options = await resolveStartCommandOptions(["--mode", "through"], root);
-    app = await createServer({ ...options, sharedPolicy: { repository: "team/policy", refreshMinutes: 1 } });
+    const sharedPolicy = { repository: "team/policy", refreshMinutes: 1 };
+    app = await createServer({ ...options, sharedPolicy });
+    const responses: { url: string; status: number }[] = [];
+    app.addHook("onResponse", async (request, reply) => {
+      responses.push({ url: request.url, status: reply.statusCode });
+    });
     const registry = await app.listen({ host: "127.0.0.1", port: 0 });
+    const status = () => probe({ ...options, sharedPolicy, host: "127.0.0.1", port: Number(new URL(registry).port) });
     const file = manager === "npm" ? "package-lock.json" : "pnpm-lock.yaml";
     const fresh = async () => {
       const dir = await mkdtemp(path.join(root, "client-"));
@@ -140,18 +154,48 @@ it.each(["npm", "pnpm"] as const)("%s rejects a frozen suspended dependency but 
     const lock = await readFile(path.join(first, file), "utf8");
     const control = await fresh();
     await writeFile(path.join(control, file), lock);
-    await install(manager, control, registry, true);
+    responses.length = 0;
+    await install(manager, control, registry, "frozen");
     expect(await installed(control)).toBe("1.1.0");
+    const archive = responses.find(r => r.url.endsWith(".tgz") && r.status === 200);
+    expect(archive, JSON.stringify(responses)).toBeDefined();
     const replay = await fresh();
     await writeFile(path.join(replay, file), lock);
     downloads.length = 0;
     revision++;
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
-    // pnpm can reject the missing metadata before requesting the tarball.
-    await expect(install(manager, replay, registry, true)).rejects.toThrow(
-      manager === "npm" ? /E404/ : /ERR_PNPM_(TARBALL_URL_MISMATCH|FETCH_404)/
-    );
+    const due = checked + sharedPolicy.refreshMinutes * 60_000;
+    clock.mockReturnValue(due - 1);
+    expect((await app.inject(archive!.url)).statusCode).toBe(200);
+    expect(await status()).toMatchObject({ delivery: "ACTIVE", revision: 1, checked });
+    clock.mockReturnValue(due);
+    expect(await status()).toMatchObject({ delivery: "REFRESH_DUE", revision: 1 });
+    responses.length = 0;
+    const error = await install(manager, replay, registry, "frozen").then(() => undefined, (e: Error & { code?: number }) => e);
+    const active = await status();
+    const installedVersion = await installed(replay).catch(e => {
+      if (e.code !== "ENOENT") throw e;
+      return null;
+    });
+    const trace = JSON.stringify({ manager, store: "empty", active, responses, installedVersion,
+      exit: error ? error.code : 0 });
+    expect(error?.code, trace).toBeGreaterThan(0);
+    expect(active, trace).toMatchObject({ delivery: "ACTIVE", revision: 2, checked: due, suspendedCount: 1 });
+    expect(installedVersion, trace).toBeNull();
+    expect(error?.message, trace).toMatch(manager === "npm" ? /E404/ : /ERR_PNPM_(TARBALL_URL_MISMATCH|FETCH_404)/);
+    // pnpm may reject metadata without fetching the tarball. Also exercise
+    // the exact previously permitted URL, independently of the client's store.
+    expect(responses.some(r => r.url.endsWith(".tgz") && r.status === 200), trace).toBe(false);
+    expect((await app.inject(archive!.url)).statusCode, trace).toBe(404);
     expect(await readFile(path.join(replay, file), "utf8")).toBe(lock);
+
+    // A raw client can restore a withdrawn version from its own store without
+    // making a request. Prove the source by removing the installed tree first.
+    await rm(path.join(control, "node_modules"), { recursive: true, maxRetries: 4 });
+    responses.length = 0;
+    await install(manager, control, registry, "offline");
+    expect(await installed(control)).toBe("1.1.0");
+    expect(responses).toEqual([]);
+
     const solved = await fresh();
     await install(manager, solved, registry);
     expect(await installed(solved)).toBe("1.0.0");
@@ -214,7 +258,7 @@ it("lists paired versions with npm view before fresh name-only and pinned instal
     await writeFile(path.join(replay, "package-lock.json"), lock);
     releases[1].tag.assets = [releases[1].json];
     downloads.length = 0;
-    await expect(install("npm", replay, registry, true)).rejects.toMatchObject({ stderr: expect.stringContaining("E404") });
+    await expect(install("npm", replay, registry, "frozen")).rejects.toMatchObject({ stderr: expect.stringContaining("E404") });
     expect(await readFile(path.join(replay, "package-lock.json"), "utf8")).toBe(lock);
     const now = await runNpm(replay, ["view", core, "versions", "--json", "--registry", registry]);
     expect(JSON.parse(now.stdout).sort()).toEqual(["1.0.0", "1.2.0"]);
@@ -323,7 +367,7 @@ it.each([
     expect(downloads).not.toContain(core + "@1.6.0");
     assetLookups.length = 0;
     jsonDownloads.length = 0;
-    await install(manager, replay, registry, true);
+    await install(manager, replay, registry, "frozen");
     checkTree(replay);
     expect(await readFile(path.join(replay, lockfile), "utf8")).toBe(lock);
     expect(downloads).toContain(core + "@1.6.0");

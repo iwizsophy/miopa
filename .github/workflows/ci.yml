@@ -95,6 +95,9 @@ jobs:
             sha256sum "$archive" "$archive.metadata.json"
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Audit both locks and check the installed API from a clean project
+        id: verify-package
+        run: npm run verify:package -- release/*.tgz
       - name: Test publishing and installing inside the runner
         shell: bash
         run: |

@@ -74,24 +74,12 @@ async function runCommand(
   }
 ): Promise<CommandResult> {
   return await new Promise<CommandResult>((resolve, reject) => {
-    const windowsCommand =
-      process.platform === "win32"
-        ? (process.env.ComSpec ?? "cmd.exe")
-        : command;
-    const windowsArgs =
-      process.platform === "win32"
-        ? [
-            "/d",
-            "/s",
-            "/c",
-            [command, ...args]
-              .map((value) =>
-                /[\s"&()^<>|]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value
-              )
-              .join(" ")
-          ]
-        : args;
-    const child = spawn(windowsCommand, windowsArgs, {
+    // Pass the original argument vector directly, including paths with spaces.
+    const windows = process.platform === "win32";
+    const npm = process.env.npm_execpath || path.resolve(path.dirname(process.execPath), "node_modules/npm/bin/npm-cli.js");
+    const cli = command === "npx" ? path.join(path.dirname(npm), "npx-cli.js") : npm;
+    const child = spawn(windows ? process.execPath : command, windows ? [cli, ...args] : args, {
+      windowsHide: true,
       cwd: options.cwd,
       env: sanitizeEnv(options.env),
       stdio: ["ignore", "pipe", "pipe"]
@@ -236,7 +224,7 @@ async function createFixtureRegistry(workspaceRoot: string, packages: FixturePac
               integrity: mismatchIntegrityVersions.get(packageName)?.has(version)
                 ? "sha512-AAAAAAAA"
                 : payload.integrity,
-              tarball: `${baseUrl}${packageName.replace("/", "%2F")}/-/${payload.tarballFileName}`
+              tarball: `${baseUrl}${packageName.replaceAll("/", "%2F")}/-/${payload.tarballFileName}`
             },
             name: packageName,
             version
