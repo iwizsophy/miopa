@@ -17,7 +17,8 @@ import { readReviewFile } from "./diff-git";
 import { applyPolicy, parsePolicy, policyReadOptions, type EffectiveOptions, type PolicyDocument } from "./policy-document";
 import { cachedWorkstation, previewReservations, workstationNames } from "./policy-store";
 import { inspectClient } from "./doctor-client";
-import { inspectionArgs, inspectionOptions, projectInput, readProjectLock } from "./inspection";
+import { checkOptions } from "./check-options";
+import { projectInput, readProjectLock } from "./inspection";
 import { parseInspectionLock, type LockedPackage } from "./inspection-lock";
 import { type LocalPackages, localTarballMarker, readRegularFile } from "./local-packages";
 import { matchesLockIntegrity } from "./lock-integrity";
@@ -132,23 +133,6 @@ async function batch(rows: LockedPackage[], context: Context, candidate?: Policy
   await Promise.all(Array.from({ length: Math.min(context.verifyArchives ? 2 : 6, rows.length) }, worker));
   context.signal?.throwIfAborted();
   return next === rows.length ? results : undefined;
-}
-
-function checkOptions(args: string[]) {
-  const values = inspectionArgs(args, {
-    ...inspectionOptions, projects: { type: "string" }, "gate-url": { type: "string" }, registry: { type: "string" },
-    "policy-file": { type: "string" }, "check-npm": { type: "boolean" },
-    "preview-verification": { type: "boolean" }, "check-github": { type: "boolean" }, "fresh-github": { type: "boolean" },
-    "verify-archives": { type: "boolean" }, offline: { type: "boolean" }, "require-local": { type: "boolean" }, stats: { type: "boolean" }
-  });
-  if (values["require-local"] && !values.offline) throw new Error();
-  if (values["preview-verification"] && (values.offline || values["policy-file"] || values["fresh-github"] ||
-      values.registry || values["gate-url"])) throw new Error();
-  if (values.projects && (values.project || values.lockfile || values.manager)) throw new Error();
-  if (values["verify-archives"] && (values.offline || values["policy-file"])) throw new Error();
-  if (values.offline && (values["fresh-github"] || values["check-github"] || values["check-npm"])) throw new Error();
-  if (values["check-npm"] && !values["policy-file"]) throw new Error();
-  return values;
 }
 
 const expiredPolicy = checkError("POLICY_EXPIRED", "Candidate shared policy has expired.");

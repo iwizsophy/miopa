@@ -5,7 +5,7 @@ import type { StartCommandOptions } from "./types";
 
 // Keep this matrix explicit. A version number alone does not establish
 // support for an untested patch, prerelease or a future schema.
-const baselines = new Set(["0.15.0", "0.16.0", "0.17.0", clientVersion]);
+const baselines = new Set(["0.15.0", "0.16.0", "0.17.0", "0.18.0", clientVersion]);
 const changes = {
   SHARED_TRUST: "Older clients reject this workstation setting, even when disabled.",
   RELEASE_ATTESTATION: "Older clients reject the field even when it is false.",
@@ -18,10 +18,14 @@ export function feature(code: keyof typeof changes, path: string) {
 }
 
 export type CompatibilityInput = {
-  source: "config" | "policy" | "cachedPolicy" | "lockfile";
+  source: "config" | "policy" | "cachedPolicy" | "lockfile" | "command";
+  command?: string;
+  index?: number;
   project?: string;
   revision?: number;
-  features: ReturnType<typeof feature>[];
+  features: (ReturnType<typeof feature> | {
+    code: "CLI_COMMAND" | "CLI_OPTION"; path: string; requiredVersion: string; reason: string;
+  })[];
   error?: string;
 };
 
@@ -45,8 +49,10 @@ export function compatibilityReport(baseline: string, inputs: CompatibilityInput
   if (semver.valid(baseline) !== baseline) throw new Error();
   const known = baselines.has(baseline);
   // Develop packages can have the version of the previous release plus
-  // "-dev.<run>". The running binary supports every feature it checks.
-  const needsUpdate = (required: string) => baseline !== clientVersion && semver.lt(baseline, required);
+  // "-dev.<run>". Only that exact development build can stand in for new
+  // commands. A released baseline stays fixed even before our next version bump.
+  const currentDev = baseline === clientVersion && !!semver.prerelease(clientVersion);
+  const needsUpdate = (required: string) => !currentDev && semver.lt(baseline, required);
   const checks = inputs.map(input => {
     const incompatible = input.features.some(item => needsUpdate(item.requiredVersion));
     const status = !known || input.error ? "UNCONFIRMED" : incompatible ? "INCOMPATIBLE" : "COMPATIBLE";
@@ -62,15 +68,16 @@ export function compatibilityReport(baseline: string, inputs: CompatibilityInput
   const actions: string[] = [];
   if (!known) actions.push("No compatibility data for this client. Check the exact version on developer machines and CI.");
   if (inputs.some(input => input.error)) actions.push("Resolve unconfirmed inputs and run this check again before rollout.");
-  if (requiredVersion && (!known || needsUpdate(requiredVersion))) actions.push(
+  if (requiredVersion && known && needsUpdate(requiredVersion)) actions.push(
     "Update Miopa on developer machines and CI to at least " + requiredVersion + ". Check the installed version on each machine.",
-    "Recheck compatibility, then distribute the configuration, policy or lockfile."
+    inputs.some(item => item.source === "command") ? "Recheck the required commands before updating CI." :
+      "Recheck compatibility, then distribute the configuration, policy or lockfile."
   );
   const report = { ...policy, clientVersion, baseline, status, requiredVersion, checks, actions, exitCode };
   const lines = json ? [JSON.stringify(report)] : [
     "Miopa " + clientVersion + " | client " + baseline + " | " + status,
     ...checks.flatMap(item => [
-      [item.status, item.source, item.project, item.revision && "revision " + item.revision, item.error].filter(Boolean).join(" "),
+      [item.status, item.source, item.index, item.command, item.project, item.revision && "revision " + item.revision, item.error].filter(Boolean).join(" "),
       ...item.features.map(f => "  " + f.path + " requires " + f.requiredVersion + " [" + f.code + "] " + f.reason)
     ]),
     ...actions.map((action, i) => (i + 1) + ". " + action)

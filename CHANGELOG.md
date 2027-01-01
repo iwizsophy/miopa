@@ -2,6 +2,12 @@
 
 [日本語](#日本語)
 
+## Unreleased
+
+- Verify clean Windows and Linux installs after a stable npm update. Recheck an existing publish run without publishing again.
+- Use [`release verify --published`](./docs/github-releases.md#compare-the-published-files-with-the-build) to compare the live GitHub release archive and metadata with a trusted local build and check required attestations.
+- Repeat [`doctor --upgrade --require-command`](./docs/shared-policy.md#check-the-cli-options-used-in-ci) to check CI command and option names offline. Keep 0.18.0 as a reviewed baseline for both upgrade and policy checks.
+
 ## 0.18.0
 
 - **Security update.** Miopa now requires `tar` 8.2.3, `fastify` 5.12.10 and `semver` 7.8.6 or later within their respective major versions. The lockfile also updates `fast-uri` and `find-my-way`. Miopa uses the tar 8 API to inspect npm packages and verify release archives.
@@ -164,6 +170,12 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 - Run `miopa doctor` to check the registry settings and lockfile of a project before installing dependencies.
 
 ## 日本語
+
+### 未リリース
+
+- 正式版を npm に配信した後、Windows と Linux の空の環境でインストールを検証します。公開済みのバージョンは再配信せずに検証をやり直せます。
+- [`release verify --published`](./docs/github-releases.ja.md#公開したファイルをビルド結果と照合する) で GitHub Releases の本体とメタデータを手元の配布物と照合し、配布設定で必須としたリリース証明も検証できます。
+- [`doctor --upgrade --require-command`](./docs/shared-policy.ja.md#ci-で使うコマンドの互換性を調べる) で CI のコマンド名とオプション名をオフラインで確認できます。複数のコマンドを指定できます。端末とポリシーの互換性診断では 0.18.0 も比較対象に含めます。
 
 ### 0.18.0
 

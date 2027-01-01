@@ -15,6 +15,7 @@ import { runImport } from "../src/import-package";
 import * as attestations from "../src/release-attestation";
 import { releasePolicies } from "../src/github-release-policy";
 import { releaseCacheFile, sha256, sourceKey } from "../src/release-cache";
+import { runReleaseVerify } from "../src/release-verify";
 import { runGenerateMetadata } from "../src/release-metadata";
 import { runRefresh } from "../src/refresh-metadata";
 import { createServer } from "../src/server";
@@ -583,7 +584,12 @@ describe("GitHub release metadata", releaseCacheTestOptions, () => {
       vi.spyOn(attestations, "verifyReleaseStatement").mockImplementation(async (repository, tag) => statement(repository, tag));
     });
 
-    it("verifies both subjects, saves their binding and fetches historical JSON before the archive", async () => {
+    it.each([1, -1])("verifies both subjects and checks grant freshness after a %i ms clock change", async elapsed => {
+      // A clock correction across startup must invalidate a future-dated grant.
+      // Control this boundary independently of the host clock and test load.
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const expected = elapsed < 0 ? 4 : 2;
       const first = await publish("1.0.0");
       const latest = await publish("1.1.0");
       const app = await start();
@@ -607,13 +613,35 @@ describe("GitHub release metadata", releaseCacheTestOptions, () => {
       expect((await app.inject(archiveURL(first.version))).rawPayload).toEqual(first.bytes);
       expect(downloads).toEqual([first.tgz.name]);
       clearCounts();
+      clock.mockReturnValue(now + elapsed);
       expect(await versions(await start())).toEqual(offered);
       expect(downloads).toEqual([]);
-      expect(attestations.verifyReleaseStatement).toHaveBeenCalledTimes(2);
+      expect(attestations.verifyReleaseStatement).toHaveBeenCalledTimes(expected);
       await runRefresh([], root);
-      expect(attestations.verifyReleaseStatement).toHaveBeenCalledTimes(4);
+      expect(attestations.verifyReleaseStatement).toHaveBeenCalledTimes(expected + 2);
       expect(downloads.sort()).toEqual([first.json.name, latest.json.name]);
       expect((await check(first.version, false)).status).toBe("PASS");
+    });
+
+    it("verifies published files afresh even with a warm, attested gate cache", async () => {
+      const entry = await publish("1.0.0");
+      const app = await start();
+      expect((await app.inject(archiveURL(entry.version))).rawPayload).toEqual(entry.bytes);
+      const before = countProofs();
+      expect(before).toHaveLength(1);
+      const policy = path.join(root, "policy.json");
+      const { keepLatest, ...mapping } = strict;
+      await writeFile(policy, JSON.stringify({ schemaVersion: 1, revision: 1, githubReleases: { [name]: mapping } }));
+      const verify = () => runReleaseVerify(["verify", entry.file, "--tag", "v1.0.0", "--policy-file", policy, "--published"], root);
+      clearCounts();
+      vi.mocked(attestations.verifyReleaseStatement).mockClear();
+      const result = await verify();
+      expect(result.exitCode, result.lines.join("\n")).toBe(0);
+      expect(attestations.verifyReleaseStatement).toHaveBeenCalledTimes(1);
+      expect(downloads).toEqual([entry.json.name, entry.tgz.name]);
+      online = false;
+      expect((await verify()).exitCode).toBe(2);
+      expect(countProofs()).toEqual(before);
     });
 
     it("checks online, setup and archive inspection without initializing a cache or downloading an archive for listings", async () => {

@@ -22,7 +22,7 @@ Run `miopa --version` to identify the CLI. Use `doctor --upgrade` or `policy val
 miopa --version
 miopa init [--policy <owner/repo>] [--project <dir>] [--server-dir <dir>] [--manager npm|pnpm] [--write] [--json]
 miopa doctor [package] [--project <dir>] [--server-dir <dir>] [--config <path>] [--gate-url <url>] [--manager npm|pnpm] [--registry <url>] [--check-github [--preview-verification [--json]] | --plan [--json] | --setup [--check-npm] [--require-running] [--json]]
-miopa doctor --upgrade --from <version> [--server-dir <dir>] [--config <path>] [--policy-file <path>] [--projects <path> | --project <dir> | --lockfile <path>] [--json]
+miopa doctor --upgrade --from <version> [--server-dir <dir>] [--config <path>] [--policy-file <path>] [--projects <path> | --project <dir> | --lockfile <path>] [--require-command <names>]... [--json]
 miopa start [--config <path>] [--mode <record|enforce|through>] [--host <host>] [--port <port>] [--local-dir <folder>] [--allowlist <path>] [--log-file <path>] [--upstream-registry <url>] [--expose-request-id-header]
 miopa run [--project <dir>] [--server-dir <dir>] [--config <path>] [--allow-cached-github] -- (npm ci | pnpm install --frozen-lockfile) [--ignore-scripts]
 miopa status [--server-dir <dir>] [--config <path>] [--port <port>] [--json]
@@ -47,7 +47,7 @@ miopa generate-allowlist [[--logs <path>] [--lockfile <path>] | --projects <path
 ```text
 miopa import <file.tgz> [--config <path>] [--local-dir <folder>]
 miopa generate-metadata <file.tgz>
-miopa release verify <directory|file.tgz> --tag <version> --policy-file <path> [--repository <owner/repo>] [--check-dependencies] [--projects <path>] [--json]
+miopa release verify <directory|file.tgz> --tag <version> --policy-file <path> [--repository <owner/repo>] [--published | [--check-dependencies] [--projects <path>]] [--json]
 miopa release impact <package@version> --projects <path> [--policy-file <path>] [--json]
 miopa refresh [package] [--config <path>]
 ```
