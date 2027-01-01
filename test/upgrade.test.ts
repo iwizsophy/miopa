@@ -84,7 +84,7 @@ describe("policy validate --min-client", () => {
   });
 });
 
-it.each(["0.18.0", "0.19.0"])("distinguishes the %s development build from stable releases", async base => {
+it.each(["0.18.0", "0.19.0", "0.20.0"])("distinguishes the %s development build from stable releases", async base => {
   const development = base + "-dev.1234";
   vi.resetModules();
   vi.doMock("../package.json", () => ({ version: development }));
@@ -100,7 +100,8 @@ it.each(["0.18.0", "0.19.0"])("distinguishes the %s development build from stabl
     const requirements = [commandRequirement("release verify --published", 1)];
     expect(compatibilityReport(development, requirements, true).exitCode).toBe(0);
     expect(compatibilityReport("0.18.0", requirements, true).exitCode).toBe(1);
-    if (base === "0.19.0") expect(compatibilityReport("0.19.0", requirements, true).exitCode).toBe(0);
+    expect(compatibilityReport("0.19.0", requirements, true).exitCode).toBe(0);
+    expect(compatibilityReport("0.20.0", requirements, true).exitCode).toBe(0);
     expect(compatibilityReport(base + "-dev.1235", requirements, true).exitCode).toBe(2);
   } finally {
     vi.doUnmock("../package.json");
@@ -338,8 +339,9 @@ describe("doctor --upgrade --require-command", () => {
   });
 
   it.each([
-    ["0.18.0", 1, "INCOMPATIBLE"], ["0.19.0", 0, "COMPATIBLE"], ["0.19.1", 2, "UNCONFIRMED"]
-  ] as const)("checks both new options against %s", async (baseline, exitCode, status) => {
+    ["0.18.0", 1, "INCOMPATIBLE"], ["0.19.0", 0, "COMPATIBLE"], ["0.19.1", 2, "UNCONFIRMED"],
+    ["0.20.0", 0, "COMPATIBLE"], ["0.20.1", 2, "UNCONFIRMED"]
+  ] as const)("checks both 0.19.0 options against %s", async (baseline, exitCode, status) => {
     const result = await diagnose(baseline, "release verify --published --repository", "doctor --upgrade --require-command");
     expect(result).toMatchObject({ exitCode, status, requiredVersion: "0.19.0", checks: [
       {}, { status }, { status }

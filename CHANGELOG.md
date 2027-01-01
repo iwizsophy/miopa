@@ -2,12 +2,13 @@
 
 [日本語](#日本語)
 
-## Unreleased
+## 0.20.0
 
-- Fixed `TS7016` in TypeScript projects using Miopa without `@types/semver`. CI exercises the packed archive from a clean CommonJS and ESM consumer with full declaration checking.
-- Before a release or prerelease, CI audits Miopa's runtime dependencies, the development tree and the dependencies resolved by a fresh install. High or critical findings and incomplete reports stop publication.
-- Added an administrator check for GitHub secret scanning, push protection and CodeQL analyses of the latest `main` commit. Updated scoped package path encoding and Windows test commands.
-- Added npm and pnpm regression checks for policy refresh, suspended versions and preflight failures. Clarified when `check` and `run` read the shared policy.
+- Fixed TypeScript error `TS7016` for projects that use Miopa without installing `@types/semver`. CI now checks the declarations in the packed archive and runs both CommonJS and ESM consumers.
+- Added npm and pnpm regression tests for shared policy refresh, suspended versions and preflight failures. The verification guide explains when `check` and `run` read the shared policy and why a client can reinstall a suspended version from its own cache.
+- Before publishing a stable release or prerelease, CI audits Miopa's runtime dependencies, the full development tree and the dependencies resolved by a fresh install. High or critical findings, unavailable audits and invalid reports stop publication.
+- Repository administrators can run `npm run verify:security` to check GitHub secret scanning, push protection and CodeQL analyses of the latest `main` commit. Updated scoped package path encoding and Windows test commands.
+- Compatibility checks recognize `0.20.0` even when running a development build. The minimum version for `release verify --published` and `doctor --upgrade --require-command` remains `0.19.0`.
 
 ## 0.19.0
 
@@ -178,12 +179,13 @@ Miopa is a local registry proxy for npm and pnpm. This first version includes th
 
 ## 日本語
 
-### 未リリース
+### 0.20.0
 
-- TypeScript で Miopa を使うときに、`@types/semver` がないと `TS7016` が発生する問題を修正しました。CI は配布物を空のプロジェクトにインストールし、型定義を検査して CommonJS と ESM の両方で実行します。
-- CI は正式版と開発版の公開前に、実行時の依存関係、開発用を含む依存関係、新規インストールで解決した依存関係を監査します。重大度が High または Critical の問題がある場合や、監査結果に不備がある場合は公開を止めます。
-- 管理者が GitHub のシークレットのスキャン、プッシュ保護、`main` の最新コミットに対する CodeQL の検査結果を確認できるようにしました。スコープ付きパッケージのパスのエンコードと、Windows のテストでコマンドを実行する方法も見直しました。
-- npm と pnpm で共有ポリシーの更新、配信停止、事前検証の失敗を確認するテストを追加しました。`check` と `run` が共有ポリシーを読み込むタイミングを検証ガイドに追記しました。
+- TypeScript で Miopa を使うときに、`@types/semver` がないとエラー `TS7016` が発生する問題を修正しました。CI は配布物に含まれる型定義を検査し、CommonJS と ESM の両方で動作を確認します。
+- npm と pnpm で共有ポリシーの更新、配信停止、事前検証の失敗を確認するテストを追加しました。検証ガイドでは、`check` と `run` が共有ポリシーを読み込むタイミングと、配信停止後もクライアントのキャッシュから再インストールできる場合があることを説明しています。
+- 正式版と開発版の公開前に、CI が Miopa の実行時の依存関係、開発用を含むすべての依存関係、新規インストールで解決した依存関係を監査します。重大度が High または Critical の問題がある場合、監査を実行できない場合、監査結果に不備がある場合は公開を止めます。
+- リポジトリの管理者は `npm run verify:security` で、GitHub のシークレットスキャンとプッシュ保護の設定、`main` の最新コミットに対する CodeQL の検査結果を確認できます。スコープ付きパッケージのパスのエンコードと、Windows のテストでコマンドを実行する方法も見直しました。
+- 開発版の CLI からも `0.20.0` を指定して互換性を診断できます。`release verify --published` と `doctor --upgrade --require-command` は、引き続き `0.19.0` 以降で使えます。
 
 ### 0.19.0
 
